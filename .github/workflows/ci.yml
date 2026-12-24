@@ -15,9 +15,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Build & Test (macOS, CGO_ENABLED=0)
-    runs-on: macos-latest
-    timeout-minutes: 20
+    name: Build & Test (CGO_ENABLED=0, Cross-Arch macOS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       CGO_ENABLED: "0"
     steps:
@@ -47,8 +47,11 @@ jobs:
           go tool mygo generate
           git diff --exit-code frontend/src/mygo.ts
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Run go vet (host + darwin/arm64 + darwin/amd64)
+        run: |
+          go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          GOOS=darwin GOARCH=amd64 go vet ./...
 
       - name: Run unit & integration tests
         run: go test -v -count=1 ./...

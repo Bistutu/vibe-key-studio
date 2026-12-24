@@ -54,14 +54,10 @@ jobs:
           echo "prerelease=${pre}" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Package macOS (${{ matrix.arch }})
+    name: Package macOS (arm64 + amd64)
     needs: prepare
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, amd64]
     env:
       CGO_ENABLED: "0"
     steps:
@@ -113,18 +109,25 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build & package macOS artifacts (${{ matrix.arch }})
+      - name: Build & package macOS arm64 and amd64 artifacts
         run: |
           chmod +x scripts/package-macos.sh
           bash scripts/package-macos.sh \
-            --arch "${{ matrix.arch }}" \
+            --arch arm64 \
             --version "${{ needs.prepare.outputs.version }}" \
             --sign "${{ steps.signing.outputs.identity }}" \
             --skip-frontend \
             --require-dmg \
-            --out-dir "dist-${{ matrix.arch }}"
+            --out-dir "dist"
+          bash scripts/package-macos.sh \
+            --arch amd64 \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --sign "${{ steps.signing.outputs.identity }}" \
+            --skip-frontend \
+            --require-dmg \
+            --out-dir "dist"
 
-      - name: Notarize DMG (optional, when Apple notary secrets configured)
+      - name: Notarize DMGs (optional, when Apple notary secrets configured)
         if: steps.signing.outputs.signed == 'true'
         env:
           APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
@@ -132,23 +135,36 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -n "$APPLE_NOTARY_APPLE_ID" ] && [ -n "$APPLE_NOTARY_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            DMG="dist-${{ matrix.arch }}/Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-${{ matrix.arch }}.dmg"
-            xcrun notarytool submit "$DMG" \
-              --apple-id "$APPLE_NOTARY_APPLE_ID" \
-              --password "$APPLE_NOTARY_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait
-            xcrun stapler staple "$DMG"
+            for arch in arm64 amd64; do
+              DMG="dist/Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-${arch}.dmg"
+              xcrun notarytool submit "$DMG" \
+                --apple-id "$APPLE_NOTARY_APPLE_ID" \
+                --password "$APPLE_NOTARY_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+              xcrun stapler staple "$DMG"
+            done
           fi
 
-      - name: Upload architecture artifacts
+      - name: Refresh SHA256SUMS.txt
+        run: |
+          (
+            cd dist
+            rm -f SHA256SUMS.txt
+            shasum -a 256 Vibe-Key-Studio-* au05-probe-* > SHA256SUMS.txt
+          )
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-release-assets
           path: |
-            dist-${{ matrix.arch }}/Vibe-Key-Studio-*.dmg
-            dist-${{ matrix.arch }}/Vibe-Key-Studio-*.zip
-            dist-${{ matrix.arch }}/au05-probe-*
+            dist/Vibe-Key-Studio-*.dmg
+            dist/Vibe-Key-Studio-*.zip
+            dist/au05-probe-*
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
   release:
@@ -156,22 +172,11 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          path: release-staging
-
-      - name: Assemble release assets and SHA256SUMS.txt
-        run: |
-          mkdir -p release-assets
-          cp release-staging/macos-arm64/* release-assets/
-          cp release-staging/macos-amd64/* release-assets/
-          (
-            cd release-assets
-            sha256sum Vibe-Key-Studio-* au05-probe-* > SHA256SUMS.txt
-          )
-          ls -lh release-assets/
-          cat release-assets/SHA256SUMS.txt
+          name: macos-release-assets
+          path: release-assets
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
