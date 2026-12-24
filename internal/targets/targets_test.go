@@ -482,3 +482,56 @@ INSERT INTO projection_thread_sessions VALUES ('t1', 'running', 'claude', '2026-
 		t.Fatalf("expected waiting_approval when pending approvals > 0, got ok=%v snap=%+v", ok, snap)
 	}
 }
+
+func TestFocusInputHintsAndExecution(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	expectedHints := map[string][]string{
+		"cursor":         {"cmd", "l"},
+		"windsurf":       {"cmd", "l"},
+		"zed":            {"ctrl", "shift", "a"},
+		"claude-desktop": nil,
+		"t3-code":        nil,
+		"claude-code":    nil,
+		"opencode":       nil,
+	}
+
+	for id, want := range expectedHints {
+		a, ok := mgr.Get(id)
+		if !ok {
+			t.Fatalf("missing builtin target %q", id)
+		}
+		hp, ok := a.(FocusInputHintProvider)
+		if !ok {
+			t.Fatalf("target %q does not implement FocusInputHintProvider", id)
+		}
+		got := hp.FocusInputShortcut()
+		if len(got) != len(want) {
+			t.Fatalf("target %q FocusInputShortcut(): want %v, got %v", id, want, got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("target %q FocusInputShortcut()[%d]: want %q, got %q", id, i, want[i], got[i])
+			}
+		}
+	}
+
+	// Execute ActionFocusInput on Cursor -> calls FocusInputBox with bundleID + ["cmd", "l"].
+	cursorAdapter, _ := mgr.Get("cursor")
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}
+	mock.ResetCalls()
+	if err := cursorAdapter.ExecuteAction(context.Background(), ActionFocusInput, nil); err != nil {
+		t.Fatalf("ExecuteAction(ActionFocusInput): %v", err)
+	}
+	foundFocusCall := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "FocusInputBox" {
+			foundFocusCall = true
+		}
+	}
+	if !foundFocusCall {
+		t.Fatalf("expected FocusInputBox call on MockExecutor, got %+v", mock.RecordedCalls())
+	}
+}

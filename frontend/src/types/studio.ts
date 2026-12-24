@@ -8,8 +8,12 @@ export type AgentStatus =
 
 export type RoutingMode = "auto_follow" | "locked";
 
+export type KeyMode = "tap_hold" | "push_to_talk";
+
 export type ActionID =
   | "focus"
+  | "focus_input"
+  | "push_to_talk"
   | "voice_toggle"
   | "dictation"
   | "send"
@@ -68,9 +72,21 @@ export interface ActionSpec {
 
 export interface KeySlotConfig {
   label: string;
+  mode?: KeyMode;
   short: ActionID;
   long: ActionID;
   targetOverride?: string;
+}
+
+export interface PTTConfig {
+  enabled: boolean;
+  triggerKeys: string[];
+  autoFocusInput: boolean;
+  autoSendOnRelease: boolean;
+  autoSendDelayMs: number;
+  switchInputSource: boolean;
+  inputSourceId: string;
+  maxHoldSec: number;
 }
 
 export interface KnobConfig {
@@ -188,6 +204,8 @@ export interface StudioState {
   activeLayer: number;
   hookServerUrl: string;
   hookServerRunning: boolean;
+  ptt: PTTConfig;
+  pttActive: boolean;
   permissions: PermissionStatus;
   device: DeviceInfo;
   layers: LayerConfig[];
@@ -206,6 +224,8 @@ export interface ActionCatalogItem {
 }
 
 export const ACTION_CATALOG: ActionCatalogItem[] = [
+  { id: "push_to_talk", label: "按住说话 (PTT 豆包)", shortLabel: "按住说话", category: "对话", description: "按住触发豆包语音输入法，松开自动停止上屏" },
+  { id: "focus_input", label: "自动聚焦输入框", shortLabel: "聚焦输入框", category: "导航", description: "3 层渐进定位聊天输入框 (AX 焦点/原生快捷键/Electron AX)" },
   { id: "voice_toggle", label: "语音输入开关", shortLabel: "语音输入", category: "对话", description: "切换目标应用原生语音听写或语音模式" },
   { id: "dictation", label: "系统听写 (macOS)", shortLabel: "系统听写", category: "对话", description: "触发 macOS 全局听写作为通用兜底" },
   { id: "smart_confirm", label: "智能确认 / 发送", shortLabel: "确认/发送", category: "智能", description: "等待审批时批准，否则发送当前输入" },

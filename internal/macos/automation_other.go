@@ -15,8 +15,8 @@ func (u *unsupportedExecutor) CheckPermissions() PermissionStatus {
 	return PermissionStatus{Details: ErrUnsupportedPlatform.Error()}
 }
 
-func (u *unsupportedExecutor) RequestAccessibility() error          { return ErrUnsupportedPlatform }
-func (u *unsupportedExecutor) OpenSystemSettings(_ string) error    { return ErrUnsupportedPlatform }
+func (u *unsupportedExecutor) RequestAccessibility() error       { return ErrUnsupportedPlatform }
+func (u *unsupportedExecutor) OpenSystemSettings(_ string) error { return ErrUnsupportedPlatform }
 func (u *unsupportedExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
 	return FrontmostApp{}, ErrUnsupportedPlatform
 }
@@ -35,7 +35,21 @@ func (u *unsupportedExecutor) SendScroll(_ context.Context, _ int) error {
 func (u *unsupportedExecutor) RunAppleScript(_ context.Context, _ string) (string, error) {
 	return "", ErrUnsupportedPlatform
 }
-func (u *unsupportedExecutor) TriggerDictation(_ context.Context) error { return ErrUnsupportedPlatform }
+func (u *unsupportedExecutor) TriggerDictation(_ context.Context) error {
+	return ErrUnsupportedPlatform
+}
 func (u *unsupportedExecutor) OpenURL(_ context.Context, _ string) error {
+	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) HoldKeyDown(_ context.Context, _ []string) error {
+	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) HoldKeyUp(_ context.Context, _ []string) error {
+	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) FocusInputBox(_ context.Context, _ string, _ []string) (FocusInputResult, error) {
+	return FocusInputResult{Focused: false, Method: "fallback", Detail: ErrUnsupportedPlatform.Error()}, nil
+}
+func (u *unsupportedExecutor) SelectInputSource(_ context.Context, _ string) error {
 	return ErrUnsupportedPlatform
 }

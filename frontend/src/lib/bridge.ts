@@ -16,6 +16,7 @@ import {
   type GestureKind,
   type HardwareSettings,
   type LayerConfig,
+  type PTTConfig,
   type RoutingMode,
   type StudioState,
   type TargetSummary,
@@ -33,6 +34,8 @@ export interface StudioBridge {
   setActiveLayer(layerIndex: number): Promise<StudioState>;
   updateLayer(layer: LayerConfig): Promise<StudioState>;
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;
+  simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState>;
+  updatePTTConfig(ptt: PTTConfig): Promise<StudioState>;
   executeAction(targetId: string, actionId: ActionID): Promise<StudioState>;
   simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState>;
   saveCustomProfile(profile: CustomProfileInput): Promise<StudioState>;
@@ -104,6 +107,14 @@ class MyGoBridge implements StudioBridge {
 
   async triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState> {
     return (await StudioService.simulateInput(control, gesture)) as unknown as StudioState;
+  }
+
+  async simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState> {
+    return (await StudioService.simulateKeyHold(control, down)) as unknown as StudioState;
+  }
+
+  async updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
+    return (await StudioService.updatePTTConfig(ptt)) as unknown as StudioState;
   }
 
   async executeAction(targetId: string, actionId: ActionID): Promise<StudioState> {
@@ -199,6 +210,12 @@ class HttpBridge implements StudioBridge {
   }
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState> {
     return this.request<StudioState>("/api/trigger", { control, gesture });
+  }
+  simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/key-hold", { control, down });
+  }
+  updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
+    return this.request<StudioState>("/api/ptt", ptt);
   }
   executeAction(targetId: string, actionId: ActionID): Promise<StudioState> {
     return this.request<StudioState>("/api/execute", { targetId, actionId });
@@ -446,6 +463,35 @@ class MockBridge implements StudioBridge {
       ok: true,
       message: note,
     });
+    return this.emit();
+  }
+
+  async simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState> {
+    const target = this.getTarget(this.state.activeTargetId);
+    const triggers = this.state.ptt.triggerKeys.join("+") || "right_opt";
+    this.state.pttActive = down;
+    this.pushActivity({
+      source: "simulator",
+      control: CONTROL_NAMES[control],
+      gesture: down ? "ptt_start" : "ptt_stop",
+      layerIndex: this.state.activeLayer,
+      targetId: target.id,
+      targetName: target.name,
+      actionId: "push_to_talk",
+      actionLabel: down ? "按住说话开始" : "按住说话结束",
+      ok: true,
+      message: down
+        ? `已按住 ${triggers} (${this.state.ptt.autoFocusInput ? "自动聚焦输入框" : "直接触发"})`
+        : `已松开 ${triggers}${this.state.ptt.autoSendOnRelease ? " 并自动回车发送" : ""}`,
+    });
+    return this.emit();
+  }
+
+  async updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
+    this.state.ptt = {
+      ...ptt,
+      triggerKeys: ptt.triggerKeys.length > 0 ? [...ptt.triggerKeys] : ["right_opt"],
+    };
     return this.emit();
   }
 

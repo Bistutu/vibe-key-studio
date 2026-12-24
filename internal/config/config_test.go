@@ -23,6 +23,15 @@ func TestDefaultConfigAndNormalization(t *testing.T) {
 	if cfg.HookPort != DefaultHookPort {
 		t.Fatalf("expected hook port %d, got %d", DefaultHookPort, cfg.HookPort)
 	}
+	if !cfg.PTT.Enabled || len(cfg.PTT.TriggerKeys) != 1 || cfg.PTT.TriggerKeys[0] != "right_opt" {
+		t.Fatalf("unexpected default PTT config: %+v", cfg.PTT)
+	}
+	if !cfg.PTT.AutoFocusInput || cfg.PTT.AutoSendDelayMs != DefaultPTTDelayMs || cfg.PTT.InputSourceID != DefaultDoubaoSourceID || cfg.PTT.MaxHoldSec != DefaultPTTMaxHoldSec {
+		t.Fatalf("unexpected default PTT details: %+v", cfg.PTT)
+	}
+	if cfg.Layers[0].Keys[0].Mode != KeyModePushToTalk || cfg.Layers[0].Keys[0].Short != "voice_toggle" {
+		t.Fatalf("expected layer 0 key 0 default push_to_talk with voice_toggle short fallback, got %+v", cfg.Layers[0].Keys[0])
+	}
 
 	// Normalization repairs out-of-range values.
 	bad := &AppConfig{
@@ -87,6 +96,55 @@ func TestStoreConfigRoundTrip(t *testing.T) {
 	}
 	if reloaded.Layers[0].Keys[0].Short != "new_chat" {
 		t.Fatalf("expected layer key override persisted, got %q", reloaded.Layers[0].Keys[0].Short)
+	}
+}
+
+func TestStoreLegacyConfigBackfillsPTT(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Simulate an older config.json saved before PTTConfig existed.
+	legacy := `{
+  "version": 1,
+  "routingMode": "locked",
+  "lockedTarget": "codex",
+  "activeLayer": 0,
+  "hookPort": 17865
+}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacy), 0o644); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if !loaded.PTT.Enabled || len(loaded.PTT.TriggerKeys) != 1 || loaded.PTT.TriggerKeys[0] != "right_opt" {
+		t.Fatalf("expected DefaultPTTConfig backfilled for legacy config, got %+v", loaded.PTT)
+	}
+	if !loaded.PTT.AutoFocusInput || loaded.PTT.InputSourceID != DefaultDoubaoSourceID || loaded.PTT.MaxHoldSec != DefaultPTTMaxHoldSec {
+		t.Fatalf("unexpected backfilled PTT fields: %+v", loaded.PTT)
+	}
+
+	// Verify explicit custom PTT settings round-trip cleanly.
+	loaded.PTT.Enabled = false
+	loaded.PTT.TriggerKeys = []string{"cmd", "shift", "space"}
+	loaded.PTT.AutoSendOnRelease = true
+	loaded.PTT.AutoSendDelayMs = 400
+	loaded.PTT.SwitchInputSource = true
+	loaded.PTT.MaxHoldSec = 90
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save custom PTT: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load custom PTT: %v", err)
+	}
+	if reloaded.PTT.Enabled || len(reloaded.PTT.TriggerKeys) != 3 || reloaded.PTT.TriggerKeys[2] != "space" || !reloaded.PTT.AutoSendOnRelease || reloaded.PTT.AutoSendDelayMs != 400 || !reloaded.PTT.SwitchInputSource || reloaded.PTT.MaxHoldSec != 90 {
+		t.Fatalf("custom PTT round-trip mismatch: %+v", reloaded.PTT)
 	}
 }
 

@@ -10,6 +10,7 @@ import {
   type GestureKind,
   type HardwareSettings,
   type LayerConfig,
+  type PTTConfig,
   type StudioState,
   type TransportMode,
 } from "./types/studio";
@@ -130,6 +131,15 @@ onUnmounted(() => {
         >
           {{ state.routingMode === "auto_follow" ? "自动跟随前景" : "已锁定目标" }}
         </button>
+
+        <span
+          v-if="state?.pttActive"
+          data-testid="topbar-ptt-badge"
+          class="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 animate-pulse"
+        >
+          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          录音中
+        </span>
       </div>
 
       <!-- Right: Hardware/Simulator Badge & Quick Toggle -->
@@ -218,6 +228,8 @@ onUnmounted(() => {
           @select-layer="(idx: number) => runUpdate(() => studioBridge.setActiveLayer(idx))"
           @update-layer="(layer: LayerConfig) => runUpdate(() => studioBridge.updateLayer(layer), '键位映射已保存')"
           @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
+          @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
+          @update-ptt="(ptt: PTTConfig) => runUpdate(() => studioBridge.updatePTTConfig(ptt), 'PTT 语音配置已保存')"
         />
 
         <TargetsView

@@ -114,6 +114,8 @@ export interface InputEvent {
 /** KeySlotView is the UI representation of a single AU05 key binding. */
 export interface KeySlotView {
   label: string;
+  /** tap_hold | push_to_talk */
+  mode?: string;
   short: string;
   long: string;
   targetOverride?: string;
@@ -134,6 +136,17 @@ export interface LayerView {
   subtitle: string;
   keys: KeySlotView[];
   knob: KnobView;
+}
+
+export interface PTTConfig {
+  enabled: boolean;
+  triggerKeys: string[];
+  autoFocusInput: boolean;
+  autoSendOnRelease: boolean;
+  autoSendDelayMs: number;
+  switchInputSource: boolean;
+  inputSourceId: string;
+  maxHoldSec: number;
 }
 
 export interface PermissionStatus {
@@ -158,6 +171,8 @@ export interface StudioState {
   activeLayer: number;
   hookServerUrl: string;
   hookServerRunning: boolean;
+  ptt: PTTConfig;
+  pttActive: boolean;
   permissions: PermissionStatus;
   device: DeviceSnapshot;
   layers: LayerView[];
@@ -228,6 +243,8 @@ export const StudioService = {
   setTransportMode: bind<[string], StudioState>("StudioService.SetTransportMode", (mode: string) => [mode]),
   /** SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine. */
   simulateInput: bind<[number, string], StudioState>("StudioService.SimulateInput", (control: number, gesture: string) => [control, gesture]),
+  /** SimulateKeyHold dispatches a raw key-down or key-up event (used for Push-to-Talk hold buttons in the UI). */
+  simulateKeyHold: bind<[number, boolean], StudioState>("StudioService.SimulateKeyHold", (control: number, down: boolean) => [control, down]),
   /** SimulateStatus injects a simulated live AgentStatus update for testing UI & context-smart keys. */
   simulateStatus: bind<[string, string, string], StudioState>("StudioService.SimulateStatus", (targetID: string, status: string, detail: string) => [targetID, status, detail]),
   /** TriggerAction executes a specific canonical ActionID on a target directly from the UI. */
@@ -238,6 +255,8 @@ export const StudioService = {
   updateDeviceSettings: bind<[HardwareSettings], StudioState>("StudioService.UpdateDeviceSettings", (settings: HardwareSettings) => [settings]),
   /** UpdateLayerKeymap updates a single layer's keys and knob bindings and persists config. */
   updateLayerKeymap: bind<[LayerView], StudioState>("StudioService.UpdateLayerKeymap", (layer: LayerView) => [layer]),
+  /** UpdatePTTConfig updates and persists Push-to-Talk (Doubao Voice Input) settings. */
+  updatePTTConfig: bind<[PTTConfig], StudioState>("StudioService.UpdatePTTConfig", (ptt: PTTConfig) => [ptt]),
 } as const;
 
 // ---- Events ----

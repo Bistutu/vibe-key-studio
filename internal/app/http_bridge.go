@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"vibe-key-studio/internal/config"
 )
 
 // NewHTTPBridgeHandler builds an HTTP JSON + SSE handler exposing StudioService
@@ -98,6 +100,29 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			return
 		}
 		st, err := svc.SimulateInput(req.Control, req.Gesture)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/key-hold", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Control int  `json:"control"`
+			Down    bool `json:"down"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.SimulateKeyHold(req.Control, req.Down)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/ptt", func(w http.ResponseWriter, r *http.Request) {
+		var req config.PTTConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.UpdatePTTConfig(req)
 		writeStateOrErr(w, st, err)
 	})
 

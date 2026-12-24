@@ -10,26 +10,161 @@ import (
 
 func TestNormalizeKeyName(t *testing.T) {
 	cases := map[string]string{
-		"CMD":     "cmd",
-		"⌘":       "cmd",
-		"Command": "cmd",
-		"⌥":       "opt",
-		"Option":  "opt",
-		"alt":     "opt",
-		"⌃":       "ctrl",
-		"⇧":       "shift",
-		"Enter":   "return",
-		"↩":       "return",
-		"Esc":     "escape",
-		"⌫":       "backspace",
-		"↑":       "up",
-		"↓":       "down",
-		"globe":   "fn",
+		"CMD":          "cmd",
+		"⌘":            "cmd",
+		"Command":      "cmd",
+		"Right-Option": "right_opt",
+		"right_option": "right_opt",
+		"ropt":         "right_opt",
+		"left_option":  "left_opt",
+		"right_cmd":    "right_cmd",
+		"left_cmd":     "left_cmd",
+		"right_ctrl":   "right_ctrl",
+		"left_ctrl":    "left_ctrl",
+		"right_shift":  "right_shift",
+		"left_shift":   "left_shift",
+		"⌥":            "opt",
+		"Option":       "opt",
+		"alt":          "opt",
+		"⌃":            "ctrl",
+		"⇧":            "shift",
+		"Enter":        "return",
+		"↩":            "return",
+		"Esc":          "escape",
+		"⌫":            "backspace",
+		"↑":            "up",
+		"↓":            "down",
+		"globe":        "fn",
 	}
 	for in, want := range cases {
 		if got := NormalizeKeyName(in); got != want {
 			t.Errorf("NormalizeKeyName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestParseHoldKeySoloModifiersAndCombos(t *testing.T) {
+	tests := []struct {
+		name     string
+		keys     []string
+		wantCode uint16
+		wantMask uint64
+		wantSolo bool
+		wantErr  bool
+	}{
+		{
+			name:     "right option for Doubao",
+			keys:     []string{"right_opt"},
+			wantCode: 0x3D,
+			wantMask: FlagAlternate | DeviceMaskRightOpt,
+			wantSolo: true,
+		},
+		{
+			name:     "right_option alias",
+			keys:     []string{"right_option"},
+			wantCode: 0x3D,
+			wantMask: FlagAlternate | DeviceMaskRightOpt,
+			wantSolo: true,
+		},
+		{
+			name:     "left option",
+			keys:     []string{"left_opt"},
+			wantCode: 0x3A,
+			wantMask: FlagAlternate | DeviceMaskLeftOpt,
+			wantSolo: true,
+		},
+		{
+			name:     "right command",
+			keys:     []string{"right_cmd"},
+			wantCode: 0x36,
+			wantMask: FlagCommand | DeviceMaskRightCmd,
+			wantSolo: true,
+		},
+		{
+			name:     "left command",
+			keys:     []string{"left_cmd"},
+			wantCode: 0x37,
+			wantMask: FlagCommand | DeviceMaskLeftCmd,
+			wantSolo: true,
+		},
+		{
+			name:     "right control",
+			keys:     []string{"right_ctrl"},
+			wantCode: 0x3E,
+			wantMask: FlagControl | DeviceMaskRightCtrl,
+			wantSolo: true,
+		},
+		{
+			name:     "left control",
+			keys:     []string{"left_ctrl"},
+			wantCode: 0x3B,
+			wantMask: FlagControl | DeviceMaskLeftCtrl,
+			wantSolo: true,
+		},
+		{
+			name:     "right shift",
+			keys:     []string{"right_shift"},
+			wantCode: 0x3C,
+			wantMask: FlagShift | DeviceMaskRightShift,
+			wantSolo: true,
+		},
+		{
+			name:     "left shift",
+			keys:     []string{"left_shift"},
+			wantCode: 0x38,
+			wantMask: FlagShift | DeviceMaskLeftShift,
+			wantSolo: true,
+		},
+		{
+			name:     "solo fn",
+			keys:     []string{"fn"},
+			wantCode: 0x3F,
+			wantMask: FlagSecondaryFn,
+			wantSolo: true,
+		},
+		{
+			name:     "combo ctrl+opt+space",
+			keys:     []string{"ctrl", "opt", "space"},
+			wantCode: 0x31,
+			wantMask: FlagControl | FlagAlternate,
+			wantSolo: false,
+		},
+		{
+			name:     "function key f18",
+			keys:     []string{"f18"},
+			wantCode: 0x4F,
+			wantMask: 0,
+			wantSolo: false,
+		},
+		{
+			name:    "empty",
+			keys:    nil,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, err := ParseHoldKey(tc.keys)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %v, got %+v", tc.keys, spec)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseHoldKey(%v) unexpected error: %v", tc.keys, err)
+			}
+			if spec.KeyCode != tc.wantCode {
+				t.Errorf("KeyCode = 0x%X, want 0x%X", spec.KeyCode, tc.wantCode)
+			}
+			if spec.Flags != tc.wantMask {
+				t.Errorf("Flags = 0x%X, want 0x%X", spec.Flags, tc.wantMask)
+			}
+			if spec.IsSoloModifier != tc.wantSolo {
+				t.Errorf("IsSoloModifier = %v, want %v", spec.IsSoloModifier, tc.wantSolo)
+			}
+		})
 	}
 }
 
@@ -160,35 +295,53 @@ func TestParseLSAppInfoAndMatchList(t *testing.T) {
 	}
 }
 
-func TestMockExecutorAndPermissionDegradation(t *testing.T) {
+func TestMockExecutorPTTFocusAndPermissionDegradation(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockExecutor()
 	mock.Frontmost = FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity", PID: 100}
 	mock.RunningApps["com.google.antigravity"] = true
 
-	if err := mock.SendShortcut(ctx, []string{"ctrl", "m"}); err != nil {
-		t.Fatalf("SendShortcut failed: %v", err)
+	if err := mock.HoldKeyDown(ctx, []string{"right_opt"}); err != nil {
+		t.Fatalf("HoldKeyDown failed: %v", err)
 	}
-	if err := mock.SendScroll(ctx, -3); err != nil {
-		t.Fatalf("SendScroll failed: %v", err)
+	if err := mock.HoldKeyUp(ctx, []string{"right_opt"}); err != nil {
+		t.Fatalf("HoldKeyUp failed: %v", err)
 	}
-	running, err := mock.IsAppRunning(ctx, []string{"com.google.antigravity"}, nil)
-	if err != nil || !running {
-		t.Fatalf("IsAppRunning = (%v, %v), want (true, nil)", running, err)
+	if err := mock.SelectInputSource(ctx, "com.bytedance.inputmethod.doubaoime"); err != nil {
+		t.Fatalf("SelectInputSource failed: %v", err)
+	}
+	if err := mock.SelectInputSource(ctx, ""); !errors.Is(err, ErrInputSourceNotFound) {
+		t.Fatalf("expected ErrInputSourceNotFound for empty sourceID, got %v", err)
 	}
 
-	// Simulate missing Accessibility permission -> graceful ErrAccessibilityRequired.
+	// FocusInputBox tier behavior in MockExecutor.
+	res, err := mock.FocusInputBox(ctx, "com.googlecode.iterm2", nil)
+	if err != nil || !res.Focused || res.Method != "terminal" {
+		t.Fatalf("FocusInputBox terminal = (%+v, %v)", res, err)
+	}
+	res, err = mock.FocusInputBox(ctx, "com.todesktop.230313mzl4w4u92", []string{"cmd", "l"})
+	if err != nil || !res.Focused || res.Method != "shortcut" {
+		t.Fatalf("FocusInputBox shortcut = (%+v, %v)", res, err)
+	}
+	res, err = mock.FocusInputBox(ctx, "com.google.antigravity", nil)
+	if err != nil || !res.Focused || res.Method != "ax_focused" {
+		t.Fatalf("FocusInputBox ax_focused = (%+v, %v)", res, err)
+	}
+
+	// Simulate missing Accessibility permission -> graceful degradation.
 	mock.Permissions.Accessibility = false
-	if err := mock.SendShortcut(ctx, []string{"return"}); !errors.Is(err, ErrAccessibilityRequired) {
-		t.Fatalf("expected ErrAccessibilityRequired, got %v", err)
+	if err := mock.HoldKeyDown(ctx, []string{"right_opt"}); !errors.Is(err, ErrAccessibilityRequired) {
+		t.Fatalf("expected ErrAccessibilityRequired on HoldKeyDown, got %v", err)
 	}
-	if err := mock.SendScroll(ctx, 2); !errors.Is(err, ErrAccessibilityRequired) {
-		t.Fatalf("expected ErrAccessibilityRequired on scroll, got %v", err)
+	if err := mock.HoldKeyUp(ctx, []string{"right_opt"}); !errors.Is(err, ErrAccessibilityRequired) {
+		t.Fatalf("expected ErrAccessibilityRequired on HoldKeyUp, got %v", err)
 	}
-	if err := mock.TriggerDictation(ctx); !errors.Is(err, ErrAccessibilityRequired) {
-		t.Fatalf("expected ErrAccessibilityRequired on dictation, got %v", err)
+	// FocusInputBox degrades gracefully without returning an error so PTT isn't blocked.
+	res, err = mock.FocusInputBox(ctx, "com.google.antigravity", nil)
+	if err != nil || res.Focused || res.Method != "fallback" {
+		t.Fatalf("expected graceful fallback FocusInputBox without AX, got (%+v, %v)", res, err)
 	}
-	// Focus still works without Accessibility.
+	// ActivateApp still works without Accessibility.
 	if err := mock.ActivateApp(ctx, "com.google.antigravity", "Antigravity"); err != nil {
 		t.Fatalf("ActivateApp should work without Accessibility: %v", err)
 	}
@@ -212,4 +365,11 @@ func TestDarwinSmokeReadOnly(t *testing.T) {
 		t.Fatalf("FrontmostApp returned empty info: %+v", front)
 	}
 	t.Logf("FrontmostApp: %+v", front)
+
+	// Non-destructive FocusInputBox smoke check (falls back cleanly when AX is not granted).
+	fres, err := exec.FocusInputBox(ctx, front.BundleID, nil)
+	if err != nil {
+		t.Fatalf("FocusInputBox unexpected error: %v", err)
+	}
+	t.Logf("FocusInputBox: %+v", fres)
 }

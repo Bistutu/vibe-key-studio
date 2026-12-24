@@ -46,6 +46,7 @@ type DeviceSnapshot struct {
 // KeySlotView is the UI representation of a single AU05 key binding.
 type KeySlotView struct {
 	Label          string `json:"label"`
+	Mode           string `json:"mode,omitempty"` // tap_hold | push_to_talk
 	Short          string `json:"short"`
 	Long           string `json:"long"`
 	TargetOverride string `json:"targetOverride,omitempty"`
@@ -120,6 +121,8 @@ type StudioState struct {
 	ActiveLayer       int                    `json:"activeLayer"`
 	HookServerURL     string                 `json:"hookServerUrl"`
 	HookServerRunning bool                   `json:"hookServerRunning"`
+	PTT               config.PTTConfig       `json:"ptt"`
+	PTTActive         bool                   `json:"pttActive"`
 	Permissions       macos.PermissionStatus `json:"permissions"`
 	Device            DeviceSnapshot         `json:"device"`
 	Layers            []LayerView            `json:"layers"`
@@ -299,16 +302,21 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 		}()
 	})
 
+	// Wire PTT state changes -> live UI glow / status updates.
+	svc.actionEngine.SetPTTStateCallback(func(bool) {
+		svc.broadcastState()
+	})
+
 	// Subscribe to AU05 input events (raw edges + recognized gestures).
+	// Raw GestureDown/GestureUp must reach ActionEngine so Push-to-Talk keys
+	// start on press and release cleanly on key-up.
 	svc.unsubs = append(svc.unsubs, svc.au05Mgr.SubscribeInput(func(ev au05.InputEvent) {
 		if svc.emitMyGoEvents {
 			DevicePressUpdated.Broadcast(ev)
 		}
-		if ev.Gesture != au05.GestureDown && ev.Gesture != au05.GestureUp {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			svc.actionEngine.HandleInputEvent(ctx, ev)
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		svc.actionEngine.HandleInputEvent(ctx, ev)
 		svc.broadcastState()
 	}))
 
@@ -408,6 +416,9 @@ func CloseService(s *StudioService) error {
 	for _, u := range unsubs {
 		u()
 	}
+
+	// Ensure any held Push-to-Talk modifier (e.g. Right Option) is released before exit.
+	s.actionEngine.ReleaseActivePTT(context.Background())
 
 	_ = s.au05Mgr.Close()
 	s.targetMgr.Stop()
@@ -534,8 +545,13 @@ func (s *StudioService) GetSnapshot() StudioState {
 				if override == "" {
 					override = slot.LongTarget
 				}
+				mode := slot.Mode
+				if mode == "" {
+					mode = config.KeyModeTapHold
+				}
 				keys = append(keys, KeySlotView{
 					Label:          slot.Label,
+					Mode:           mode,
 					Short:          slot.Short,
 					Long:           slot.Long,
 					TargetOverride: override,
@@ -543,6 +559,7 @@ func (s *StudioService) GetSnapshot() StudioState {
 			} else {
 				keys = append(keys, KeySlotView{
 					Label: fmt.Sprintf("Key %d", k+1),
+					Mode:  config.KeyModeTapHold,
 					Short: string(targets.ActionFocus),
 					Long:  string(targets.ActionFocus),
 				})
@@ -648,6 +665,8 @@ func (s *StudioService) GetSnapshot() StudioState {
 		ActiveLayer:       s.actionEngine.ActiveLayer(),
 		HookServerURL:     s.hookSrv.BaseURL(),
 		HookServerRunning: hookRunning,
+		PTT:               s.actionEngine.PTTConfig(),
+		PTTActive:         s.actionEngine.PTTActive(),
 		Permissions:       perms,
 		Device: DeviceSnapshot{
 			TransportMode:   string(dev.Mode),
@@ -680,6 +699,10 @@ func (s *StudioService) SimulateInput(control int, gesture string) (StudioState,
 	}
 	var g au05.GestureType
 	switch strings.ToLower(strings.TrimSpace(gesture)) {
+	case "down":
+		g = au05.GestureDown
+	case "up":
+		g = au05.GestureUp
 	case "short_press", "press", "short":
 		g = au05.GestureShortPress
 	case "long_press", "long":
@@ -705,6 +728,27 @@ func (s *StudioService) SimulateInput(control int, gesture string) (StudioState,
 		Timestamp:   time.Now().UTC(),
 	}
 	s.actionEngine.HandleInputEvent(ctx, ev)
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SimulateKeyHold dispatches a raw key-down or key-up event (used for Push-to-Talk hold buttons in the UI).
+func (s *StudioService) SimulateKeyHold(control int, down bool) (StudioState, error) {
+	gesture := "up"
+	if down {
+		gesture = "down"
+	}
+	return s.SimulateInput(control, gesture)
+}
+
+// UpdatePTTConfig updates and persists Push-to-Talk (Doubao Voice Input) settings.
+func (s *StudioService) UpdatePTTConfig(ptt config.PTTConfig) (StudioState, error) {
+	if err := s.actionEngine.UpdatePTTConfig(ptt); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.PTT = s.actionEngine.PTTConfig()
+	s.mu.Unlock()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -755,8 +799,13 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 	}
 	newKeys := make([]config.KeySlotConfig, 0, len(layer.Keys))
 	for _, k := range layer.Keys {
+		mode := strings.TrimSpace(k.Mode)
+		if mode != config.KeyModePushToTalk {
+			mode = config.KeyModeTapHold
+		}
 		newKeys = append(newKeys, config.KeySlotConfig{
 			Label:       k.Label,
+			Mode:        mode,
 			Short:       k.Short,
 			Long:        k.Long,
 			ShortTarget: k.TargetOverride,
@@ -947,6 +996,7 @@ func (s *StudioService) OpenSystemSettings(pane string) error {
 
 // SetTransportMode switches AU05 between "auto", "hardware", and "virtual".
 func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
+	s.actionEngine.ReleaseActivePTT(context.Background())
 	tm := au05.TransportMode(strings.ToLower(strings.TrimSpace(mode)))
 	if err := s.au05Mgr.SetMode(tm); err != nil {
 		return s.GetSnapshot(), err
@@ -997,6 +1047,7 @@ func (s *StudioService) syncPersistedPrefsToVirtualDevice() {
 
 // SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle.
 func (s *StudioService) SafeDisconnectDevice() (StudioState, error) {
+	s.actionEngine.ReleaseActivePTT(context.Background())
 	err := s.au05Mgr.SafeDisconnect()
 	s.broadcastState()
 	return s.GetSnapshot(), err

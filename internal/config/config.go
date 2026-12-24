@@ -17,6 +17,15 @@ const (
 	CurrentProfileVersion = 1
 	DefaultHookPort       = 17865
 	DefaultLongPressMs    = 450
+	DefaultPTTDelayMs     = 260
+	DefaultPTTMaxHoldSec  = 60
+	DefaultDoubaoSourceID = "com.bytedance.inputmethod.doubaoime"
+)
+
+// KeySlotMode constants define how a physical key triggers actions.
+const (
+	KeyModeTapHold    = "tap_hold"
+	KeyModePushToTalk = "push_to_talk"
 )
 
 // RoutingMode controls how Vibe Key selects which AI app receives hardware events.
@@ -44,9 +53,10 @@ type ActionSpec struct {
 	Steps    []ActionSpec      `json:"steps,omitempty"`
 }
 
-// KeySlotConfig binds one physical AU05 key (short press & long press) on a layer.
+// KeySlotConfig binds one physical AU05 key (short press & long press, or push-to-talk) on a layer.
 type KeySlotConfig struct {
 	Label       string `json:"label"`
+	Mode        string `json:"mode,omitempty"` // "tap_hold" | "push_to_talk"
 	Short       string `json:"short"`
 	Long        string `json:"long,omitempty"`
 	ShortTarget string `json:"shortTarget,omitempty"`
@@ -119,6 +129,63 @@ type DevicePrefs struct {
 	MicNRLevel    uint8  `json:"micNrLevel"`    // 0..3
 }
 
+// PTTConfig configures Push-to-Talk (按住说话) voice input (e.g. Doubao Voice Input via Right Option).
+type PTTConfig struct {
+	Enabled           bool     `json:"enabled"`
+	TriggerKeys       []string `json:"triggerKeys"`       // default: ["right_opt"]
+	AutoFocusInput    bool     `json:"autoFocusInput"`    // default: true
+	AutoSendOnRelease bool     `json:"autoSendOnRelease"` // default: false
+	AutoSendDelayMs   int      `json:"autoSendDelayMs"`   // default: 260
+	SwitchInputSource bool     `json:"switchInputSource"` // default: false
+	InputSourceID     string   `json:"inputSourceId"`     // default: "com.bytedance.inputmethod.doubaoime"
+	MaxHoldSec        int      `json:"maxHoldSec"`        // default: 60
+}
+
+// DefaultPTTConfig returns safe defaults tuned for Doubao Voice Input on macOS (Right Option).
+func DefaultPTTConfig() PTTConfig {
+	return PTTConfig{
+		Enabled:           true,
+		TriggerKeys:       []string{"right_opt"},
+		AutoFocusInput:    true,
+		AutoSendOnRelease: false,
+		AutoSendDelayMs:   DefaultPTTDelayMs,
+		SwitchInputSource: false,
+		InputSourceID:     DefaultDoubaoSourceID,
+		MaxHoldSec:        DefaultPTTMaxHoldSec,
+	}
+}
+
+// Normalize fills in missing or out-of-range PTT fields.
+func (p *PTTConfig) Normalize() {
+	cleanKeys := make([]string, 0, len(p.TriggerKeys))
+	for _, k := range p.TriggerKeys {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			cleanKeys = append(cleanKeys, trimmed)
+		}
+	}
+	if len(cleanKeys) == 0 {
+		cleanKeys = []string{"right_opt"}
+	}
+	p.TriggerKeys = cleanKeys
+
+	if p.AutoSendDelayMs <= 0 {
+		p.AutoSendDelayMs = DefaultPTTDelayMs
+	} else if p.AutoSendDelayMs > 5000 {
+		p.AutoSendDelayMs = 5000
+	}
+
+	p.InputSourceID = strings.TrimSpace(p.InputSourceID)
+	if p.InputSourceID == "" {
+		p.InputSourceID = DefaultDoubaoSourceID
+	}
+
+	if p.MaxHoldSec < 5 {
+		p.MaxHoldSec = DefaultPTTMaxHoldSec
+	} else if p.MaxHoldSec > 300 {
+		p.MaxHoldSec = 300
+	}
+}
+
 // AppConfig is the top-level persisted configuration in config.json.
 type AppConfig struct {
 	Version       int           `json:"version"`
@@ -128,6 +195,7 @@ type AppConfig struct {
 	HookPort      int           `json:"hookPort"`
 	LaunchAtLogin bool          `json:"launchAtLogin"`
 	Device        DevicePrefs   `json:"device"`
+	PTT           PTTConfig     `json:"ptt"`
 	Layers        []LayerConfig `json:"layers"`
 }
 
@@ -139,7 +207,7 @@ func DefaultLayers() []LayerConfig {
 			Name:        "活跃 Agent",
 			Description: "自动跟随当前或锁定的 AI 编程助手，一键语音、审批确认、打断与滚动",
 			Keys: []KeySlotConfig{
-				{Label: "语音输入", Short: "voice_toggle", Long: "dictation"},
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Long: "dictation"},
 				{Label: "确认 / 发送", Short: "smart_confirm", Long: "focus"},
 				{Label: "取消 / 新建", Short: "smart_cancel", Long: "new_chat"},
 			},
@@ -203,6 +271,7 @@ func DefaultConfig() *AppConfig {
 			LEDBrightness: 80,
 			MicNRLevel:    1,
 		},
+		PTT:    DefaultPTTConfig(),
 		Layers: DefaultLayers(),
 	}
 }
@@ -227,6 +296,7 @@ func (c *AppConfig) Normalize() {
 	if c.Device.LEDBrightness > 100 {
 		c.Device.LEDBrightness = 100
 	}
+	c.PTT.Normalize()
 	if len(c.Layers) == 0 {
 		c.Layers = DefaultLayers()
 	}
@@ -236,6 +306,12 @@ func (c *AppConfig) Normalize() {
 				Label: fmt.Sprintf("Key %d", len(c.Layers[i].Keys)+1),
 				Short: "focus",
 			})
+		}
+		for k := range c.Layers[i].Keys {
+			mode := strings.TrimSpace(c.Layers[i].Keys[k].Mode)
+			if mode != "" && mode != KeyModeTapHold && mode != KeyModePushToTalk {
+				c.Layers[i].Keys[k].Mode = KeyModeTapHold
+			}
 		}
 	}
 	if c.ActiveLayer < 0 || c.ActiveLayer >= len(c.Layers) {
@@ -388,6 +464,10 @@ func (s *Store) Load() (*AppConfig, error) {
 	cfg := DefaultConfig()
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", s.ConfigPath(), err)
+	}
+	// Backfill DefaultPTTConfig when loading legacy config files with empty triggerKeys.
+	if len(cfg.PTT.TriggerKeys) == 0 {
+		cfg.PTT = DefaultPTTConfig()
 	}
 	cfg.Normalize()
 	return cfg, nil

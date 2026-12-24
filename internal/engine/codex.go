@@ -171,6 +171,13 @@ func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
 	return &cp
 }
 
+// FocusInputShortcut implements targets.FocusInputHintProvider.
+// Returns nil so Tier 0 (already focused) + Tier 2 (Electron AXUIElement bottom AXTextArea)
+// handle Codex Desktop cleanly.
+func (c *CodexAdapter) FocusInputShortcut() []string {
+	return nil
+}
+
 // DetectCLI finds `codex` on PATH or bundled inside /Applications/ChatGPT.app.
 func (c *CodexAdapter) DetectCLI() string {
 	if p, err := exec.LookPath("codex"); err == nil && p != "" {
@@ -516,6 +523,13 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 	switch action {
 	case targets.ActionFocus:
 		return c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
+
+	case targets.ActionFocusInput:
+		if err := c.ensureFocused(ctx); err != nil {
+			return err
+		}
+		_, err := c.exec.FocusInputBox(ctx, codexBundleID, c.FocusInputShortcut())
+		return err
 
 	case targets.ActionScrollUp:
 		return c.exec.SendScroll(ctx, 3)

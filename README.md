@@ -12,8 +12,12 @@ It runs as a lightweight macOS menu-bar accessory + studio window with zero Ulan
   - Targets Ulanzi AU05 (`VID 0xFFF1`, `PID 0x00DD`, Vendor Interface 3 `Usage Page 0xFFFC`, Report `0x55`) via `purego` + `IOKit` / `CoreFoundation` (`CGO_ENABLED=0`).
   - Full 32-round TEA/ECB framing, Software Online (`01 01 10 00 03`) handoff, 1 Hz Studio heartbeat (`06 01 23 00 01`), synchronous Software Offline (`01 01 10 00 00`) on exit/disconnect, telemetry queries, safe read-before-write device settings, and a built-in **Virtual Simulator** (`VirtualTransport`) when hardware is unplugged.
   - Built-in gesture recognizer: Short Press, Long Press (≥450ms), and rotary CW/CCW pulses.
+- **Doubao Voice Input Push-to-Talk (按住说话) & 3-Tier Auto-Focus Input Box**:
+  - Layer 1 Key 1 defaults to `push_to_talk` mode triggering **Right Option (`right_opt`)** via pure-Go `CoreGraphics` `kCGEventFlagsChanged` (fully configurable: Left Option, Right Command, Fn/Globe, or custom combo).
+  - **3-Tier Auto-Focus**: Tier 0 (`0ms` fast path when cursor is already in a text box or terminal) → Tier 1 (app-native chat focus shortcut for Cursor/Windsurf/Zed) → Tier 2 (pure-Go `AXUIElement` with `AXManualAccessibility=true` locating the bottom-most wide editable `AXTextArea` in Electron apps like Antigravity, Codex/ChatGPT, T3 Code, with cursor-restoring center-click fallback).
+  - Optional automatic Doubao IME switching (`com.bytedance.inputmethod.doubaoime` via `Carbon` `TISSelectInputSource`), optional auto-send (`Return`) on release, and safety release watchdog (auto-releases on timeout, layer switch, disconnect, or quit so modifiers never stick).
 - **Context-Smart 3-Layer Control Engine (`internal/engine`)**:
-  - **Layer 1 (活跃 Agent)**: Key 1 Voice / macOS Dictation; Key 2 Smart Confirm (`approve` when `waiting_approval`, else `send`) / Focus; Key 3 Smart Cancel (`reject` when `waiting_approval`, `stop` when `running`, else `new_chat`) / New Chat; Knob Scroll / Focus / Next Layer.
+  - **Layer 1 (活跃 Agent)**: Key 1 Push-to-Talk (Doubao Voice Input, default Right Option); Key 2 Smart Confirm (`approve` when `waiting_approval`, else `send`) / Focus; Key 3 Smart Cancel (`reject` when `waiting_approval`, `stop` when `running`, else `new_chat`) / New Chat; Knob Scroll / Focus / Next Layer.
   - **Layer 2 (应用与会话切换)**: One-tap focus & lock for Antigravity / Codex, Quick Switcher (`⌘K`), Auto-Follow toggle, Knob target cycling.
   - **Layer 3 (工作区效率)**: Sidebar (`⌘B`), Terminal (`⌘J`), Command Palette (`⌘⇧P`), Diff & Mode toggles.
 - **Unified AI Target Adapters & Custom Extensibility (`internal/targets`, `internal/config`)**:

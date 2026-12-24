@@ -247,3 +247,91 @@ func TestStudioService_VirtualSettingsPersistAcrossReconnect(t *testing.T) {
 		t.Fatalf("virtual settings reverted after reconnect: got %+v, want %+v", st.Device.Settings, want)
 	}
 }
+
+func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// 1. Default Layer 0 Key 1 should be push_to_talk and default PTT should use right_opt
+	snap := svc.GetSnapshot()
+	if snap.PTT.TriggerKeys[0] != "right_opt" || !snap.PTT.AutoFocusInput || snap.PTTActive {
+		t.Fatalf("unexpected default PTT snapshot: ptt=%+v active=%v", snap.PTT, snap.PTTActive)
+	}
+	if snap.Layers[0].Keys[0].Mode != config.KeyModePushToTalk {
+		t.Fatalf("expected Layer 0 Key 1 mode=push_to_talk, got %q", snap.Layers[0].Keys[0].Mode)
+	}
+
+	// 2. Update PTT config via HTTP bridge POST /api/ptt
+	recCfg := httptest.NewRecorder()
+	reqCfg := httptest.NewRequest(
+		http.MethodPost,
+		"/api/ptt",
+		bytes.NewBufferString(`{"enabled":true,"triggerKeys":["right_opt"],"autoFocusInput":true,"autoSendOnRelease":true,"autoSendDelayMs":10,"switchInputSource":true,"inputSourceId":"com.bytedance.inputmethod.doubaoime","maxHoldSec":45}`),
+	)
+	reqCfg.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recCfg, reqCfg)
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("POST /api/ptt failed: %d %s", recCfg.Code, recCfg.Body.String())
+	}
+	var updated StudioState
+	if err := json.NewDecoder(recCfg.Body).Decode(&updated); err != nil {
+		t.Fatalf("decode /api/ptt: %v", err)
+	}
+	if !updated.PTT.AutoSendOnRelease || !updated.PTT.SwitchInputSource || updated.PTT.MaxHoldSec != 45 {
+		t.Fatalf("unexpected updated PTT config: %+v", updated.PTT)
+	}
+
+	mockExec.ResetCalls()
+
+	// 3. Hold Key 1 down via POST /api/key-hold -> pttActive=true, HoldKeyDown(["right_opt"])
+	recDown := httptest.NewRecorder()
+	reqDown := httptest.NewRequest(http.MethodPost, "/api/key-hold", bytes.NewBufferString(`{"control":0,"down":true}`))
+	reqDown.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recDown, reqDown)
+	if recDown.Code != http.StatusOK {
+		t.Fatalf("POST /api/key-hold down failed: %d", recDown.Code)
+	}
+	var downState StudioState
+	if err := json.NewDecoder(recDown.Body).Decode(&downState); err != nil {
+		t.Fatalf("decode down state: %v", err)
+	}
+	if !downState.PTTActive {
+		t.Fatalf("expected pttActive=true after Key 1 down")
+	}
+
+	// 4. Release Key 1 via POST /api/key-hold -> pttActive=false, HoldKeyUp(["right_opt"]) + auto-send return
+	recUp := httptest.NewRecorder()
+	reqUp := httptest.NewRequest(http.MethodPost, "/api/key-hold", bytes.NewBufferString(`{"control":0,"down":false}`))
+	reqUp.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recUp, reqUp)
+	if recUp.Code != http.StatusOK {
+		t.Fatalf("POST /api/key-hold up failed: %d", recUp.Code)
+	}
+	var upState StudioState
+	if err := json.NewDecoder(recUp.Body).Decode(&upState); err != nil {
+		t.Fatalf("decode up state: %v", err)
+	}
+	if upState.PTTActive {
+		t.Fatalf("expected pttActive=false after Key 1 up")
+	}
+
+	var sawFocus, sawIME, sawDown, sawUp, sawSend bool
+	for _, c := range mockExec.RecordedCalls() {
+		switch c.Method {
+		case "FocusInputBox":
+			sawFocus = true
+		case "SelectInputSource":
+			sawIME = true
+		case "HoldKeyDown":
+			sawDown = true
+		case "HoldKeyUp":
+			sawUp = true
+		case "SendShortcut":
+			sawSend = true
+		}
+	}
+	if !sawFocus || !sawIME || !sawDown || !sawUp || !sawSend {
+		t.Fatalf("expected full PTT call sequence (focus=%v ime=%v down=%v up=%v send=%v), calls=%+v",
+			sawFocus, sawIME, sawDown, sawUp, sawSend, mockExec.RecordedCalls())
+	}
+}

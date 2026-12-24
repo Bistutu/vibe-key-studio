@@ -24,6 +24,8 @@ type ActionID string
 
 const (
 	ActionFocus            ActionID = "focus"
+	ActionFocusInput       ActionID = "focus_input"
+	ActionPushToTalk       ActionID = "push_to_talk"
 	ActionVoiceToggle      ActionID = "voice_toggle"
 	ActionDictation        ActionID = "dictation"
 	ActionSend             ActionID = "send"
@@ -115,6 +117,12 @@ type ProfileProvider interface {
 	ProfileSpec() *config.ProfileSpec
 }
 
+// FocusInputHintProvider is optionally implemented by adapters that expose a native
+// keyboard shortcut for focusing the chat composer input box (Tier 1 in 3-tier FocusInputBox).
+type FocusInputHintProvider interface {
+	FocusInputShortcut() []string
+}
+
 // ActionMeta describes a canonical action for the visual keymap editor.
 type ActionMeta struct {
 	ID       ActionID `json:"id"`
@@ -125,6 +133,7 @@ type ActionMeta struct {
 // CanonicalActionCatalog returns the ordered list of actions available in the UI keymap editor.
 func CanonicalActionCatalog() []ActionMeta {
 	return []ActionMeta{
+		{ID: ActionPushToTalk, Label: "按住说话 (豆包 PTT)", Category: "agent"},
 		{ID: ActionVoiceToggle, Label: "语音输入 (原生)", Category: "agent"},
 		{ID: ActionDictation, Label: "macOS 听写", Category: "agent"},
 		{ID: ActionSmartConfirm, Label: "智能确认 / 发送", Category: "agent"},
@@ -135,6 +144,7 @@ func CanonicalActionCatalog() []ActionMeta {
 		{ID: ActionStop, Label: "停止生成", Category: "agent"},
 		{ID: ActionNewChat, Label: "新建对话 / 线程", Category: "agent"},
 		{ID: ActionFocus, Label: "聚焦目标应用", Category: "navigation"},
+		{ID: ActionFocusInput, Label: "聚焦输入框", Category: "navigation"},
 		{ID: ActionQuickSwitcher, Label: "快捷会话切换", Category: "navigation"},
 		{ID: ActionNextSession, Label: "下一个会话", Category: "navigation"},
 		{ID: ActionPrevSession, Label: "上一个会话", Category: "navigation"},

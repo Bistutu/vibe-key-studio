@@ -37,9 +37,11 @@ func setupTestEngine(t *testing.T) (*ActionEngine, *targets.TargetManager, *maco
 		BridgeURL:       "-", // disable live loopback probe in unit tests
 		ActivationDelay: 0,
 	}))
+	mgr.RegisterBuiltinPresets()
 	mgr.ApplyConfig(cfg)
 
 	eng := NewActionEngine(cfg, store, mgr, mockExec)
+	eng.pttActivateWait = 0
 	return eng, mgr, mockExec
 }
 
@@ -75,15 +77,20 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 	mgr.HandleFrontmostApp(mock.Frontmost)
 
-	// Raw down/up edges should be ignored by ActionEngine.
-	if got := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown}); got != nil {
-		t.Fatalf("expected nil for raw GestureDown, got %+v", got)
+	// Raw down/up edges on regular tap_hold keys (Key 2) should be ignored by ActionEngine.
+	if got := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDown}); got != nil {
+		t.Fatalf("expected nil for raw GestureDown on tap_hold key2, got %+v", got)
 	}
 
-	// Layer 0 Key 1 short press -> Antigravity native voice Ctrl+M.
+	// Switch Layer 0 Key 1 temporarily to tap_hold -> short press dispatches Antigravity native voice Ctrl+M.
+	layers := eng.Layers()
+	layers[0].Keys[0].Mode = config.KeyModeTapHold
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers: %v", err)
+	}
 	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress, Simulated: true})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionVoiceToggle {
-		t.Fatalf("Layer 0 Key1 short failed: %+v", entry)
+		t.Fatalf("Layer 0 Key1 tap_hold short failed: %+v", entry)
 	}
 	assertLastShortcut(t, mock, []string{"ctrl", "m"})
 
@@ -157,6 +164,113 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 	}
 }
 
+func TestActionEnginePushToTalkHoldReleaseAndSuppression(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+
+	// Default Layer 0 Key 1 is push_to_talk with Right Option.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"}
+	_ = mgr.SetLockedTarget("antigravity")
+
+	var pttStates []bool
+	eng.SetPTTStateCallback(func(active bool) {
+		pttStates = append(pttStates, active)
+	})
+
+	// 1. Key 1 Down -> activates Antigravity, calls FocusInputBox, calls HoldKeyDown(["right_opt"]).
+	start := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if start == nil || !start.OK || start.ActionID != targets.ActionPushToTalk || start.Gesture != "ptt_start" {
+		t.Fatalf("PTT start failed: %+v", start)
+	}
+	if !eng.PTTActive() {
+		t.Fatalf("expected PTTActive() == true")
+	}
+	if !strings.Contains(start.Message, "right_opt") || !strings.Contains(start.Message, "ax_focused") {
+		t.Fatalf("expected right_opt & focus tier in message, got %q", start.Message)
+	}
+
+	// 2. While held, GestureLongPress fired by au05.GestureRecognizer MUST be suppressed!
+	if suppressed := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureLongPress}); suppressed != nil {
+		t.Fatalf("expected long_press to be suppressed during PTT, got %+v", suppressed)
+	}
+
+	// 3. Key 1 Up -> releases Right Option via HoldKeyUp.
+	stop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if stop == nil || !stop.OK || stop.Gesture != "ptt_stop" {
+		t.Fatalf("PTT stop failed: %+v", stop)
+	}
+	if eng.PTTActive() {
+		t.Fatalf("expected PTTActive() == false after release")
+	}
+
+	// 4. Trailing GestureShortPress (when held <450ms) MUST also be suppressed!
+	if suppressed := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress}); suppressed != nil {
+		t.Fatalf("expected trailing short_press to be suppressed after PTT, got %+v", suppressed)
+	}
+
+	// Verify call sequence: ActivateApp -> FocusInputBox -> HoldKeyDown -> HoldKeyUp.
+	assertMethodOrder(t, mock.RecordedCalls(), "ActivateApp", "FocusInputBox", "HoldKeyDown", "HoldKeyUp")
+	if len(pttStates) != 2 || !pttStates[0] || pttStates[1] {
+		t.Fatalf("expected PTT callbacks [true, false], got %v", pttStates)
+	}
+}
+
+func TestActionEnginePTTAutoSendDoubaoSwitchAndSafetyRelease(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+
+	// Switch to Cursor (has FocusInputShortcut ["cmd", "l"]), enable AutoSendOnRelease + Doubao Switch + custom trigger.
+	if err := mgr.SetLockedTarget("cursor"); err != nil {
+		t.Fatalf("SetLockedTarget cursor: %v", err)
+	}
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}
+
+	ptt := eng.PTTConfig()
+	ptt.TriggerKeys = []string{"ctrl", "opt", "space"}
+	ptt.AutoFocusInput = true
+	ptt.AutoSendOnRelease = true
+	ptt.AutoSendDelayMs = 1 // fast for test
+	ptt.SwitchInputSource = true
+	ptt.InputSourceID = config.DefaultDoubaoSourceID
+	if err := eng.UpdatePTTConfig(ptt); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+
+	// Start & release PTT -> should select Doubao IME, focus Cursor via shortcut hint, hold custom combo, release, then Send Return.
+	start := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown, Simulated: true})
+	if start == nil || !start.OK || !strings.Contains(start.Message, "聚焦:shortcut") || !strings.Contains(start.Message, config.DefaultDoubaoSourceID) {
+		t.Fatalf("unexpected PTT start entry: %+v", start)
+	}
+	stop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp, Simulated: true})
+	if stop == nil || !stop.OK || !strings.Contains(stop.Message, "自动发送") {
+		t.Fatalf("expected auto-send message on PTT stop, got %+v", stop)
+	}
+	assertMethodOrder(t, mock.RecordedCalls(), "FocusInputBox", "SelectInputSource", "HoldKeyDown", "HoldKeyUp", "SendShortcut")
+	assertLastShortcut(t, mock, []string{"return"})
+
+	// Test safety ReleaseActivePTT (e.g. on layer change or device disconnect).
+	mock.ResetCalls()
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if !eng.PTTActive() {
+		t.Fatalf("expected PTT active before safety release")
+	}
+	// Switching layer must automatically release held key!
+	if err := eng.SetActiveLayer(1); err != nil {
+		t.Fatalf("SetActiveLayer: %v", err)
+	}
+	if eng.PTTActive() {
+		t.Fatalf("expected SetActiveLayer to release active PTT")
+	}
+	assertMethodOrder(t, mock.RecordedCalls(), "HoldKeyDown", "HoldKeyUp")
+
+	// Calling ReleaseActivePTT again is idempotent (no duplicate HoldKeyUp).
+	before := len(mock.RecordedCalls())
+	eng.ReleaseActivePTT(ctx)
+	if len(mock.RecordedCalls()) != before {
+		t.Fatalf("expected idempotent ReleaseActivePTT")
+	}
+}
+
 func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	ctx := context.Background()
 	eng, _, mock := setupTestEngine(t)
@@ -165,8 +279,17 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	mock.Permissions.Accessibility = false
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 
-	// Keystroke fails gracefully with actionable Accessibility hint.
-	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
+	// PTT start fails gracefully without leaving PTT stuck active.
+	pttEntry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if pttEntry == nil || pttEntry.OK || !strings.Contains(pttEntry.Message, "Accessibility") {
+		t.Fatalf("expected Accessibility guidance for PTT, got %+v", pttEntry)
+	}
+	if eng.PTTActive() {
+		t.Fatalf("PTT must not remain active when HoldKeyDown fails")
+	}
+
+	// Keystroke on Key 2 also fails gracefully with actionable Accessibility hint.
+	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
 	if entry == nil || entry.OK {
 		t.Fatalf("expected failure without Accessibility, got %+v", entry)
 	}
@@ -346,4 +469,21 @@ func assertLastShortcut(t *testing.T, mock *macos.MockExecutor, want []string) {
 		}
 	}
 	t.Fatalf("no SendShortcut call recorded; wanted %v", want)
+}
+
+func assertMethodOrder(t *testing.T, calls []macos.RecordedCall, want ...string) {
+	t.Helper()
+	idx := 0
+	for _, c := range calls {
+		if idx < len(want) && c.Method == want[idx] {
+			idx++
+		}
+	}
+	if idx != len(want) {
+		var got []string
+		for _, c := range calls {
+			got = append(got, c.Method)
+		}
+		t.Fatalf("expected method subsequence %v, got %v", want, got)
+	}
 }

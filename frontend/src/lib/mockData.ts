@@ -7,9 +7,9 @@ export function createDefaultLayers(): LayerConfig[] {
       name: "Layer 1: 活跃 Agent",
       subtitle: "默认操作层 · 随目标状态智能切换确认/取消语义",
       keys: [
-        { label: "Key 1 · 语音", short: "voice_toggle", long: "dictation" },
-        { label: "Key 2 · 确认", short: "smart_confirm", long: "focus" },
-        { label: "Key 3 · 停止", short: "smart_cancel", long: "new_chat" },
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", long: "dictation" },
+        { label: "Key 2 · 确认", mode: "tap_hold", short: "smart_confirm", long: "focus" },
+        { label: "Key 3 · 停止", mode: "tap_hold", short: "smart_cancel", long: "new_chat" },
       ],
       knob: {
         cw: "scroll_down",
@@ -265,6 +265,17 @@ export function createInitialMockState(): StudioState {
     activeLayer: 0,
     hookServerUrl: "http://127.0.0.1:17865",
     hookServerRunning: true,
+    ptt: {
+      enabled: true,
+      triggerKeys: ["right_opt"],
+      autoFocusInput: true,
+      autoSendOnRelease: false,
+      autoSendDelayMs: 260,
+      switchInputSource: false,
+      inputSourceId: "com.bytedance.inputmethod.doubaoime",
+      maxHoldSec: 60,
+    },
+    pttActive: false,
     permissions: {
       accessibility: false,
       inputMonitoring: true,

@@ -96,6 +96,17 @@ func (a *ProfileAdapter) ProfileSpec() *config.ProfileSpec {
 	return &cp
 }
 
+// FocusInputShortcut returns the profile's native focus-input shortcut keys if configured.
+func (a *ProfileAdapter) FocusInputShortcut() []string {
+	spec, ok := a.spec.Actions[string(ActionFocusInput)]
+	if !ok || strings.ToLower(strings.TrimSpace(spec.Type)) != "shortcut" || len(spec.Keys) == 0 {
+		return nil
+	}
+	out := make([]string, len(spec.Keys))
+	copy(out, spec.Keys)
+	return out
+}
+
 // DetectRunning checks whether the target app/process (or its local server) is running.
 func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
 	if a.exec != nil && (len(a.spec.Match.BundleIDs) > 0 || len(a.spec.Match.ProcessNames) > 0) {
@@ -186,6 +197,24 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 				action = ActionNewChat
 			}
 		}
+	}
+
+	// Handle ActionFocusInput via 3-tier FocusInputBox unless profile overrides with a custom non-shortcut action.
+	if action == ActionFocusInput {
+		if customSpec, hasCustom := a.spec.Actions[string(ActionFocusInput)]; hasCustom && strings.ToLower(strings.TrimSpace(customSpec.Type)) != "shortcut" {
+			return a.executeSpec(ctx, customSpec, true)
+		}
+		if a.spec.Activation.ActivateBeforeAction {
+			if err := a.ensureActivated(ctx); err != nil {
+				return err
+			}
+		}
+		bundleID := ""
+		if len(a.spec.Match.BundleIDs) > 0 {
+			bundleID = a.spec.Match.BundleIDs[0]
+		}
+		_, err := a.exec.FocusInputBox(ctx, bundleID, a.FocusInputShortcut())
+		return err
 	}
 
 	spec, ok := a.spec.Actions[string(action)]
@@ -728,6 +757,7 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
 			Actions: map[string]config.ActionSpec{
 				"focus":           {Type: "activate"},
+				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "l"}},
 				"voice_toggle":    {Type: "dictation"},
 				"dictation":       {Type: "dictation"},
 				"send":            {Type: "shortcut", Keys: []string{"return"}},
@@ -763,6 +793,7 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
 			Actions: map[string]config.ActionSpec{
 				"focus":           {Type: "activate"},
+				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "l"}},
 				"voice_toggle":    {Type: "dictation"},
 				"dictation":       {Type: "dictation"},
 				"send":            {Type: "shortcut", Keys: []string{"cmd", "return"}},
@@ -796,6 +827,7 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
 			Actions: map[string]config.ActionSpec{
 				"focus":           {Type: "activate"},
+				"focus_input":     {Type: "shortcut", Keys: []string{"ctrl", "shift", "a"}},
 				"voice_toggle":    {Type: "dictation"},
 				"dictation":       {Type: "dictation"},
 				"send":            {Type: "shortcut", Keys: []string{"cmd", "return"}},

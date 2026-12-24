@@ -15,15 +15,25 @@ var (
 	ErrAccessibilityRequired = errors.New("macOS Accessibility permission is required for keyboard/scroll automation")
 	ErrUnsupportedPlatform   = errors.New("macOS automation is only supported on darwin")
 	ErrInvalidShortcut       = errors.New("invalid keyboard shortcut")
+	ErrInputSourceNotFound   = errors.New("macOS input source not found")
 )
 
-// CoreGraphics CGEventFlags modifier masks.
+// CoreGraphics CGEventFlags modifier masks and device-specific left/right masks (IOLLEvent.h).
 const (
 	FlagShift       uint64 = 0x00020000 // kCGEventFlagMaskShift
 	FlagControl     uint64 = 0x00040000 // kCGEventFlagMaskControl
 	FlagAlternate   uint64 = 0x00080000 // kCGEventFlagMaskAlternate (Option)
 	FlagCommand     uint64 = 0x00100000 // kCGEventFlagMaskCommand
 	FlagSecondaryFn uint64 = 0x00800000 // kCGEventFlagMaskSecondaryFn
+
+	DeviceMaskLeftCtrl   uint64 = 0x00000001 // NX_DEVICELCTLKEYMASK
+	DeviceMaskLeftShift  uint64 = 0x00000002 // NX_DEVICELSHIFTKEYMASK
+	DeviceMaskRightShift uint64 = 0x00000004 // NX_DEVICERSHIFTKEYMASK
+	DeviceMaskLeftCmd    uint64 = 0x00000008 // NX_DEVICELCMDKEYMASK
+	DeviceMaskRightCmd   uint64 = 0x00000010 // NX_DEVICERCMDKEYMASK
+	DeviceMaskLeftOpt    uint64 = 0x00000020 // NX_DEVICELALTKEYMASK
+	DeviceMaskRightOpt   uint64 = 0x00000040 // NX_DEVICERALTKEYMASK
+	DeviceMaskRightCtrl  uint64 = 0x00002000 // NX_DEVICERCTLKEYMASK
 )
 
 // PermissionStatus captures macOS TCC permissions needed by Vibe Key Studio.
@@ -40,6 +50,13 @@ type FrontmostApp struct {
 	PID      int    `json:"pid"`
 }
 
+// FocusInputResult reports how FocusInputBox focused (or fell back from focusing) the chat composer.
+type FocusInputResult struct {
+	Focused bool   `json:"focused"`
+	Method  string `json:"method"` // "already_focused" | "shortcut" | "ax_focused" | "ax_click" | "terminal" | "fallback"
+	Detail  string `json:"detail,omitempty"`
+}
+
 // Executor abstracts macOS window management, permission checks, and synthetic input.
 type Executor interface {
 	CheckPermissions() PermissionStatus
@@ -53,6 +70,10 @@ type Executor interface {
 	RunAppleScript(ctx context.Context, script string) (string, error)
 	TriggerDictation(ctx context.Context) error
 	OpenURL(ctx context.Context, rawURL string) error
+	HoldKeyDown(ctx context.Context, keys []string) error
+	HoldKeyUp(ctx context.Context, keys []string) error
+	FocusInputBox(ctx context.Context, bundleID string, fallbackShortcut []string) (FocusInputResult, error)
+	SelectInputSource(ctx context.Context, sourceID string) error
 }
 
 // Shortcut is a normalized macOS virtual keycode + modifier flag combination.
@@ -64,12 +85,50 @@ type Shortcut struct {
 	Modifiers   []string
 }
 
+// HoldSpec describes a holdable trigger key for Push-to-Talk (either a solo modifier key
+// emitted via kCGEventFlagsChanged or a regular/combo key emitted via KeyDown/KeyUp).
+type HoldSpec struct {
+	KeyCode        uint16
+	Flags          uint64
+	IsSoloModifier bool
+	KeyName        string
+}
+
+type soloModDef struct {
+	keyCode uint16
+	flags   uint64
+}
+
+var soloModifiers = map[string]soloModDef{
+	"right_opt":   {keyCode: 0x3D, flags: FlagAlternate | DeviceMaskRightOpt},
+	"left_opt":    {keyCode: 0x3A, flags: FlagAlternate | DeviceMaskLeftOpt},
+	"opt":         {keyCode: 0x3A, flags: FlagAlternate | DeviceMaskLeftOpt},
+	"right_cmd":   {keyCode: 0x36, flags: FlagCommand | DeviceMaskRightCmd},
+	"left_cmd":    {keyCode: 0x37, flags: FlagCommand | DeviceMaskLeftCmd},
+	"cmd":         {keyCode: 0x37, flags: FlagCommand | DeviceMaskLeftCmd},
+	"right_ctrl":  {keyCode: 0x3E, flags: FlagControl | DeviceMaskRightCtrl},
+	"left_ctrl":   {keyCode: 0x3B, flags: FlagControl | DeviceMaskLeftCtrl},
+	"ctrl":        {keyCode: 0x3B, flags: FlagControl | DeviceMaskLeftCtrl},
+	"right_shift": {keyCode: 0x3C, flags: FlagShift | DeviceMaskRightShift},
+	"left_shift":  {keyCode: 0x38, flags: FlagShift | DeviceMaskLeftShift},
+	"shift":       {keyCode: 0x38, flags: FlagShift | DeviceMaskLeftShift},
+	"fn":          {keyCode: 0x3F, flags: FlagSecondaryFn},
+}
+
 var modifierFlags = map[string]uint64{
-	"cmd":   FlagCommand,
-	"ctrl":  FlagControl,
-	"opt":   FlagAlternate,
-	"shift": FlagShift,
-	"fn":    FlagSecondaryFn,
+	"cmd":         FlagCommand,
+	"left_cmd":    FlagCommand | DeviceMaskLeftCmd,
+	"right_cmd":   FlagCommand | DeviceMaskRightCmd,
+	"ctrl":        FlagControl,
+	"left_ctrl":   FlagControl | DeviceMaskLeftCtrl,
+	"right_ctrl":  FlagControl | DeviceMaskRightCtrl,
+	"opt":         FlagAlternate,
+	"left_opt":    FlagAlternate | DeviceMaskLeftOpt,
+	"right_opt":   FlagAlternate | DeviceMaskRightOpt,
+	"shift":       FlagShift,
+	"left_shift":  FlagShift | DeviceMaskLeftShift,
+	"right_shift": FlagShift | DeviceMaskRightShift,
+	"fn":          FlagSecondaryFn,
 }
 
 // macOS Carbon virtual keycodes (HIToolbox/Events.h).
@@ -107,7 +166,7 @@ var keyCodes = map[string]uint16{
 	"down":          0x7D,
 	"up":            0x7E,
 
-	// Function keys
+	// Function keys (F1-F20)
 	"f1":  0x7A,
 	"f2":  0x78,
 	"f3":  0x63,
@@ -120,20 +179,63 @@ var keyCodes = map[string]uint16{
 	"f10": 0x6D,
 	"f11": 0x67,
 	"f12": 0x6F,
+	"f13": 0x69,
+	"f14": 0x6B,
+	"f15": 0x71,
+	"f16": 0x6A,
+	"f17": 0x40,
+	"f18": 0x4F,
+	"f19": 0x50,
+	"f20": 0x5A,
 }
 
-// NormalizeKeyName canonicalizes modifier and key aliases (e.g. "⌘" -> "cmd", "enter" -> "return").
+// Known terminal macOS bundle IDs where activating the window already focuses the CLI prompt.
+var terminalBundleIDs = map[string]bool{
+	"com.googlecode.iterm2":      true,
+	"com.apple.terminal":         true,
+	"com.mitchellh.ghostty":      true,
+	"dev.warp.warp-stable":       true,
+	"org.tabby":                  true,
+	"net.kovidgoyal.kitty":       true,
+	"com.github.wez.wezterm":     true,
+	"io.alacritty":               true,
+}
+
+// IsTerminalBundleID reports whether bundleID belongs to a known macOS terminal emulator.
+func IsTerminalBundleID(bundleID string) bool {
+	return terminalBundleIDs[strings.ToLower(strings.TrimSpace(bundleID))]
+}
+
+// NormalizeKeyName canonicalizes modifier and key aliases (e.g. "⌘" -> "cmd", "right_option" -> "right_opt").
 func NormalizeKeyName(raw string) string {
 	k := strings.ToLower(strings.TrimSpace(raw))
+	k = strings.ReplaceAll(k, "-", "_")
+	k = strings.ReplaceAll(k, " ", "_")
 	switch k {
 	case "command", "meta", "super", "⌘":
 		return "cmd"
+	case "left_command", "lcmd", "lcommand":
+		return "left_cmd"
+	case "right_command", "rcmd", "rcommand":
+		return "right_cmd"
 	case "control", "ctl", "⌃":
 		return "ctrl"
+	case "left_control", "lctrl", "lcontrol":
+		return "left_ctrl"
+	case "right_control", "rctrl", "rcontrol":
+		return "right_ctrl"
 	case "option", "alt", "⌥":
 		return "opt"
+	case "left_option", "left_alt", "lopt", "lalt":
+		return "left_opt"
+	case "right_option", "right_alt", "ropt", "ralt", "右option":
+		return "right_opt"
 	case "⇧":
 		return "shift"
+	case "lshift":
+		return "left_shift"
+	case "rshift":
+		return "right_shift"
 	case "globe":
 		return "fn"
 	case "enter", "cr", "↩", "⏎":
@@ -142,13 +244,19 @@ func NormalizeKeyName(raw string) string {
 		return "escape"
 	case "⇥":
 		return "tab"
-	case "spacebar", " ":
-		return "space"
+	case "spacebar", "":
+		if raw == " " {
+			return "space"
+		}
+		if k == "spacebar" {
+			return "space"
+		}
+		return ""
 	case "delete", "del", "bksp", "⌫":
 		return "backspace"
 	case "fwddelete", "⌦":
 		return "forwarddelete"
-	case "caps", "caps_lock", "caps-lock", "⇪":
+	case "caps", "caps_lock", "⇪":
 		return "capslock"
 	case "arrowup", "↑":
 		return "up"
@@ -172,8 +280,11 @@ func NormalizeKeyName(raw string) string {
 		return "\\"
 	case "backtick", "grave":
 		return "`"
-	case "minus", "dash":
-		return "-"
+	case "minus", "dash", "_":
+		if raw == "-" || k == "minus" || k == "dash" {
+			return "-"
+		}
+		return k
 	case "equal", "equals", "plus":
 		return "="
 	case "lbracket", "bracketleft":
@@ -195,6 +306,9 @@ func expandKeyTokens(keys []string) []string {
 	for _, token := range keys {
 		trimmed := strings.TrimSpace(token)
 		if trimmed == "" {
+			if token == " " {
+				out = append(out, "space")
+			}
 			continue
 		}
 		if trimmed == "+" {
@@ -210,9 +324,40 @@ func expandKeyTokens(keys []string) []string {
 			}
 			continue
 		}
-		out = append(out, NormalizeKeyName(trimmed))
+		if np := NormalizeKeyName(trimmed); np != "" {
+			out = append(out, np)
+		}
 	}
 	return out
+}
+
+// ParseHoldKey parses a Push-to-Talk trigger key spec (solo modifier like ["right_opt"] or
+// a standard key/combo like ["ctrl", "opt", "space"] / ["f18"]).
+func ParseHoldKey(keys []string) (HoldSpec, error) {
+	tokens := expandKeyTokens(keys)
+	if len(tokens) == 0 {
+		return HoldSpec{}, fmt.Errorf("%w: empty hold key list", ErrInvalidShortcut)
+	}
+	if len(tokens) == 1 {
+		if mod, ok := soloModifiers[tokens[0]]; ok {
+			return HoldSpec{
+				KeyCode:        mod.keyCode,
+				Flags:          mod.flags,
+				IsSoloModifier: true,
+				KeyName:        tokens[0],
+			}, nil
+		}
+	}
+	sc, err := ParseShortcut(tokens)
+	if err != nil {
+		return HoldSpec{}, err
+	}
+	return HoldSpec{
+		KeyCode:        sc.KeyCode,
+		Flags:          sc.Flags,
+		IsSoloModifier: false,
+		KeyName:        sc.KeyName,
+	}, nil
 }
 
 // ParseShortcut converts key names (e.g. ["cmd", "shift", "o"] or ["fn", "fn"]) into a macOS Shortcut.
@@ -233,20 +378,12 @@ func ParseShortcut(keys []string) (Shortcut, error) {
 				KeyName:     tok,
 			}, nil
 		}
-		if tok == "opt" {
+		if mod, ok := soloModifiers[tok]; ok {
 			return Shortcut{
-				KeyCode:     0x3A, // kVK_Option
-				Flags:       FlagAlternate,
+				KeyCode:     mod.keyCode,
+				Flags:       mod.flags,
 				IsDoubleTap: true,
-				KeyName:     "opt",
-			}, nil
-		}
-		if tok == "cmd" {
-			return Shortcut{
-				KeyCode:     0x37, // kVK_Command
-				Flags:       FlagCommand,
-				IsDoubleTap: true,
-				KeyName:     "cmd",
+				KeyName:     tok,
 			}, nil
 		}
 	}
@@ -369,6 +506,8 @@ type MockExecutor struct {
 	Frontmost         FrontmostApp
 	RunningApps       map[string]bool
 	AppleScriptResult string
+	FocusResult       FocusInputResult
+	FocusResultSet    bool
 	Errors            map[string]error
 	Calls             []RecordedCall
 }
@@ -513,4 +652,72 @@ func (m *MockExecutor) TriggerDictation(_ context.Context) error {
 
 func (m *MockExecutor) OpenURL(_ context.Context, rawURL string) error {
 	return m.record("OpenURL", rawURL)
+}
+
+func (m *MockExecutor) HoldKeyDown(_ context.Context, keys []string) error {
+	if _, err := ParseHoldKey(keys); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	hasAX := m.Permissions.Accessibility
+	m.mu.Unlock()
+	if err := m.record("HoldKeyDown", append([]string(nil), keys...)); err != nil {
+		return err
+	}
+	if !hasAX {
+		return ErrAccessibilityRequired
+	}
+	return nil
+}
+
+func (m *MockExecutor) HoldKeyUp(_ context.Context, keys []string) error {
+	if _, err := ParseHoldKey(keys); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	hasAX := m.Permissions.Accessibility
+	m.mu.Unlock()
+	if err := m.record("HoldKeyUp", append([]string(nil), keys...)); err != nil {
+		return err
+	}
+	if !hasAX {
+		return ErrAccessibilityRequired
+	}
+	return nil
+}
+
+func (m *MockExecutor) FocusInputBox(_ context.Context, bundleID string, fallbackShortcut []string) (FocusInputResult, error) {
+	if err := m.record("FocusInputBox", bundleID, append([]string(nil), fallbackShortcut...)); err != nil {
+		return FocusInputResult{Focused: false, Method: "fallback", Detail: err.Error()}, err
+	}
+	m.mu.Lock()
+	hasAX := m.Permissions.Accessibility
+	customSet := m.FocusResultSet
+	customRes := m.FocusResult
+	m.mu.Unlock()
+
+	if !hasAX {
+		return FocusInputResult{
+			Focused: false,
+			Method:  "fallback",
+			Detail:  "accessibility permission required",
+		}, nil
+	}
+	if customSet {
+		return customRes, nil
+	}
+	if IsTerminalBundleID(bundleID) {
+		return FocusInputResult{Focused: true, Method: "terminal", Detail: bundleID}, nil
+	}
+	if len(fallbackShortcut) > 0 {
+		return FocusInputResult{Focused: true, Method: "shortcut", Detail: strings.Join(fallbackShortcut, "+")}, nil
+	}
+	return FocusInputResult{Focused: true, Method: "ax_focused", Detail: bundleID}, nil
+}
+
+func (m *MockExecutor) SelectInputSource(_ context.Context, sourceID string) error {
+	if strings.TrimSpace(sourceID) == "" {
+		return ErrInputSourceNotFound
+	}
+	return m.record("SelectInputSource", sourceID)
 }

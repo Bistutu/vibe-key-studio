@@ -156,6 +156,13 @@ func (a *AntigravityAdapter) ProfileSpec() *config.ProfileSpec {
 	return &cp
 }
 
+// FocusInputShortcut implements targets.FocusInputHintProvider.
+// Returns nil so Tier 0 (already focused) + Tier 2 (Electron AXUIElement bottom AXTextArea)
+// handle Antigravity cleanly without accidentally toggling sidebars.
+func (a *AntigravityAdapter) FocusInputShortcut() []string {
+	return nil
+}
+
 // DetectCLI returns the path to the installed `agy` CLI if present.
 func (a *AntigravityAdapter) DetectCLI() string {
 	if p, err := exec.LookPath("agy"); err == nil && p != "" {
@@ -374,6 +381,13 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 	switch action {
 	case targets.ActionFocus:
 		return a.exec.ActivateApp(ctx, antigravityBundleID, antigravityAppName)
+
+	case targets.ActionFocusInput:
+		if err := a.ensureFocused(ctx); err != nil {
+			return err
+		}
+		_, err := a.exec.FocusInputBox(ctx, antigravityBundleID, a.FocusInputShortcut())
+		return err
 
 	case targets.ActionScrollUp:
 		return a.exec.SendScroll(ctx, 3)

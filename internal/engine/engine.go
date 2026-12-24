@@ -15,7 +15,10 @@ import (
 	"vibe-key-studio/internal/targets"
 )
 
-const maxActivityEntries = 100
+const (
+	maxActivityEntries       = 100
+	defaultPTTActivateDelay  = 50 * time.Millisecond
+)
 
 // ActivityEntry records a single dispatched hardware/UI/hook event for the studio activity feed.
 type ActivityEntry struct {
@@ -33,6 +36,19 @@ type ActivityEntry struct {
 	Message     string           `json:"message"`
 }
 
+type activePTTSession struct {
+	control       au05.ControlID
+	source        string
+	targetID      string
+	targetName    string
+	triggerKeys   []string
+	autoSend      bool
+	autoSendDelay time.Duration
+	startedAt     time.Time
+	watchdog      *time.Timer
+	token         uint64
+}
+
 // ActionEngine translates AU05 InputEvents (and manual UI triggers) through the active Layer
 // and context-smart rules into TargetManager actions, recording an ActivityEntry ring buffer.
 type ActionEngine struct {
@@ -43,14 +59,19 @@ type ActionEngine struct {
 	targetMgr *targets.TargetManager
 	exec      macos.Executor
 
-	activeLayer int
-	activities  []ActivityEntry
-	seq         atomic.Uint64
-	nowFn       func() time.Time
+	activeLayer     int
+	activities      []ActivityEntry
+	seq             atomic.Uint64
+	nowFn           func() time.Time
+	pttActivateWait time.Duration
+
+	activePTT       *activePTTSession
+	suppressGesture map[au05.ControlID]bool
 
 	nextSubID int
 	subs      map[int]func(ActivityEntry)
 	ledHook   func(au05.LEDMode)
+	pttHook   func(bool)
 }
 
 // NewActionEngine constructs an ActionEngine.
@@ -62,14 +83,16 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 	cp.Normalize()
 
 	return &ActionEngine{
-		store:       store,
-		cfg:         cp,
-		targetMgr:   targetMgr,
-		exec:        executor,
-		activeLayer: cp.ActiveLayer,
-		activities:  make([]ActivityEntry, 0, maxActivityEntries),
-		nowFn:       time.Now,
-		subs:        make(map[int]func(ActivityEntry)),
+		store:           store,
+		cfg:             cp,
+		targetMgr:       targetMgr,
+		exec:            executor,
+		activeLayer:     cp.ActiveLayer,
+		activities:      make([]ActivityEntry, 0, maxActivityEntries),
+		nowFn:           time.Now,
+		pttActivateWait: defaultPTTActivateDelay,
+		suppressGesture: make(map[au05.ControlID]bool),
+		subs:            make(map[int]func(ActivityEntry)),
 	}
 }
 
@@ -78,6 +101,13 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 func (e *ActionEngine) SetLEDHintCallback(fn func(au05.LEDMode)) {
 	e.mu.Lock()
 	e.ledHook = fn
+	e.mu.Unlock()
+}
+
+// SetPTTStateCallback registers an optional callback notified whenever PTTActive() changes.
+func (e *ActionEngine) SetPTTStateCallback(fn func(active bool)) {
+	e.mu.Lock()
+	e.pttHook = fn
 	e.mu.Unlock()
 }
 
@@ -98,6 +128,46 @@ func (e *ActionEngine) Subscribe(fn func(ActivityEntry)) func() {
 	}
 }
 
+// PTTActive reports whether a Push-to-Talk hold session is currently active.
+func (e *ActionEngine) PTTActive() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.activePTT != nil
+}
+
+// PTTConfig returns a copy of the current Push-to-Talk configuration.
+func (e *ActionEngine) PTTConfig() config.PTTConfig {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := e.cfg.PTT
+	out.TriggerKeys = append([]string(nil), e.cfg.PTT.TriggerKeys...)
+	return out
+}
+
+// UpdatePTTConfig normalizes, stores, and persists Push-to-Talk settings.
+// If PTT is disabled while a hold is active, the active PTT key is released safely.
+func (e *ActionEngine) UpdatePTTConfig(ptt config.PTTConfig) error {
+	ptt.Normalize()
+	if _, err := macos.ParseHoldKey(ptt.TriggerKeys); err != nil {
+		return fmt.Errorf("invalid PTT trigger keys %v: %w", ptt.TriggerKeys, err)
+	}
+
+	e.mu.Lock()
+	e.cfg.PTT = ptt
+	cfgCopy := e.cfg.Clone()
+	store := e.store
+	shouldRelease := !ptt.Enabled && e.activePTT != nil
+	e.mu.Unlock()
+
+	if shouldRelease {
+		e.ReleaseActivePTT(context.Background())
+	}
+	if store != nil {
+		return store.Save(cfgCopy)
+	}
+	return nil
+}
+
 // ActiveLayer returns the current 0-based layer index.
 func (e *ActionEngine) ActiveLayer() int {
 	e.mu.RLock()
@@ -106,7 +176,10 @@ func (e *ActionEngine) ActiveLayer() int {
 }
 
 // SetActiveLayer switches to a specific layer index and persists config if Store is attached.
+// Any active Push-to-Talk hold is safely released first so modifiers can never get stuck.
 func (e *ActionEngine) SetActiveLayer(idx int) error {
+	e.ReleaseActivePTT(context.Background())
+
 	e.mu.Lock()
 	if idx < 0 || idx >= len(e.cfg.Layers) {
 		e.mu.Unlock()
@@ -114,6 +187,7 @@ func (e *ActionEngine) SetActiveLayer(idx int) error {
 	}
 	e.activeLayer = idx
 	e.cfg.ActiveLayer = idx
+	e.suppressGesture = make(map[au05.ControlID]bool)
 	cfgCopy := e.cfg.Clone()
 	store := e.store
 	e.mu.Unlock()
@@ -137,6 +211,8 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 	if len(layers) == 0 {
 		return errors.New("at least one layer is required")
 	}
+	e.ReleaseActivePTT(context.Background())
+
 	e.mu.Lock()
 	e.cfg.Layers = layers
 	e.cfg.Normalize()
@@ -234,29 +310,92 @@ func ResolveSmartAction(action targets.ActionID, status targets.AgentStatus) tar
 	}
 }
 
+func (e *ActionEngine) isControlPTTLocked(layer config.LayerConfig, control au05.ControlID) (bool, string) {
+	if !e.cfg.PTT.Enabled {
+		return false, ""
+	}
+	switch control {
+	case au05.ControlKey1, au05.ControlKey2, au05.ControlKey3:
+		idx := int(control)
+		if idx < len(layer.Keys) {
+			slot := layer.Keys[idx]
+			if strings.EqualFold(strings.TrimSpace(slot.Mode), config.KeyModePushToTalk) ||
+				strings.EqualFold(strings.TrimSpace(slot.Short), string(targets.ActionPushToTalk)) {
+				return true, strings.TrimSpace(slot.ShortTarget)
+			}
+		}
+	case au05.ControlKnobPress:
+		if strings.EqualFold(strings.TrimSpace(layer.Knob.Press), string(targets.ActionPushToTalk)) {
+			return true, ""
+		}
+	}
+	return false, ""
+}
+
 // HandleInputEvent processes a hardware or simulator au05.InputEvent.
-// Raw GestureDown / GestureUp edges are ignored (returns nil) so only recognized gestures fire.
+// For controls configured in `push_to_talk` mode (or bound to `push_to_talk`), raw GestureDown
+// starts PTT and GestureUp releases it while suppressing trailing short_press/long_press events.
+// For regular `tap_hold` controls, raw GestureDown / GestureUp edges return nil.
 func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent) *ActivityEntry {
-	if ev.Gesture == au05.GestureDown || ev.Gesture == au05.GestureUp {
-		return nil
+	source := "hardware"
+	if ev.Simulated {
+		source = "simulator"
 	}
 
-	e.mu.RLock()
+	e.mu.Lock()
 	layerIdx := e.activeLayer
 	if layerIdx < 0 || layerIdx >= len(e.cfg.Layers) {
 		layerIdx = 0
 	}
 	layer := e.cfg.Layers[layerIdx]
-	e.mu.RUnlock()
+	isPTT, targetOverride := e.isControlPTTLocked(layer, ev.Control)
 
-	actionStr, targetOverride := resolveLayerBinding(layer, ev.Control, ev.Gesture)
-	if actionStr == "" {
-		return nil
+	switch ev.Gesture {
+	case au05.GestureDown:
+		if !isPTT {
+			delete(e.suppressGesture, ev.Control)
+			e.mu.Unlock()
+			return nil
+		}
+		e.suppressGesture[ev.Control] = true
+		e.mu.Unlock()
+		entry := e.startPTT(ctx, source, ev.Control, targetOverride)
+		return &entry
+
+	case au05.GestureUp:
+		activeMatch := e.activePTT != nil && e.activePTT.control == ev.Control
+		if !activeMatch {
+			e.mu.Unlock()
+			return nil
+		}
+		token := e.activePTT.token
+		e.mu.Unlock()
+		entry := e.releasePTTSession(ctx, token, "key_up", true)
+		return entry
+
+	case au05.GestureShortPress:
+		if e.suppressGesture[ev.Control] || (e.activePTT != nil && e.activePTT.control == ev.Control) {
+			delete(e.suppressGesture, ev.Control)
+			e.mu.Unlock()
+			return nil
+		}
+		e.mu.Unlock()
+
+	case au05.GestureLongPress:
+		if e.suppressGesture[ev.Control] || (e.activePTT != nil && e.activePTT.control == ev.Control) {
+			// Keep suppression until GestureUp completes the hold cycle.
+			e.mu.Unlock()
+			return nil
+		}
+		e.mu.Unlock()
+
+	default:
+		e.mu.Unlock()
 	}
 
-	source := "hardware"
-	if ev.Simulated {
-		source = "simulator"
+	actionStr, override := resolveLayerBinding(layer, ev.Control, ev.Gesture)
+	if actionStr == "" {
+		return nil
 	}
 
 	entry := e.ExecuteAction(
@@ -265,10 +404,258 @@ func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent)
 		ev.Control.String(),
 		string(ev.Gesture),
 		targets.ActionID(actionStr),
-		targetOverride,
+		override,
 		nil,
 	)
 	return &entry
+}
+
+func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05.ControlID, targetOverride string) ActivityEntry {
+	// Ensure any previous PTT session is cleanly released before starting a new one.
+	e.ReleaseActivePTT(ctx)
+
+	e.mu.RLock()
+	pttCfg := e.cfg.PTT
+	pttCfg.TriggerKeys = append([]string(nil), e.cfg.PTT.TriggerKeys...)
+	layerIdx := e.activeLayer
+	activateWait := e.pttActivateWait
+	e.mu.RUnlock()
+
+	entry := ActivityEntry{
+		ID:          e.nextID(),
+		Timestamp:   e.nowFn(),
+		Source:      source,
+		Control:     control.String(),
+		Gesture:     "ptt_start",
+		LayerIndex:  layerIdx,
+		ActionID:    targets.ActionPushToTalk,
+		ActionLabel: actionLabel(targets.ActionPushToTalk),
+		OK:          true,
+	}
+
+	if e.exec == nil {
+		entry.OK = false
+		entry.Message = "macOS 执行器未初始化"
+		e.appendActivity(entry)
+		return entry
+	}
+
+	// 1. Resolve target adapter and bring target window to front if needed.
+	var adapter targets.TargetAdapter
+	if e.targetMgr != nil {
+		if targetOverride != "" {
+			if a, ok := e.targetMgr.Get(targetOverride); ok {
+				adapter = a
+			}
+		}
+		if adapter == nil {
+			adapter = e.targetMgr.ActiveTarget()
+		}
+	}
+
+	var primaryBundleID string
+	var focusHint []string
+	if adapter != nil {
+		entry.TargetID = adapter.ID()
+		entry.TargetName = adapter.Name()
+		rule := adapter.MatchRule()
+		if len(rule.BundleIDs) > 0 {
+			primaryBundleID = rule.BundleIDs[0]
+		}
+		if hp, ok := adapter.(targets.FocusInputHintProvider); ok {
+			focusHint = hp.FocusInputShortcut()
+		}
+
+		// Activate target app if it isn't already frontmost.
+		alreadyFront := false
+		if front, err := e.exec.FrontmostApp(ctx); err == nil && primaryBundleID != "" {
+			for _, bid := range rule.BundleIDs {
+				if strings.EqualFold(front.BundleID, bid) {
+					alreadyFront = true
+					primaryBundleID = front.BundleID
+					break
+				}
+			}
+		}
+		if !alreadyFront && (primaryBundleID != "" || adapter.Name() != "") {
+			_ = e.exec.ActivateApp(ctx, primaryBundleID, adapter.Name())
+			if activateWait > 0 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(activateWait):
+				}
+			}
+		}
+	} else {
+		entry.TargetID = "system"
+		entry.TargetName = "当前应用"
+	}
+
+	var details []string
+
+	// 2. Optional 3-tier Auto-Focus Input Box.
+	if pttCfg.AutoFocusInput {
+		focusRes, _ := e.exec.FocusInputBox(ctx, primaryBundleID, focusHint)
+		if focusRes.Method != "" {
+			details = append(details, "聚焦:"+focusRes.Method)
+		}
+	}
+
+	// 3. Optional macOS Input Source switch (e.g. Doubao IME).
+	if pttCfg.SwitchInputSource && strings.TrimSpace(pttCfg.InputSourceID) != "" {
+		if err := e.exec.SelectInputSource(ctx, pttCfg.InputSourceID); err != nil {
+			details = append(details, "输入法切换跳过")
+		} else {
+			details = append(details, "输入法:"+pttCfg.InputSourceID)
+		}
+	}
+
+	// 4. Press & hold configured trigger key (default: Right Option).
+	if err := e.exec.HoldKeyDown(ctx, pttCfg.TriggerKeys); err != nil {
+		entry.OK = false
+		if errors.Is(err, macos.ErrAccessibilityRequired) {
+			entry.Message = "按住说话需要 macOS 辅助功能 (Accessibility) 权限，请前往「Hooks 与系统权限」开启"
+		} else {
+			entry.Message = fmt.Sprintf("按住说话触发失败: %v", err)
+		}
+		e.appendActivity(entry)
+		return entry
+	}
+
+	// 5. Store active PTT session & start safety release watchdog.
+	token := e.seq.Add(1)
+	maxHold := time.Duration(pttCfg.MaxHoldSec) * time.Second
+	if maxHold <= 0 {
+		maxHold = time.Duration(config.DefaultPTTMaxHoldSec) * time.Second
+	}
+	sess := &activePTTSession{
+		control:       control,
+		source:        source,
+		targetID:      entry.TargetID,
+		targetName:    entry.TargetName,
+		triggerKeys:   append([]string(nil), pttCfg.TriggerKeys...),
+		autoSend:      pttCfg.AutoSendOnRelease,
+		autoSendDelay: time.Duration(pttCfg.AutoSendDelayMs) * time.Millisecond,
+		startedAt:     e.nowFn(),
+		token:         token,
+	}
+	sess.watchdog = time.AfterFunc(maxHold, func() {
+		e.releasePTTSession(context.Background(), token, "watchdog_timeout", false)
+	})
+
+	e.mu.Lock()
+	e.activePTT = sess
+	ledHook := e.ledHook
+	pttHook := e.pttHook
+	e.mu.Unlock()
+
+	if ledHook != nil {
+		ledHook(au05.LEDModeAlwaysOn)
+	}
+	if pttHook != nil {
+		pttHook(true)
+	}
+
+	keyDesc := strings.Join(pttCfg.TriggerKeys, "+")
+	if len(details) > 0 {
+		entry.Message = fmt.Sprintf("按住说话开始 (%s · %s)", keyDesc, strings.Join(details, " · "))
+	} else {
+		entry.Message = fmt.Sprintf("按住说话开始 (%s)", keyDesc)
+	}
+	e.appendActivity(entry)
+	return entry
+}
+
+func (e *ActionEngine) releasePTTSession(ctx context.Context, token uint64, reason string, allowAutoSend bool) *ActivityEntry {
+	e.mu.Lock()
+	sess := e.activePTT
+	if sess == nil || (token != 0 && sess.token != token) {
+		e.mu.Unlock()
+		return nil
+	}
+	e.activePTT = nil
+	if sess.watchdog != nil {
+		sess.watchdog.Stop()
+	}
+	layerIdx := e.activeLayer
+	ledHook := e.ledHook
+	pttHook := e.pttHook
+	e.mu.Unlock()
+
+	heldMs := e.nowFn().Sub(sess.startedAt).Milliseconds()
+	if heldMs < 0 {
+		heldMs = 0
+	}
+
+	entry := ActivityEntry{
+		ID:          e.nextID(),
+		Timestamp:   e.nowFn(),
+		Source:      sess.source,
+		Control:     sess.control.String(),
+		Gesture:     "ptt_stop",
+		LayerIndex:  layerIdx,
+		TargetID:    sess.targetID,
+		TargetName:  sess.targetName,
+		ActionID:    targets.ActionPushToTalk,
+		ActionLabel: actionLabel(targets.ActionPushToTalk),
+		OK:          true,
+	}
+
+	var releaseErr error
+	if e.exec != nil {
+		releaseErr = e.exec.HoldKeyUp(ctx, sess.triggerKeys)
+	}
+
+	autoSent := false
+	if releaseErr == nil && allowAutoSend && sess.autoSend && e.exec != nil {
+		if sess.autoSendDelay > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(sess.autoSendDelay):
+			}
+		}
+		if ctx.Err() == nil {
+			if err := e.exec.SendShortcut(ctx, []string{"return"}); err == nil {
+				autoSent = true
+			}
+		}
+	}
+
+	if ledHook != nil {
+		ledHook(au05.LEDModeWorking)
+	}
+	if pttHook != nil {
+		pttHook(false)
+	}
+
+	if releaseErr != nil {
+		entry.OK = false
+		entry.Message = fmt.Sprintf("按住说话释放失败: %v", releaseErr)
+	} else {
+		keyDesc := strings.Join(sess.triggerKeys, "+")
+		switch {
+		case reason == "watchdog_timeout":
+			entry.Message = fmt.Sprintf("按住说话超时自动释放 (%s · %dms)", keyDesc, heldMs)
+		case reason == "safety_release":
+			entry.Message = fmt.Sprintf("按住说话安全释放 (%s · %dms)", keyDesc, heldMs)
+		case autoSent:
+			entry.Message = fmt.Sprintf("按住说话结束并自动发送 (%s · %dms)", keyDesc, heldMs)
+		default:
+			entry.Message = fmt.Sprintf("按住说话结束 (%s · %dms)", keyDesc, heldMs)
+		}
+	}
+
+	e.appendActivity(entry)
+	return &entry
+}
+
+// ReleaseActivePTT safely releases any held Push-to-Talk trigger key (idempotent).
+// Call on layer switch, AU05 disconnect, or application quit so modifier keys can never get stuck.
+func (e *ActionEngine) ReleaseActivePTT(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.releasePTTSession(ctx, 0, "safety_release", false)
 }
 
 func resolveLayerBinding(layer config.LayerConfig, control au05.ControlID, gesture au05.GestureType) (string, string) {
@@ -320,6 +707,43 @@ func (e *ActionEngine) ExecuteAction(
 ) ActivityEntry {
 	if source == "" {
 		source = "ui"
+	}
+
+	// Direct Push-to-Talk manual trigger (e.g. from UI "Test" button): run a brief safe hold/release pulse.
+	if action == targets.ActionPushToTalk {
+		ctrl := au05.ControlKey1
+		if parsed, ok := au05.ParseControlID(control); ok {
+			ctrl = parsed
+		}
+		switch strings.ToLower(strings.TrimSpace(gesture)) {
+		case "down", "ptt_start":
+			return e.startPTT(ctx, source, ctrl, targetOverride)
+		case "up", "ptt_stop":
+			if rel := e.releasePTTSession(ctx, 0, "key_up", true); rel != nil {
+				return *rel
+			}
+			return ActivityEntry{
+				ID:          e.nextID(),
+				Timestamp:   e.nowFn(),
+				Source:      source,
+				Control:     ctrl.String(),
+				Gesture:     "ptt_stop",
+				LayerIndex:  e.ActiveLayer(),
+				ActionID:    targets.ActionPushToTalk,
+				ActionLabel: actionLabel(targets.ActionPushToTalk),
+				OK:          true,
+				Message:     "当前无活跃的按住说话会话",
+			}
+		default:
+			startEntry := e.startPTT(ctx, source, ctrl, targetOverride)
+			if !startEntry.OK {
+				return startEntry
+			}
+			if rel := e.releasePTTSession(ctx, 0, "key_up", false); rel != nil {
+				return *rel
+			}
+			return startEntry
+		}
 	}
 
 	e.mu.RLock()
