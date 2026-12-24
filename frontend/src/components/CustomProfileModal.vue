@@ -133,8 +133,8 @@ function submit() {
       @click.self="emit('close')"
     >
       <div class="w-full max-w-xl rounded-2xl border border-white/12 bg-[#11141d] p-6 shadow-2xl">
-        <div class="flex items-center justify-between border-b border-white/8 pb-3">
-          <div>
+        <div class="flex items-start justify-between gap-4 border-b border-white/8 pb-3">
+          <div class="min-w-0">
             <h3 class="text-base font-semibold text-zinc-100">
               {{ editing ? `编辑应用配置 · ${editing.name}` : "添加自定义 AI 应用" }}
             </h3>
@@ -144,7 +144,8 @@ function submit() {
           </div>
           <button
             type="button"
-            class="rounded-lg px-2 py-1 text-xs text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+            data-testid="custom-profile-close"
+            class="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
             @click="emit('close')"
           >
             关闭

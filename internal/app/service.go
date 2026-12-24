@@ -382,6 +382,7 @@ func StartService(s *StudioService, ctx context.Context) error {
 	// Best-effort start of AU05 transport; failures (e.g., no hardware plugged in)
 	// are captured in DeviceState.LastError rather than crashing the studio app.
 	_ = s.au05Mgr.Start()
+	s.syncPersistedPrefsToVirtualDevice()
 
 	if !s.disablePolling {
 		s.targetMgr.Start(ctx, 2*time.Second)
@@ -954,6 +955,7 @@ func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
 	s.cfg.Device.TransportMode = string(tm)
 	s.saveConfigLocked()
 	s.mu.Unlock()
+	s.syncPersistedPrefsToVirtualDevice()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -961,8 +963,36 @@ func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
 // ReconnectDevice reconnects the active AU05 transport and refreshes telemetry.
 func (s *StudioService) ReconnectDevice() (StudioState, error) {
 	err := s.au05Mgr.Reconnect()
+	if err == nil {
+		s.syncPersistedPrefsToVirtualDevice()
+	}
 	s.broadcastState()
 	return s.GetSnapshot(), err
+}
+
+// syncPersistedPrefsToVirtualDevice reapplies saved DevicePrefs whenever a fresh
+// VirtualTransport instance connects (e.g. startup, mode switch, or reconnect)
+// so user-configured standby/sleep/LED/brightness/NR settings do not revert.
+func (s *StudioService) syncPersistedPrefsToVirtualDevice() {
+	if s.au05Mgr.Virtual() == nil || !s.au05Mgr.State().Connected {
+		return
+	}
+	s.mu.RLock()
+	prefs := s.cfg.Device
+	s.mu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	_ = s.au05Mgr.SetStandbySeconds(ctx, prefs.StandbySec)
+	_ = s.au05Mgr.SetSleepSeconds(ctx, prefs.SleepSec)
+	_ = s.au05Mgr.SetBrightness(ctx, prefs.LEDBrightness)
+	_ = s.au05Mgr.SetLEDMode(ctx, au05.LEDMode(ledModeCodeToString(prefs.LEDMode)))
+	nr := prefs.MicNRLevel
+	if nr > 2 {
+		nr = 2
+	}
+	_ = s.au05Mgr.SetNoiseReduction(ctx, nr)
 }
 
 // SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle.

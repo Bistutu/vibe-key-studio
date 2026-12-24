@@ -212,3 +212,38 @@ func TestHTTPBridge_EndToEnd(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestStudioService_VirtualSettingsPersistAcrossReconnect(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+
+	want := HardwareSettings{
+		StandbySec:        600,
+		SleepSec:          1800,
+		MicNoiseReduction: 2,
+		LEDMode:           "always_on",
+		LEDBrightness:     80,
+	}
+	st, err := svc.UpdateDeviceSettings(want)
+	if err != nil {
+		t.Fatalf("UpdateDeviceSettings: %v", err)
+	}
+	if st.Device.Settings.StandbySec != 600 || st.Device.Settings.LEDMode != "always_on" || st.Device.Settings.LEDBrightness != 80 {
+		t.Fatalf("unexpected settings after save: %+v", st.Device.Settings)
+	}
+
+	if _, err := svc.SafeDisconnectDevice(); err != nil {
+		t.Fatalf("SafeDisconnectDevice: %v", err)
+	}
+	st, err = svc.ReconnectDevice()
+	if err != nil {
+		t.Fatalf("ReconnectDevice: %v", err)
+	}
+	if !st.Device.Connected {
+		t.Fatalf("expected virtual device connected after ReconnectDevice")
+	}
+	if st.Device.Settings.StandbySec != 600 || st.Device.Settings.SleepSec != 1800 ||
+		st.Device.Settings.LEDMode != "always_on" || st.Device.Settings.LEDBrightness != 80 ||
+		st.Device.Settings.MicNoiseReduction != 2 {
+		t.Fatalf("virtual settings reverted after reconnect: got %+v, want %+v", st.Device.Settings, want)
+	}
+}
