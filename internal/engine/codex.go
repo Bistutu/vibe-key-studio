@@ -1,0 +1,570 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/macos"
+	"vibe-key-studio/internal/targets"
+)
+
+const (
+	codexBundleID          = "com.openai.codex"
+	codexAppName           = "ChatGPT"
+	codexDefaultBridgeURL  = "http://127.0.0.1:17373"
+	codexBundledCLIPath    = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+	codexBridgeHTTPTimeout = 350 * time.Millisecond
+)
+
+// CodexOptions customizes paths, bridge URL, and HTTP client (primarily for tests).
+type CodexOptions struct {
+	SessionsDir     string
+	BridgeURL       string // set to "-" to disable bridge probing
+	CLIPaths        []string
+	HTTPClient      *http.Client
+	NowFn           func() time.Time
+	ActivationDelay time.Duration
+}
+
+// CodexAdapter is the rich built-in TargetAdapter for OpenAI Codex Desktop & CLI.
+type CodexAdapter struct {
+	exec            macos.Executor
+	sessionsDir     string
+	bridgeURL       string
+	cliPaths        []string
+	httpClient      *http.Client
+	nowFn           func() time.Time
+	activationDelay time.Duration
+	spec            config.ProfileSpec
+}
+
+// NewCodexAdapter constructs a rich Codex TargetAdapter.
+func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter {
+	home, _ := os.UserHomeDir()
+	sessionsDir := ""
+	if home != "" {
+		sessionsDir = filepath.Join(home, ".codex", "sessions")
+	}
+	cliPaths := []string{codexBundledCLIPath}
+	if home != "" {
+		cliPaths = append(cliPaths, filepath.Join(home, ".local", "bin", "codex"))
+	}
+	bridgeURL := codexDefaultBridgeURL
+	client := &http.Client{Timeout: codexBridgeHTTPTimeout}
+	nowFn := time.Now
+	actDelay := 50 * time.Millisecond
+
+	if opts != nil {
+		if opts.SessionsDir != "" {
+			sessionsDir = opts.SessionsDir
+		}
+		if opts.BridgeURL != "" {
+			if opts.BridgeURL == "-" {
+				bridgeURL = ""
+			} else {
+				bridgeURL = strings.TrimRight(opts.BridgeURL, "/")
+			}
+		}
+		if len(opts.CLIPaths) > 0 {
+			cliPaths = opts.CLIPaths
+		}
+		if opts.HTTPClient != nil {
+			client = opts.HTTPClient
+		}
+		if opts.NowFn != nil {
+			nowFn = opts.NowFn
+		}
+		if opts.ActivationDelay >= 0 {
+			actDelay = opts.ActivationDelay
+		}
+	}
+
+	return &CodexAdapter{
+		exec:            executor,
+		sessionsDir:     sessionsDir,
+		bridgeURL:       bridgeURL,
+		cliPaths:        cliPaths,
+		httpClient:      client,
+		nowFn:           nowFn,
+		activationDelay: actDelay,
+		spec:            defaultCodexProfileSpec(),
+	}
+}
+
+func defaultCodexProfileSpec() config.ProfileSpec {
+	return config.ProfileSpec{
+		Version:     config.CurrentProfileVersion,
+		ID:          "codex",
+		Name:        "Codex",
+		Description: "OpenAI Codex Desktop (ChatGPT.app / com.openai.codex) 与 codex-cli，支持 JSONL 会话、Hooks 与可选 OpenCodexMicro Bridge",
+		Icon:        "terminal",
+		AccentColor: "#10B981",
+		Match: config.MatchRule{
+			BundleIDs:    []string{codexBundleID},
+			ProcessNames: []string{codexAppName, "Codex", "codex"},
+		},
+		Activation: config.ActivationConfig{
+			ActivateBeforeAction: true,
+			DelayMs:              50,
+		},
+		Status: config.StatusConfig{
+			Source:       "http_hook",
+			HookEndpoint: "/v1/hook/codex",
+		},
+		Actions: map[string]config.ActionSpec{
+			string(targets.ActionFocus):          {Type: "activate"},
+			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"ctrl", "shift", "v"}},
+			string(targets.ActionDictation):      {Type: "dictation"},
+			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
+			string(targets.ActionApprove):        {Type: "shortcut", Keys: []string{"return"}},
+			string(targets.ActionReject):         {Type: "shortcut", Keys: []string{"escape"}},
+			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"escape"}},
+			string(targets.ActionNewChat):        {Type: "shortcut", Keys: []string{"cmd", "shift", "o"}},
+			string(targets.ActionQuickSwitcher):  {Type: "shortcut", Keys: []string{"cmd", "k"}},
+			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+			string(targets.ActionNextSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
+			string(targets.ActionScrollUp):       {Type: "scroll", DeltaY: 3},
+			string(targets.ActionScrollDown):     {Type: "scroll", DeltaY: -3},
+			string(targets.ActionToggleSidebar):  {Type: "shortcut", Keys: []string{"cmd", "b"}},
+			string(targets.ActionToggleTerminal): {Type: "shortcut", Keys: []string{"cmd", "j"}},
+			string(targets.ActionCommandPalette): {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
+			string(targets.ActionToggleMode):     {Type: "shortcut", Keys: []string{"shift", "tab"}},
+			string(targets.ActionToggleDiff):     {Type: "shortcut", Keys: []string{"cmd", "d"}},
+		},
+	}
+}
+
+func (c *CodexAdapter) ID() string          { return c.spec.ID }
+func (c *CodexAdapter) Name() string        { return c.spec.Name }
+func (c *CodexAdapter) Description() string { return c.spec.Description }
+func (c *CodexAdapter) Kind() string        { return "builtin" }
+func (c *CodexAdapter) Icon() string        { return c.spec.Icon }
+func (c *CodexAdapter) AccentColor() string { return c.spec.AccentColor }
+func (c *CodexAdapter) MatchRule() targets.MatchRule {
+	return c.spec.Match
+}
+func (c *CodexAdapter) DefaultKeymap() []config.LayerConfig {
+	return config.DefaultLayers()
+}
+func (c *CodexAdapter) Capabilities() targets.AdapterCaps {
+	return targets.AdapterCaps{
+		Hooks:            true,
+		LocalAPI:         true,
+		BuiltinDictation: true,
+		NativeApprove:    true,
+		CustomEditable:   false,
+	}
+}
+
+// ProfileSpec implements targets.ProfileProvider.
+func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
+	cp := c.spec
+	return &cp
+}
+
+// DetectCLI finds `codex` on PATH or bundled inside /Applications/ChatGPT.app.
+func (c *CodexAdapter) DetectCLI() string {
+	if p, err := exec.LookPath("codex"); err == nil && p != "" {
+		return p
+	}
+	for _, candidate := range c.cliPaths {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (c *CodexAdapter) DetectRunning(ctx context.Context) (bool, error) {
+	if c.exec != nil {
+		if run, err := c.exec.IsAppRunning(ctx, c.spec.Match.BundleIDs, c.spec.Match.ProcessNames); err == nil && run {
+			return true, nil
+		}
+	}
+	if c.probeBridgeHealthy(ctx) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func (c *CodexAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, error) {
+	now := c.nowFn()
+	running, err := c.DetectRunning(ctx)
+	if err != nil {
+		return targets.StatusSnapshot{
+			TargetID:  c.ID(),
+			Status:    targets.StatusOffline,
+			Source:    "process",
+			UpdatedAt: now,
+		}, err
+	}
+
+	// Tier 1 (optional): OpenCodexMicro loopback bridge on 127.0.0.1:17373.
+	if snap, ok := c.probeBridgeState(ctx, now); ok {
+		return snap, nil
+	}
+
+	// Tier 2 (zero-config): ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl tail watcher.
+	if snap, ok := c.probeLatestSession(now); ok {
+		if !running && snap.Status == targets.StatusIdle {
+			snap.Status = targets.StatusOffline
+			snap.Source = "process"
+		}
+		return snap, nil
+	}
+
+	status := targets.StatusOffline
+	if running {
+		status = targets.StatusIdle
+	}
+	return targets.StatusSnapshot{
+		TargetID:  c.ID(),
+		Status:    status,
+		Source:    "process",
+		UpdatedAt: now,
+	}, nil
+}
+
+func (c *CodexAdapter) probeBridgeHealthy(ctx context.Context) bool {
+	if c.bridgeURL == "" || c.httpClient == nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.bridgeURL+"/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func (c *CodexAdapter) probeBridgeState(ctx context.Context, now time.Time) (targets.StatusSnapshot, bool) {
+	if c.bridgeURL == "" || c.httpClient == nil {
+		return targets.StatusSnapshot{}, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.bridgeURL+"/state", nil)
+	if err != nil {
+		return targets.StatusSnapshot{}, false
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return targets.StatusSnapshot{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return targets.StatusSnapshot{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	if err != nil || len(body) == 0 {
+		return targets.StatusSnapshot{}, false
+	}
+	return ParseOpenCodexMicroState(body, now)
+}
+
+// ParseOpenCodexMicroState decodes JSON from OpenCodexMicro's `GET /state` endpoint.
+func ParseOpenCodexMicroState(raw []byte, now time.Time) (targets.StatusSnapshot, bool) {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil || len(payload) == 0 {
+		return targets.StatusSnapshot{}, false
+	}
+
+	rawState := strings.ToLower(firstString(payload, "status", "state"))
+	detail := firstString(payload, "detail", "title", "activeTitle")
+
+	if active, ok := payload["activeTask"].(map[string]any); ok {
+		if s := strings.ToLower(firstString(active, "status", "state")); s != "" {
+			rawState = s
+		}
+		if t := firstString(active, "title", "name", "detail"); t != "" {
+			detail = t
+		}
+	}
+
+	// Scan tasks array so a pending_approval / running task bubbles up cleanly.
+	if tasksRaw, ok := payload["tasks"].([]any); ok {
+		for _, item := range tasksRaw {
+			tm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			ts := strings.ToLower(firstString(tm, "status", "state"))
+			if ts == "pending_approval" || ts == "waiting_approval" || ts == "pending_reply" {
+				rawState = ts
+				if t := firstString(tm, "title", "name"); t != "" {
+					detail = t
+				}
+				break
+			}
+			if (ts == "running" || ts == "working") && rawState != "running" {
+				rawState = ts
+				if detail == "" {
+					detail = firstString(tm, "title", "name")
+				}
+			}
+		}
+	}
+
+	status, ok := mapCodexStatusString(rawState)
+	if !ok {
+		return targets.StatusSnapshot{}, false
+	}
+	return targets.StatusSnapshot{
+		TargetID:  "codex",
+		Status:    status,
+		Detail:    detail,
+		Source:    "api",
+		UpdatedAt: now,
+	}, true
+}
+
+func mapCodexStatusString(s string) (targets.AgentStatus, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "pending_approval", "waiting_approval", "approval_requested", "pending_reply", "needs_input":
+		return targets.StatusWaitingApproval, true
+	case "running", "working", "in_progress", "streaming", "busy":
+		return targets.StatusRunning, true
+	case "completed", "complete", "done", "finished":
+		return targets.StatusDone, true
+	case "error", "failed":
+		return targets.StatusError, true
+	case "idle", "ready":
+		return targets.StatusIdle, true
+	case "offline", "disconnected":
+		return targets.StatusOffline, true
+	default:
+		return "", false
+	}
+}
+
+func (c *CodexAdapter) probeLatestSession(now time.Time) (targets.StatusSnapshot, bool) {
+	if c.sessionsDir == "" {
+		return targets.StatusSnapshot{}, false
+	}
+	var latestPath string
+	var latestMod time.Time
+
+	_ = filepath.WalkDir(c.sessionsDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		if info.ModTime().After(latestMod) {
+			latestMod = info.ModTime()
+			latestPath = path
+		}
+		return nil
+	})
+	if latestPath == "" {
+		return targets.StatusSnapshot{}, false
+	}
+
+	tail, err := readFileTail(latestPath, transcriptTailBytes)
+	if err != nil || len(tail) == 0 {
+		return targets.StatusSnapshot{}, false
+	}
+	return ParseCodexRolloutJSONL(tail, latestMod, now)
+}
+
+// ParseCodexRolloutJSONL infers live Codex status from a rollout-*.jsonl tail.
+func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool) {
+	lines := splitNonEmptyLines(tail)
+	if len(lines) == 0 {
+		return targets.StatusSnapshot{}, false
+	}
+
+	age := now.Sub(modTime)
+	if age < 0 {
+		age = 0
+	}
+	if age > 3*time.Minute {
+		return targets.StatusSnapshot{}, false
+	}
+
+	var last map[string]any
+	for i := len(lines) - 1; i >= 0; i-- {
+		var obj map[string]any
+		if err := json.Unmarshal(lines[i], &obj); err == nil && len(obj) > 0 {
+			last = obj
+			break
+		}
+	}
+	if last == nil {
+		return targets.StatusSnapshot{}, false
+	}
+
+	outerType := strings.ToLower(firstString(last, "type", "event"))
+	innerType := outerType
+	detail := firstString(last, "message", "error")
+
+	if payload, ok := last["payload"].(map[string]any); ok {
+		if pt := strings.ToLower(firstString(payload, "type", "event", "status")); pt != "" {
+			innerType = pt
+		}
+		if d := firstString(payload, "name", "command", "message", "error"); d != "" && detail == "" {
+			detail = d
+		}
+	}
+
+	snap := targets.StatusSnapshot{
+		TargetID:  "codex",
+		Source:    "jsonl",
+		UpdatedAt: modTime,
+	}
+
+	switch {
+	case strings.Contains(innerType, "approval") || strings.Contains(innerType, "permission") ||
+		boolField(last, "requires_approval", "pending_approval"):
+		snap.Status = targets.StatusWaitingApproval
+		if detail != "" {
+			snap.Detail = "等待审批: " + detail
+		} else {
+			snap.Detail = "等待审批"
+		}
+		return snap, true
+
+	case strings.Contains(innerType, "error") || strings.Contains(innerType, "failed") ||
+		firstString(last, "error") != "":
+		snap.Status = targets.StatusError
+		snap.Detail = detail
+		if snap.Detail == "" {
+			snap.Detail = "Codex 运行异常"
+		}
+		return snap, true
+
+	case innerType == "task_complete" || innerType == "turn_complete" || innerType == "agent-turn-complete" ||
+		innerType == "agent_turn_complete" || innerType == "turn_aborted":
+		if innerType == "turn_aborted" {
+			snap.Status = targets.StatusIdle
+			snap.Detail = "已中止"
+			return snap, true
+		}
+		if age <= 15*time.Second {
+			snap.Status = targets.StatusDone
+			snap.Detail = "回合已完成"
+		} else {
+			snap.Status = targets.StatusIdle
+		}
+		return snap, true
+
+	case innerType == "task_started" || innerType == "user_message" ||
+		innerType == "agent_reasoning" || innerType == "function_call" ||
+		innerType == "custom_tool_call" || innerType == "exec_command_begin" ||
+		innerType == "tool_call" || outerType == "response_item":
+		if age <= 90*time.Second {
+			snap.Status = targets.StatusRunning
+			if detail != "" {
+				snap.Detail = detail
+			} else {
+				snap.Detail = "Codex 执行中"
+			}
+			return snap, true
+		}
+	}
+
+	snap.Status = targets.StatusIdle
+	return snap, true
+}
+
+func (c *CodexAdapter) ensureFocused(ctx context.Context) error {
+	if c.exec == nil {
+		return nil
+	}
+	if front, err := c.exec.FrontmostApp(ctx); err == nil && strings.EqualFold(front.BundleID, codexBundleID) {
+		return nil
+	}
+	if err := c.exec.ActivateApp(ctx, codexBundleID, codexAppName); err != nil {
+		return err
+	}
+	if c.activationDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(c.activationDelay):
+		}
+	}
+	return nil
+}
+
+func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionID, params map[string]any) error {
+	if c.exec == nil {
+		return fmt.Errorf("codex adapter has no macOS executor")
+	}
+
+	switch action {
+	case targets.ActionFocus:
+		return c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
+
+	case targets.ActionScrollUp:
+		return c.exec.SendScroll(ctx, 3)
+
+	case targets.ActionScrollDown:
+		return c.exec.SendScroll(ctx, -3)
+
+	case targets.ActionSend:
+		// Headless queue support when caller explicitly supplies thread + message.
+		thread, _ := params["thread"].(string)
+		msg, _ := params["message"].(string)
+		if strings.TrimSpace(thread) != "" && strings.TrimSpace(msg) != "" {
+			if cli := c.DetectCLI(); cli != "" {
+				cmd := exec.CommandContext(ctx, cli, "queue", "--thread", thread, "--message", msg)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					return fmt.Errorf("codex queue: %w (%s)", err, strings.TrimSpace(string(out)))
+				}
+				return nil
+			}
+		}
+		if err := c.ensureFocused(ctx); err != nil {
+			return err
+		}
+		return c.exec.SendShortcut(ctx, []string{"return"})
+
+	case targets.ActionDictation:
+		if err := c.ensureFocused(ctx); err != nil {
+			return err
+		}
+		return c.exec.TriggerDictation(ctx)
+	}
+
+	spec, ok := c.spec.Actions[string(action)]
+	if !ok {
+		return fmt.Errorf("codex: unsupported action %q", action)
+	}
+	if err := c.ensureFocused(ctx); err != nil {
+		return err
+	}
+	switch spec.Type {
+	case "shortcut":
+		return c.exec.SendShortcut(ctx, spec.Keys)
+	case "scroll":
+		return c.exec.SendScroll(ctx, spec.DeltaY)
+	case "dictation":
+		return c.exec.TriggerDictation(ctx)
+	case "activate":
+		return c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
+	default:
+		return fmt.Errorf("codex: unsupported action spec type %q", spec.Type)
+	}
+}

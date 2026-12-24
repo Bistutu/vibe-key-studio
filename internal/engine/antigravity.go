@@ -1,0 +1,478 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/macos"
+	"vibe-key-studio/internal/targets"
+)
+
+const (
+	antigravityBundleID = "com.google.antigravity"
+	antigravityAppName  = "Antigravity"
+	transcriptTailBytes = 64 * 1024
+)
+
+// AntigravityOptions customizes filesystem paths and timing (primarily for tests).
+type AntigravityOptions struct {
+	BrainDir        string
+	CLIPaths        []string
+	NowFn           func() time.Time
+	ActivationDelay time.Duration
+}
+
+// AntigravityAdapter is the rich built-in TargetAdapter for Google Antigravity.
+type AntigravityAdapter struct {
+	exec            macos.Executor
+	brainDir        string
+	cliPaths        []string
+	nowFn           func() time.Time
+	activationDelay time.Duration
+	spec            config.ProfileSpec
+}
+
+// NewAntigravityAdapter constructs a rich Antigravity TargetAdapter.
+func NewAntigravityAdapter(executor macos.Executor, opts *AntigravityOptions) *AntigravityAdapter {
+	home, _ := os.UserHomeDir()
+	brainDir := ""
+	if home != "" {
+		brainDir = filepath.Join(home, ".gemini", "antigravity", "brain")
+	}
+	cliPaths := []string{}
+	if home != "" {
+		cliPaths = append(cliPaths,
+			filepath.Join(home, ".gemini", "antigravity", "bin", "agy"),
+			filepath.Join(home, "Library", "Application Support", "Antigravity", "bin", "agy"),
+			filepath.Join(home, ".local", "bin", "agy"),
+		)
+	}
+	nowFn := time.Now
+	actDelay := 50 * time.Millisecond
+
+	if opts != nil {
+		if opts.BrainDir != "" {
+			brainDir = opts.BrainDir
+		}
+		if len(opts.CLIPaths) > 0 {
+			cliPaths = opts.CLIPaths
+		}
+		if opts.NowFn != nil {
+			nowFn = opts.NowFn
+		}
+		if opts.ActivationDelay >= 0 {
+			actDelay = opts.ActivationDelay
+		}
+	}
+
+	return &AntigravityAdapter{
+		exec:            executor,
+		brainDir:        brainDir,
+		cliPaths:        cliPaths,
+		nowFn:           nowFn,
+		activationDelay: actDelay,
+		spec:            defaultAntigravityProfileSpec(),
+	}
+}
+
+func defaultAntigravityProfileSpec() config.ProfileSpec {
+	return config.ProfileSpec{
+		Version:     config.CurrentProfileVersion,
+		ID:          "antigravity",
+		Name:        "Antigravity",
+		Description: "Google Antigravity 桌面与 CLI Agent，支持原生 Ctrl+M 语音、审批与全局 Hooks",
+		Icon:        "sparkles",
+		AccentColor: "#38BDF8",
+		Match: config.MatchRule{
+			BundleIDs:    []string{antigravityBundleID},
+			ProcessNames: []string{antigravityAppName, "agy"},
+		},
+		Activation: config.ActivationConfig{
+			ActivateBeforeAction: true,
+			DelayMs:              50,
+		},
+		Status: config.StatusConfig{
+			Source:       "http_hook",
+			HookEndpoint: "/v1/hook/antigravity",
+		},
+		Actions: map[string]config.ActionSpec{
+			string(targets.ActionFocus):          {Type: "activate"},
+			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"ctrl", "m"}},
+			string(targets.ActionDictation):      {Type: "dictation"},
+			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
+			string(targets.ActionApprove):        {Type: "shortcut", Keys: []string{"opt", "return"}},
+			string(targets.ActionReject):         {Type: "shortcut", Keys: []string{"escape"}},
+			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"cmd", "."}},
+			string(targets.ActionNewChat):        {Type: "shortcut", Keys: []string{"cmd", "n"}},
+			string(targets.ActionQuickSwitcher):  {Type: "shortcut", Keys: []string{"cmd", "k"}},
+			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+			string(targets.ActionNextSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
+			string(targets.ActionScrollUp):       {Type: "scroll", DeltaY: 3},
+			string(targets.ActionScrollDown):     {Type: "scroll", DeltaY: -3},
+			string(targets.ActionToggleSidebar):  {Type: "shortcut", Keys: []string{"cmd", "b"}},
+			string(targets.ActionToggleTerminal): {Type: "shortcut", Keys: []string{"cmd", "j"}},
+			string(targets.ActionCommandPalette): {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
+			string(targets.ActionToggleMode):     {Type: "shortcut", Keys: []string{"shift", "tab"}},
+			string(targets.ActionToggleDiff):     {Type: "shortcut", Keys: []string{"cmd", "shift", "d"}},
+		},
+	}
+}
+
+func (a *AntigravityAdapter) ID() string          { return a.spec.ID }
+func (a *AntigravityAdapter) Name() string        { return a.spec.Name }
+func (a *AntigravityAdapter) Description() string { return a.spec.Description }
+func (a *AntigravityAdapter) Kind() string        { return "builtin" }
+func (a *AntigravityAdapter) Icon() string        { return a.spec.Icon }
+func (a *AntigravityAdapter) AccentColor() string { return a.spec.AccentColor }
+func (a *AntigravityAdapter) MatchRule() targets.MatchRule {
+	return a.spec.Match
+}
+func (a *AntigravityAdapter) DefaultKeymap() []config.LayerConfig {
+	return config.DefaultLayers()
+}
+func (a *AntigravityAdapter) Capabilities() targets.AdapterCaps {
+	return targets.AdapterCaps{
+		Hooks:            true,
+		LocalAPI:         false,
+		BuiltinDictation: true,
+		NativeApprove:    true,
+		CustomEditable:   false,
+	}
+}
+
+// ProfileSpec implements targets.ProfileProvider so UI can inspect default action bindings.
+func (a *AntigravityAdapter) ProfileSpec() *config.ProfileSpec {
+	cp := a.spec
+	return &cp
+}
+
+// DetectCLI returns the path to the installed `agy` CLI if present.
+func (a *AntigravityAdapter) DetectCLI() string {
+	if p, err := exec.LookPath("agy"); err == nil && p != "" {
+		return p
+	}
+	for _, candidate := range a.cliPaths {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (a *AntigravityAdapter) DetectRunning(ctx context.Context) (bool, error) {
+	if a.exec == nil {
+		return false, nil
+	}
+	return a.exec.IsAppRunning(ctx, a.spec.Match.BundleIDs, a.spec.Match.ProcessNames)
+}
+
+func (a *AntigravityAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, error) {
+	now := a.nowFn()
+	running, err := a.DetectRunning(ctx)
+	if err != nil {
+		return targets.StatusSnapshot{
+			TargetID:  a.ID(),
+			Status:    targets.StatusOffline,
+			Source:    "process",
+			UpdatedAt: now,
+		}, err
+	}
+
+	if snap, ok := a.probeLatestTranscript(now); ok {
+		if !running && snap.Status == targets.StatusIdle {
+			snap.Status = targets.StatusOffline
+			snap.Source = "process"
+		}
+		return snap, nil
+	}
+
+	status := targets.StatusOffline
+	if running {
+		status = targets.StatusIdle
+	}
+	return targets.StatusSnapshot{
+		TargetID:  a.ID(),
+		Status:    status,
+		Source:    "process",
+		UpdatedAt: now,
+	}, nil
+}
+
+func (a *AntigravityAdapter) probeLatestTranscript(now time.Time) (targets.StatusSnapshot, bool) {
+	if a.brainDir == "" {
+		return targets.StatusSnapshot{}, false
+	}
+	entries, err := os.ReadDir(a.brainDir)
+	if err != nil {
+		return targets.StatusSnapshot{}, false
+	}
+
+	var latestPath string
+	var latestMod time.Time
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		candidate := filepath.Join(a.brainDir, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
+		info, statErr := os.Stat(candidate)
+		if statErr != nil || info.IsDir() {
+			continue
+		}
+		if info.ModTime().After(latestMod) {
+			latestMod = info.ModTime()
+			latestPath = candidate
+		}
+	}
+	if latestPath == "" {
+		return targets.StatusSnapshot{}, false
+	}
+
+	tail, err := readFileTail(latestPath, transcriptTailBytes)
+	if err != nil || len(tail) == 0 {
+		return targets.StatusSnapshot{}, false
+	}
+	return ParseAntigravityTranscript(tail, latestMod, now)
+}
+
+// ParseAntigravityTranscript infers live Antigravity status from transcript.jsonl tail bytes.
+func ParseAntigravityTranscript(tail []byte, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool) {
+	lines := splitNonEmptyLines(tail)
+	if len(lines) == 0 {
+		return targets.StatusSnapshot{}, false
+	}
+
+	age := now.Sub(modTime)
+	if age < 0 {
+		age = 0
+	}
+	// Ignore stale transcripts older than 3 minutes so we fall back cleanly to process liveness.
+	if age > 3*time.Minute {
+		return targets.StatusSnapshot{}, false
+	}
+
+	var last map[string]any
+	for i := len(lines) - 1; i >= 0; i-- {
+		var obj map[string]any
+		if err := json.Unmarshal(lines[i], &obj); err == nil && len(obj) > 0 {
+			last = obj
+			break
+		}
+	}
+	if last == nil {
+		return targets.StatusSnapshot{}, false
+	}
+
+	eventType := strings.ToLower(firstString(last, "type", "event", "hookEventName", "status", "runState", "role"))
+	termReason := strings.ToUpper(firstString(last, "terminationReason", "termination_reason"))
+	errText := firstString(last, "error", "errorMessage")
+	toolName := firstString(last, "toolName", "tool_name", "name")
+	if tc, ok := last["toolCall"].(map[string]any); ok {
+		if n := firstString(tc, "name"); n != "" {
+			toolName = n
+		}
+	}
+
+	snap := targets.StatusSnapshot{
+		TargetID:  "antigravity",
+		Source:    "jsonl",
+		UpdatedAt: modTime,
+	}
+
+	// Explicit waiting for user approval / permission prompt.
+	if boolField(last, "waitingApproval", "waiting_approval", "requiresApproval", "requires_approval", "pendingApproval") ||
+		strings.Contains(eventType, "permission") ||
+		strings.Contains(eventType, "approval") ||
+		toolName == "ask_custom_permission" {
+		snap.Status = targets.StatusWaitingApproval
+		if toolName != "" {
+			snap.Detail = "等待审批: " + toolName
+		} else {
+			snap.Detail = "等待用户审批"
+		}
+		return snap, true
+	}
+
+	// Explicit error.
+	if errText != "" || termReason == "ERROR" || strings.Contains(eventType, "error") {
+		snap.Status = targets.StatusError
+		snap.Detail = errText
+		if snap.Detail == "" {
+			snap.Detail = "运行异常"
+		}
+		return snap, true
+	}
+
+	// Explicit turn completion / idle.
+	if termReason == "NO_TOOL_CALL" || termReason == "INJECTED_RESPONSE" ||
+		eventType == "stop" || eventType == "turn_complete" || eventType == "done" ||
+		eventType == "run_state_idle" {
+		if age <= 15*time.Second {
+			snap.Status = targets.StatusDone
+			snap.Detail = "回合已完成"
+		} else {
+			snap.Status = targets.StatusIdle
+		}
+		return snap, true
+	}
+
+	if termReason == "USER_CANCELED" || eventType == "run_state_cancelling" {
+		snap.Status = targets.StatusIdle
+		snap.Detail = "已取消"
+		return snap, true
+	}
+
+	// Active recent transcript activity implies running.
+	if age <= 90*time.Second {
+		snap.Status = targets.StatusRunning
+		if toolName != "" {
+			snap.Detail = "执行中: " + toolName
+		} else if eventType != "" {
+			snap.Detail = "运行中 (" + eventType + ")"
+		}
+		return snap, true
+	}
+
+	snap.Status = targets.StatusIdle
+	return snap, true
+}
+
+func (a *AntigravityAdapter) ensureFocused(ctx context.Context) error {
+	if a.exec == nil {
+		return nil
+	}
+	if front, err := a.exec.FrontmostApp(ctx); err == nil && strings.EqualFold(front.BundleID, antigravityBundleID) {
+		return nil
+	}
+	if err := a.exec.ActivateApp(ctx, antigravityBundleID, antigravityAppName); err != nil {
+		return err
+	}
+	if a.activationDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(a.activationDelay):
+		}
+	}
+	return nil
+}
+
+func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.ActionID, params map[string]any) error {
+	if a.exec == nil {
+		return fmt.Errorf("antigravity adapter has no macOS executor")
+	}
+
+	switch action {
+	case targets.ActionFocus:
+		return a.exec.ActivateApp(ctx, antigravityBundleID, antigravityAppName)
+
+	case targets.ActionScrollUp:
+		return a.exec.SendScroll(ctx, 3)
+
+	case targets.ActionScrollDown:
+		return a.exec.SendScroll(ctx, -3)
+
+	case targets.ActionNewChat:
+		if prompt, ok := params["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
+			return a.exec.OpenURL(ctx, "antigravity://open?prompt="+url.QueryEscape(prompt))
+		}
+		if err := a.ensureFocused(ctx); err != nil {
+			return err
+		}
+		return a.exec.SendShortcut(ctx, []string{"cmd", "n"})
+
+	case targets.ActionDictation:
+		if err := a.ensureFocused(ctx); err != nil {
+			return err
+		}
+		return a.exec.TriggerDictation(ctx)
+	}
+
+	spec, ok := a.spec.Actions[string(action)]
+	if !ok {
+		return fmt.Errorf("antigravity: unsupported action %q", action)
+	}
+	if err := a.ensureFocused(ctx); err != nil {
+		return err
+	}
+	switch spec.Type {
+	case "shortcut":
+		return a.exec.SendShortcut(ctx, spec.Keys)
+	case "scroll":
+		return a.exec.SendScroll(ctx, spec.DeltaY)
+	case "dictation":
+		return a.exec.TriggerDictation(ctx)
+	case "activate":
+		return a.exec.ActivateApp(ctx, antigravityBundleID, antigravityAppName)
+	default:
+		return fmt.Errorf("antigravity: unsupported action spec type %q", spec.Type)
+	}
+}
+
+// Shared lightweight file/JSON parsing utilities for Antigravity & Codex JSONL tails.
+
+func readFileTail(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size <= 0 {
+		return nil, nil
+	}
+	if size > maxBytes {
+		if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(f)
+}
+
+func splitNonEmptyLines(data []byte) [][]byte {
+	raw := bytes.Split(data, []byte{'\n'})
+	out := make([][]byte, 0, len(raw))
+	for _, line := range raw {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func firstString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func boolField(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if b, ok := v.(bool); ok && b {
+				return true
+			}
+		}
+	}
+	return false
+}

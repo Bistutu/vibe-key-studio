@@ -9,4 +9,34 @@ body,
 #app {
   height: 100%;
   margin: 0;
+  background: #090b10;
+  color: #f4f4f5;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+}
+
+.macos-drag {
+  -webkit-app-region: drag;
+}
+
+.macos-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Subtle obsidian scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
 }

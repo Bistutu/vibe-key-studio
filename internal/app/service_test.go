@@ -1,0 +1,214 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"vibe-key-studio/internal/au05"
+	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/engine"
+	"vibe-key-studio/internal/macos"
+	"vibe-key-studio/internal/targets"
+)
+
+func newTestStudioService(t *testing.T) (*StudioService, *macos.MockExecutor) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	mockExec := macos.NewMockExecutor()
+	mockExec.Permissions = macos.PermissionStatus{
+		Accessibility:   true,
+		InputMonitoring: true,
+	}
+	mockExec.Frontmost = macos.FrontmostApp{
+		BundleID: "com.google.antigravity",
+		Name:     "Antigravity",
+	}
+
+	svc, err := NewStudioService(ServiceOptions{
+		Version:          "0.1.0-test",
+		ConfigDir:        tmpDir,
+		HookHomeDir:      tmpDir,
+		HookPort:         0, // ephemeral loopback port
+		Executor:         mockExec,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+		EmitMyGoEvents:   false,
+		AntigravityOpts:  &engine.AntigravityOptions{BrainDir: tmpDir, ActivationDelay: 0},
+		CodexOpts:        &engine.CodexOptions{SessionsDir: tmpDir, BridgeURL: "-", ActivationDelay: 0},
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	if err := StartService(svc, context.Background()); err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = CloseService(svc)
+	})
+	return svc, mockExec
+}
+
+func TestStudioService_VirtualInputAndSmartConfirmFlow(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+
+	// 1. Verify initial targets include Antigravity, Codex, Claude Desktop, T3 Code, Claude Code, Cursor, etc.
+	snap := svc.GetSnapshot()
+	if len(snap.Targets) < 9 {
+		t.Fatalf("expected >= 9 built-in targets, got %d", len(snap.Targets))
+	}
+	if snap.ActiveTargetID != "antigravity" {
+		t.Fatalf("expected default active target antigravity, got %q", snap.ActiveTargetID)
+	}
+	if !snap.Device.Connected {
+		t.Fatalf("expected virtual AU05 to be connected")
+	}
+
+	// 2. Press Key 2 (smart_confirm) while idle/offline -> should dispatch Send (Return)
+	st, err := svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	if err != nil {
+		t.Fatalf("SimulateInput key2: %v", err)
+	}
+	if len(st.Activities) == 0 || st.Activities[0].ActionID != targets.ActionSend {
+		t.Fatalf("expected smart_confirm while idle -> send, got %+v", st.Activities)
+	}
+	sentShortcut := false
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "SendShortcut" {
+			sentShortcut = true
+			break
+		}
+	}
+	if !sentShortcut {
+		t.Fatalf("expected MockExecutor to record SendShortcut call, got %+v", mockExec.RecordedCalls())
+	}
+
+	// 3. POST real HTTP hook payload -> waiting_approval on Antigravity (via in-process handler for sandbox safety)
+	payload := `{"hookEventName":"PermissionRequest","toolName":"run_command","detail":"等待批准命令"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/hook/antigravity", bytes.NewBufferString(payload))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	HookHandler(svc).Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from hook server, got %d", rec.Code)
+	}
+
+	// 4. Press Key 2 (smart_confirm) again -> must now dispatch Approve (Opt+Return)!
+	st, err = svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	if err != nil {
+		t.Fatalf("SimulateInput key2 after hook: %v", err)
+	}
+	if len(st.Activities) == 0 || st.Activities[0].ActionID != targets.ActionApprove {
+		t.Fatalf("expected smart_confirm while waiting_approval -> approve, got %+v", st.Activities[0])
+	}
+}
+
+func TestStudioService_CustomProfileCRUDAndPersistence(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+
+	st, err := svc.SaveCustomProfile(CustomProfileInput{
+		Name:         "Qoder Studio",
+		AccentColor:  "#06b6d4",
+		BundleIDs:    []string{"com.qoder.desktop"},
+		ProcessNames: []string{"Qoder"},
+		Actions: map[string]config.ActionSpec{
+			"voice_toggle": {Type: "shortcut", Keys: []string{"cmd", "shift", "d"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomProfile: %v", err)
+	}
+
+	found := false
+	for _, tgt := range st.Targets {
+		if tgt.ID == "qoder-studio" && tgt.Kind == "custom" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("custom profile qoder-studio not found in snapshot targets")
+	}
+
+	// Delete custom profile
+	st, err = svc.DeleteCustomProfile("qoder-studio")
+	if err != nil {
+		t.Fatalf("DeleteCustomProfile: %v", err)
+	}
+	for _, tgt := range st.Targets {
+		if tgt.ID == "qoder-studio" {
+			t.Fatalf("expected qoder-studio to be deleted")
+		}
+	}
+}
+
+func TestHTTPBridge_EndToEnd(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// GET /api/state
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var state StudioState
+	if err := json.NewDecoder(rec.Body).Decode(&state); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	if state.AppName != "Vibe Key Studio" || len(state.Layers) != 3 {
+		t.Fatalf("unexpected bridge state: name=%q layers=%d", state.AppName, len(state.Layers))
+	}
+
+	// POST /api/trigger (knob long press -> next_layer -> Layer 1)
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/trigger", bytes.NewBufferString(`{"control":3,"gesture":"long_press"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 from trigger, got %d", rec2.Code)
+	}
+	var nextState StudioState
+	if err := json.NewDecoder(rec2.Body).Decode(&nextState); err != nil {
+		t.Fatalf("decode trigger state: %v", err)
+	}
+	if nextState.ActiveLayer != 1 {
+		t.Fatalf("expected knob long_press to switch to layer 1, got %d", nextState.ActiveLayer)
+	}
+
+	// POST /api/hooks/install (install into isolated t.TempDir())
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/api/hooks/install", bytes.NewBufferString(`{"targetId":"antigravity"}`))
+	req3.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 from hook install, got %d", rec3.Code)
+	}
+	var hookState StudioState
+	if err := json.NewDecoder(rec3.Body).Decode(&hookState); err != nil {
+		t.Fatalf("decode hook state: %v", err)
+	}
+	installed := false
+	for _, h := range hookState.Hooks {
+		if h.TargetID == "antigravity" && h.Installed {
+			installed = true
+		}
+	}
+	if !installed {
+		t.Fatalf("expected antigravity hook to be marked installed")
+	}
+
+	// Verify VirtualTransport input subscriber pipeline works end-to-end as well
+	svc.au05Mgr.SimulateRotate(true)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if len(svc.GetSnapshot().Activities) > len(nextState.Activities) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

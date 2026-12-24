@@ -1,0 +1,349 @@
+package engine
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"vibe-key-studio/internal/au05"
+	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/macos"
+	"vibe-key-studio/internal/targets"
+)
+
+func setupTestEngine(t *testing.T) (*ActionEngine, *targets.TargetManager, *macos.MockExecutor) {
+	t.Helper()
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	mockExec := macos.NewMockExecutor()
+	mockExec.RunningApps["com.google.antigravity"] = true
+	mockExec.RunningApps["com.openai.codex"] = true
+
+	mgr := targets.NewTargetManager(store, mockExec)
+	mgr.Register(NewAntigravityAdapter(mockExec, &AntigravityOptions{
+		BrainDir:        t.TempDir(),
+		ActivationDelay: 0,
+	}))
+	mgr.Register(NewCodexAdapter(mockExec, &CodexOptions{
+		SessionsDir:     t.TempDir(),
+		BridgeURL:       "-", // disable live loopback probe in unit tests
+		ActivationDelay: 0,
+	}))
+	mgr.ApplyConfig(cfg)
+
+	eng := NewActionEngine(cfg, store, mgr, mockExec)
+	return eng, mgr, mockExec
+}
+
+func TestResolveSmartActionAllStatuses(t *testing.T) {
+	statuses := []struct {
+		status      targets.AgentStatus
+		wantConfirm targets.ActionID
+		wantCancel  targets.ActionID
+	}{
+		{targets.StatusWaitingApproval, targets.ActionApprove, targets.ActionReject},
+		{targets.StatusRunning, targets.ActionSend, targets.ActionStop},
+		{targets.StatusIdle, targets.ActionSend, targets.ActionNewChat},
+		{targets.StatusDone, targets.ActionSend, targets.ActionNewChat},
+		{targets.StatusError, targets.ActionSend, targets.ActionNewChat},
+		{targets.StatusOffline, targets.ActionSend, targets.ActionNewChat},
+	}
+
+	for _, tc := range statuses {
+		if got := ResolveSmartAction(targets.ActionSmartConfirm, tc.status); got != tc.wantConfirm {
+			t.Errorf("smart_confirm(%s) = %s, want %s", tc.status, got, tc.wantConfirm)
+		}
+		if got := ResolveSmartAction(targets.ActionSmartCancel, tc.status); got != tc.wantCancel {
+			t.Errorf("smart_cancel(%s) = %s, want %s", tc.status, got, tc.wantCancel)
+		}
+	}
+}
+
+func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+
+	// Start with Antigravity frontmost so shortcuts skip ActivateApp.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	mgr.HandleFrontmostApp(mock.Frontmost)
+
+	// Raw down/up edges should be ignored by ActionEngine.
+	if got := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown}); got != nil {
+		t.Fatalf("expected nil for raw GestureDown, got %+v", got)
+	}
+
+	// Layer 0 Key 1 short press -> Antigravity native voice Ctrl+M.
+	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress, Simulated: true})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionVoiceToggle {
+		t.Fatalf("Layer 0 Key1 short failed: %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"ctrl", "m"})
+
+	// Layer 0 Key 2 short press while waiting_approval -> Approve (opt+return).
+	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusWaitingApproval, Source: "hook"})
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionApprove {
+		t.Fatalf("expected approve while waiting_approval, got %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"opt", "return"})
+
+	// Layer 0 Key 3 short press while waiting_approval -> Reject (escape).
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionReject {
+		t.Fatalf("expected reject while waiting_approval, got %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"escape"})
+
+	// Layer 0 Key 3 short press while running -> Stop (cmd+.).
+	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionStop {
+		t.Fatalf("expected stop while running, got %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "."})
+
+	// Layer 0 Key 3 short press while idle -> NewChat (cmd+n).
+	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusIdle, Source: "hook"})
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionNewChat {
+		t.Fatalf("expected new_chat while idle, got %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "n"})
+
+	// Layer 0 Knob CW -> ScrollDown (-3).
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionScrollDown {
+		t.Fatalf("expected scroll_down, got %+v", entry)
+	}
+
+	// Layer 0 Knob LongPress -> Switch to Layer 1 (App Switcher).
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
+	if entry == nil || !entry.OK || eng.ActiveLayer() != 1 {
+		t.Fatalf("expected layer 1, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
+	}
+
+	// Layer 1 Key 2 LongPress -> Lock target = Codex.
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureLongPress})
+	if entry == nil || !entry.OK || mgr.ActiveTargetID() != "codex" || mgr.RoutingMode() != config.RoutingLocked {
+		t.Fatalf("expected locked codex, got active=%s mode=%s entry=%+v", mgr.ActiveTargetID(), mgr.RoutingMode(), entry)
+	}
+
+	// Layer 1 Knob LongPress -> Switch to Layer 2 (Workspace).
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
+	if eng.ActiveLayer() != 2 {
+		t.Fatalf("expected layer 2, got %d", eng.ActiveLayer())
+	}
+
+	// Layer 2 Key 1 -> Toggle Sidebar (cmd+b) on locked Codex.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.TargetID != "codex" || entry.ActionID != targets.ActionToggleSidebar {
+		t.Fatalf("Layer 2 Key1 failed: %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "b"})
+
+	// Layer 2 Knob LongPress wraps back to Layer 0.
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
+	if eng.ActiveLayer() != 0 {
+		t.Fatalf("expected wrap to layer 0, got %d", eng.ActiveLayer())
+	}
+}
+
+func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
+	ctx := context.Background()
+	eng, _, mock := setupTestEngine(t)
+
+	// Revoke Accessibility permission.
+	mock.Permissions.Accessibility = false
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+
+	// Keystroke fails gracefully with actionable Accessibility hint.
+	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
+	if entry == nil || entry.OK {
+		t.Fatalf("expected failure without Accessibility, got %+v", entry)
+	}
+	if !strings.Contains(entry.Message, "Accessibility") {
+		t.Fatalf("expected Accessibility guidance message, got %q", entry.Message)
+	}
+
+	// Focus still succeeds without Accessibility.
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK {
+		t.Fatalf("expected focus to succeed without Accessibility, got %+v", entry)
+	}
+
+	// Verify ring buffer caps at 100 entries.
+	for i := 0; i < 120; i++ {
+		_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureShortPress})
+	}
+	acts := eng.Activities()
+	if len(acts) != maxActivityEntries {
+		t.Fatalf("activity ring buffer len = %d, want %d", len(acts), maxActivityEntries)
+	}
+}
+
+func TestAntigravityTranscriptStatusParsing(t *testing.T) {
+	now := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name       string
+		jsonl      string
+		age        time.Duration
+		wantStatus targets.AgentStatus
+		wantOK     bool
+	}{
+		{
+			name:       "waiting approval",
+			jsonl:      `{"type":"tool_call","toolCall":{"name":"ask_custom_permission"},"waitingApproval":true}`,
+			age:        2 * time.Second,
+			wantStatus: targets.StatusWaitingApproval,
+			wantOK:     true,
+		},
+		{
+			name:       "running tool",
+			jsonl:      `{"type":"PreToolUse","toolCall":{"name":"run_command"}}`,
+			age:        5 * time.Second,
+			wantStatus: targets.StatusRunning,
+			wantOK:     true,
+		},
+		{
+			name:       "done recent",
+			jsonl:      `{"hookEventName":"Stop","terminationReason":"NO_TOOL_CALL"}`,
+			age:        4 * time.Second,
+			wantStatus: targets.StatusDone,
+			wantOK:     true,
+		},
+		{
+			name:       "error",
+			jsonl:      `{"hookEventName":"Stop","terminationReason":"ERROR","error":"rate limited"}`,
+			age:        3 * time.Second,
+			wantStatus: targets.StatusError,
+			wantOK:     true,
+		},
+		{
+			name:   "stale ignored",
+			jsonl:  `{"type":"PreToolUse"}`,
+			age:    5 * time.Minute,
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, ok := ParseAntigravityTranscript([]byte(tc.jsonl+"\n"), now.Add(-tc.age), now)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v, want %v (snap=%+v)", ok, tc.wantOK, snap)
+			}
+			if ok && snap.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s", snap.Status, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestCodexRolloutJSONLAndBridgeParsing(t *testing.T) {
+	now := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+
+	// 1. Rollout JSONL watcher from temp dir.
+	sessDir := t.TempDir()
+	dayDir := filepath.Join(sessDir, "2026", "12", "25")
+	if err := os.MkdirAll(dayDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	rolloutPath := filepath.Join(dayDir, "rollout-001.jsonl")
+	content := "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n" +
+		"{\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"command\":\"rm -rf build\"}}\n"
+	if err := os.WriteFile(rolloutPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write rollout: %v", err)
+	}
+
+	mock := macos.NewMockExecutor()
+	mock.RunningApps["com.openai.codex"] = true
+	adapter := NewCodexAdapter(mock, &CodexOptions{
+		SessionsDir:     sessDir,
+		BridgeURL:       "-",
+		ActivationDelay: 0,
+	})
+	snap, err := adapter.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if snap.Status != targets.StatusWaitingApproval || snap.Source != "jsonl" {
+		t.Fatalf("expected waiting_approval from jsonl, got %+v", snap)
+	}
+
+	// 2. OpenCodexMicro HTTP Bridge probe (in-memory RoundTripper works deterministically in sandbox).
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/health":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				}, nil
+			case "/state":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"status":"idle","tasks":[{"title":"Fix HID","status":"pending_approval"}]}`)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+		}),
+	}
+
+	bridgeAdapter := NewCodexAdapter(mock, &CodexOptions{
+		SessionsDir:     t.TempDir(),
+		BridgeURL:       "http://127.0.0.1:17373",
+		HTTPClient:      client,
+		NowFn:           func() time.Time { return now },
+		ActivationDelay: 0,
+	})
+	bsnap, err := bridgeAdapter.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("bridge GetStatus: %v", err)
+	}
+	if bsnap.Status != targets.StatusWaitingApproval || bsnap.Source != "api" || bsnap.Detail != "Fix HID" {
+		t.Fatalf("unexpected bridge snap: %+v", bsnap)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func assertLastShortcut(t *testing.T, mock *macos.MockExecutor, want []string) {
+	t.Helper()
+	calls := mock.RecordedCalls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Method == "SendShortcut" {
+			got, _ := calls[i].Args[0].([]string)
+			if len(got) != len(want) {
+				t.Fatalf("last SendShortcut = %v, want %v", got, want)
+			}
+			for j := range want {
+				if got[j] != want[j] {
+					t.Fatalf("last SendShortcut = %v, want %v", got, want)
+				}
+			}
+			return
+		}
+	}
+	t.Fatalf("no SendShortcut call recorded; wanted %v", want)
+}

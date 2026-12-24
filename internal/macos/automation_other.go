@@ -1,0 +1,41 @@
+//go:build !darwin
+
+package macos
+
+import "context"
+
+type unsupportedExecutor struct{}
+
+// NewExecutor returns an unsupported stub on non-macOS platforms.
+func NewExecutor() Executor {
+	return &unsupportedExecutor{}
+}
+
+func (u *unsupportedExecutor) CheckPermissions() PermissionStatus {
+	return PermissionStatus{Details: ErrUnsupportedPlatform.Error()}
+}
+
+func (u *unsupportedExecutor) RequestAccessibility() error          { return ErrUnsupportedPlatform }
+func (u *unsupportedExecutor) OpenSystemSettings(_ string) error    { return ErrUnsupportedPlatform }
+func (u *unsupportedExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
+	return FrontmostApp{}, ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) IsAppRunning(_ context.Context, _ []string, _ []string) (bool, error) {
+	return false, ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) ActivateApp(_ context.Context, _ string, _ string) error {
+	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) SendShortcut(_ context.Context, _ []string) error {
+	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) SendScroll(_ context.Context, _ int) error {
+	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) RunAppleScript(_ context.Context, _ string) (string, error) {
+	return "", ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) TriggerDictation(_ context.Context) error { return ErrUnsupportedPlatform }
+func (u *unsupportedExecutor) OpenURL(_ context.Context, _ string) error {
+	return ErrUnsupportedPlatform
+}

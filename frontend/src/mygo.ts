@@ -4,32 +4,248 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
-/** AppSnapshot is the top-level state payload sent to the Vibe Key Studio frontend. */
-export interface AppSnapshot {
+export type ActionID = string;
+
+export interface ActionSpec {
+  type: string;
+  keys?: string[];
+  deltaY?: number;
+  script?: string;
+  command?: string;
+  args?: string[];
+  method?: string;
+  url?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  targetId?: string;
+  delayMs?: number;
+  steps?: ActionSpec[];
+}
+
+export interface ActivityEntry {
+  id: string;
+  timestamp: string;
+  source: string;
+  control: string;
+  gesture: string;
+  layerIndex: number;
+  targetId: string;
+  targetName: string;
+  actionId: ActionID;
+  actionLabel: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface AdapterCaps {
+  hooks: boolean;
+  localApi: boolean;
+  builtinDictation: boolean;
+  nativeApprove: boolean;
+  customEditable: boolean;
+}
+
+export type AgentStatus = string;
+
+export type ControlID = number;
+
+/** CustomProfileInput is sent from the UI modal when creating or updating a custom app profile. */
+export interface CustomProfileInput {
+  id?: string;
+  name: string;
+  accentColor: string;
+  bundleIds: string[];
+  processNames: string[];
+  actions: Record<string, ActionSpec>;
+}
+
+/** DeviceSnapshot is the UI-ready view of AU05 hardware / simulator state. */
+export interface DeviceSnapshot {
+  /** auto | hardware | virtual */
+  transportMode: string;
+  connected: boolean;
+  bodyOnline: boolean;
+  vid: string;
+  pid: string;
+  product: string;
+  firmwareVersion: string;
+  hardwareVersion: string;
+  serialNumber: string;
+  batteryLevel: number;
+  charging: boolean;
+  settings: HardwareSettings;
+  pressedControls: number[];
+}
+
+export type GestureType = string;
+
+/** HardwareSettings mirrors the safe device parameters edited from the UI. */
+export interface HardwareSettings {
+  standbySec: number;
+  sleepSec: number;
+  micNoiseReduction: number;
+  /** working | always_on | always_off */
+  ledMode: string;
+  /** 0..100 */
+  ledBrightness: number;
+}
+
+/** HookView describes one 1-click hook integration card in the UI. */
+export interface HookView {
+  targetId: string;
+  name: string;
+  configPath: string;
+  installed: boolean;
+  supported: boolean;
+  note: string;
+  lastEventAt?: string;
+}
+
+export interface InputEvent {
+  control: ControlID;
+  controlName: string;
+  gesture: GestureType;
+  logicalAction?: number;
+  durationMs?: number;
+  simulated?: boolean;
+  timestamp: string;
+}
+
+/** KeySlotView is the UI representation of a single AU05 key binding. */
+export interface KeySlotView {
+  label: string;
+  short: string;
+  long: string;
+  targetOverride?: string;
+}
+
+/** KnobView is the UI representation of the AU05 rotary encoder binding. */
+export interface KnobView {
+  cw: string;
+  ccw: string;
+  press: string;
+  longPress: string;
+}
+
+/** LayerView is the UI representation of one Vibe Key layer. */
+export interface LayerView {
+  index: number;
+  name: string;
+  subtitle: string;
+  keys: KeySlotView[];
+  knob: KnobView;
+}
+
+export interface PermissionStatus {
+  accessibility: boolean;
+  inputMonitoring: boolean;
+  details?: string;
+}
+
+export type RoutingMode = string;
+
+/** StudioState is the complete top-level state snapshot synced to the Vibe Key Studio frontend. */
+export interface StudioState {
   appName: string;
   appVersion: string;
   goVersion: string;
   platform: string;
   arch: string;
-  deviceStatus: string;
+  routingMode: RoutingMode;
   activeTargetId: string;
+  frontmostBundleId: string;
+  frontmostAppName: string;
+  activeLayer: number;
+  hookServerUrl: string;
+  hookServerRunning: boolean;
+  permissions: PermissionStatus;
+  device: DeviceSnapshot;
+  layers: LayerView[];
+  targets: TargetView[];
+  hooks: HookView[];
+  activities: ActivityEntry[];
   updatedAt: string;
+}
+
+/** TargetView is the UI-ready snapshot of a built-in or custom AI target. */
+export interface TargetView {
+  id: string;
+  name: string;
+  /** builtin | custom */
+  kind: string;
+  accentColor: string;
+  bundleIds: string[];
+  processNames: string[];
+  running: boolean;
+  status: AgentStatus;
+  statusDetail: string;
+  statusSource: string;
+  updatedAt: string;
+  capabilities: AdapterCaps;
+  actions: Record<string, ActionSpec>;
 }
 
 // ---- Services ----
 
-/** StudioService is the primary bound RPC service exposed to the frontend via `mygo generate`. */
+/**
+ * StudioService wires config, macOS automation, TargetManager, HookServer, ActionEngine,
+ * and AU05 Manager into a single thread-safe RPC service bound to MyGo and HTTP Bridge.
+ */
 export const StudioService = {
-  /** GetSnapshot returns the current studio status snapshot. */
-  getSnapshot: bind<[], AppSnapshot>("StudioService.GetSnapshot", () => []),
+  /** ClearActivities hides older activity entries from the UI feed. */
+  clearActivities: bind<[], StudioState>("StudioService.ClearActivities", () => []),
+  /** CycleTarget cycles forward/backward across registered AI targets. */
+  cycleTarget: bind<[number], StudioState>("StudioService.CycleTarget", (delta: number) => [delta]),
+  /** DeleteCustomProfile removes a user-defined app profile. */
+  deleteCustomProfile: bind<[string], StudioState>("StudioService.DeleteCustomProfile", (targetID: string) => [targetID]),
+  /** FocusTarget activates a target window (and optionally locks routing onto it). */
+  focusTarget: bind<[string, boolean], StudioState>("StudioService.FocusTarget", (targetID: string, lock: boolean) => [targetID, lock]),
+  /** GetSnapshot returns the complete real-time StudioState snapshot. */
+  getSnapshot: bind<[], StudioState>("StudioService.GetSnapshot", () => []),
+  /** GetState returns the full StudioState snapshot. */
+  getState: bind<[], StudioState>("StudioService.GetState", () => []),
+  /** InstallHook installs Vibe Key status hooks for antigravity / codex / claude-code / cursor. */
+  installHook: bind<[string], StudioState>("StudioService.InstallHook", (targetID: string) => [targetID]),
+  /** OpenSystemSettings opens macOS Privacy & Security settings for accessibility or input_monitoring. */
+  openSystemSettings: bind<[string], void>("StudioService.OpenSystemSettings", (pane: string) => [pane]),
   /** Ping verifies Go <-> Frontend RPC connectivity. */
   ping: bind<[string], string>("StudioService.Ping", (message: string) => [message]),
+  /** ReconnectDevice reconnects the active AU05 transport and refreshes telemetry. */
+  reconnectDevice: bind<[], StudioState>("StudioService.ReconnectDevice", () => []),
+  /** RequestAccessibility triggers the macOS Accessibility permission prompt. */
+  requestAccessibility: bind<[], StudioState>("StudioService.RequestAccessibility", () => []),
+  /** SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle. */
+  safeDisconnectDevice: bind<[], StudioState>("StudioService.SafeDisconnectDevice", () => []),
+  /** SaveCustomProfile creates or updates a user-defined JSON app profile. */
+  saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
+  /** SetLayer activates a specific keymap layer (0..N-1). */
+  setLayer: bind<[number], StudioState>("StudioService.SetLayer", (layerIndex: number) => [layerIndex]),
+  /** SetLockedTarget pins the active target and switches routing mode to locked. */
+  setLockedTarget: bind<[string], StudioState>("StudioService.SetLockedTarget", (targetID: string) => [targetID]),
+  /** SetRoutingMode switches between "auto_follow" and "locked". */
+  setRoutingMode: bind<[string], StudioState>("StudioService.SetRoutingMode", (mode: string) => [mode]),
+  /** SetTransportMode switches AU05 between "auto", "hardware", and "virtual". */
+  setTransportMode: bind<[string], StudioState>("StudioService.SetTransportMode", (mode: string) => [mode]),
+  /** SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine. */
+  simulateInput: bind<[number, string], StudioState>("StudioService.SimulateInput", (control: number, gesture: string) => [control, gesture]),
+  /** SimulateStatus injects a simulated live AgentStatus update for testing UI & context-smart keys. */
+  simulateStatus: bind<[string, string, string], StudioState>("StudioService.SimulateStatus", (targetID: string, status: string, detail: string) => [targetID, status, detail]),
+  /** TriggerAction executes a specific canonical ActionID on a target directly from the UI. */
+  triggerAction: bind<[string, string], StudioState>("StudioService.TriggerAction", (targetID: string, actionID: string) => [targetID, actionID]),
+  /** UninstallHook removes Vibe Key status hooks for a target. */
+  uninstallHook: bind<[string], StudioState>("StudioService.UninstallHook", (targetID: string) => [targetID]),
+  /** UpdateDeviceSettings persists device preferences and applies them safely to connected AU05 hardware/virtual device. */
+  updateDeviceSettings: bind<[HardwareSettings], StudioState>("StudioService.UpdateDeviceSettings", (settings: HardwareSettings) => [settings]),
+  /** UpdateLayerKeymap updates a single layer's keys and knob bindings and persists config. */
+  updateLayerKeymap: bind<[LayerView], StudioState>("StudioService.UpdateLayerKeymap", (layer: LayerView) => [layer]),
 } as const;
 
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
-  /** StateUpdated broadcasts snapshot changes from Go to the frontend. */
-  stateUpdated: event<AppSnapshot>("stateUpdated"),
+  /** StateUpdated broadcasts StudioState updates from Go to the frontend. */
+  stateUpdated: event<StudioState>("stateUpdated"),
+  /** DevicePressUpdated streams raw AU05 key/knob edge events for immediate UI highlight. */
+  devicePressUpdated: event<InputEvent>("devicePressUpdated"),
 } as const;

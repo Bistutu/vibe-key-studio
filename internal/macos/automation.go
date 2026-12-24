@@ -1,0 +1,516 @@
+package macos
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Common errors returned by Executor implementations.
+var (
+	ErrAccessibilityRequired = errors.New("macOS Accessibility permission is required for keyboard/scroll automation")
+	ErrUnsupportedPlatform   = errors.New("macOS automation is only supported on darwin")
+	ErrInvalidShortcut       = errors.New("invalid keyboard shortcut")
+)
+
+// CoreGraphics CGEventFlags modifier masks.
+const (
+	FlagShift       uint64 = 0x00020000 // kCGEventFlagMaskShift
+	FlagControl     uint64 = 0x00040000 // kCGEventFlagMaskControl
+	FlagAlternate   uint64 = 0x00080000 // kCGEventFlagMaskAlternate (Option)
+	FlagCommand     uint64 = 0x00100000 // kCGEventFlagMaskCommand
+	FlagSecondaryFn uint64 = 0x00800000 // kCGEventFlagMaskSecondaryFn
+)
+
+// PermissionStatus captures macOS TCC permissions needed by Vibe Key Studio.
+type PermissionStatus struct {
+	Accessibility   bool   `json:"accessibility"`
+	InputMonitoring bool   `json:"inputMonitoring"`
+	Details         string `json:"details,omitempty"`
+}
+
+// FrontmostApp identifies the currently active macOS application.
+type FrontmostApp struct {
+	BundleID string `json:"bundleId"`
+	Name     string `json:"name"`
+	PID      int    `json:"pid"`
+}
+
+// Executor abstracts macOS window management, permission checks, and synthetic input.
+type Executor interface {
+	CheckPermissions() PermissionStatus
+	RequestAccessibility() error
+	OpenSystemSettings(pane string) error // "accessibility" | "input_monitoring"
+	FrontmostApp(ctx context.Context) (FrontmostApp, error)
+	IsAppRunning(ctx context.Context, bundleIDs []string, processNames []string) (bool, error)
+	ActivateApp(ctx context.Context, bundleID string, appName string) error
+	SendShortcut(ctx context.Context, keys []string) error
+	SendScroll(ctx context.Context, deltaY int) error
+	RunAppleScript(ctx context.Context, script string) (string, error)
+	TriggerDictation(ctx context.Context) error
+	OpenURL(ctx context.Context, rawURL string) error
+}
+
+// Shortcut is a normalized macOS virtual keycode + modifier flag combination.
+type Shortcut struct {
+	KeyCode     uint16
+	Flags       uint64
+	IsDoubleTap bool
+	KeyName     string
+	Modifiers   []string
+}
+
+var modifierFlags = map[string]uint64{
+	"cmd":   FlagCommand,
+	"ctrl":  FlagControl,
+	"opt":   FlagAlternate,
+	"shift": FlagShift,
+	"fn":    FlagSecondaryFn,
+}
+
+// macOS Carbon virtual keycodes (HIToolbox/Events.h).
+var keyCodes = map[string]uint16{
+	// Letters
+	"a": 0x00, "s": 0x01, "d": 0x02, "f": 0x03, "h": 0x04, "g": 0x05,
+	"z": 0x06, "x": 0x07, "c": 0x08, "v": 0x09, "b": 0x0B, "q": 0x0C,
+	"w": 0x0D, "e": 0x0E, "r": 0x0F, "y": 0x10, "t": 0x11, "o": 0x1F,
+	"u": 0x20, "i": 0x22, "p": 0x23, "l": 0x25, "j": 0x26, "k": 0x28,
+	"n": 0x2D, "m": 0x2E,
+
+	// Digits
+	"1": 0x12, "2": 0x13, "3": 0x14, "4": 0x15, "6": 0x16,
+	"5": 0x17, "9": 0x19, "7": 0x1A, "8": 0x1C, "0": 0x1D,
+
+	// Punctuation
+	"=": 0x18, "-": 0x1B, "]": 0x1E, "[": 0x21, "'": 0x27,
+	";": 0x29, "\\": 0x2A, ",": 0x2B, "/": 0x2C, ".": 0x2F, "`": 0x32,
+
+	// Control & Navigation
+	"return":        0x24,
+	"tab":           0x30,
+	"space":         0x31,
+	"backspace":     0x33,
+	"escape":        0x35,
+	"capslock":      0x39,
+	"fn":            0x3F,
+	"home":          0x73,
+	"pageup":        0x74,
+	"forwarddelete": 0x75,
+	"end":           0x77,
+	"pagedown":      0x79,
+	"left":          0x7B,
+	"right":         0x7C,
+	"down":          0x7D,
+	"up":            0x7E,
+
+	// Function keys
+	"f1":  0x7A,
+	"f2":  0x78,
+	"f3":  0x63,
+	"f4":  0x76,
+	"f5":  0x60,
+	"f6":  0x61,
+	"f7":  0x62,
+	"f8":  0x64,
+	"f9":  0x65,
+	"f10": 0x6D,
+	"f11": 0x67,
+	"f12": 0x6F,
+}
+
+// NormalizeKeyName canonicalizes modifier and key aliases (e.g. "⌘" -> "cmd", "enter" -> "return").
+func NormalizeKeyName(raw string) string {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	switch k {
+	case "command", "meta", "super", "⌘":
+		return "cmd"
+	case "control", "ctl", "⌃":
+		return "ctrl"
+	case "option", "alt", "⌥":
+		return "opt"
+	case "⇧":
+		return "shift"
+	case "globe":
+		return "fn"
+	case "enter", "cr", "↩", "⏎":
+		return "return"
+	case "esc", "⎋":
+		return "escape"
+	case "⇥":
+		return "tab"
+	case "spacebar", " ":
+		return "space"
+	case "delete", "del", "bksp", "⌫":
+		return "backspace"
+	case "fwddelete", "⌦":
+		return "forwarddelete"
+	case "caps", "caps_lock", "caps-lock", "⇪":
+		return "capslock"
+	case "arrowup", "↑":
+		return "up"
+	case "arrowdown", "↓":
+		return "down"
+	case "arrowleft", "←":
+		return "left"
+	case "arrowright", "→":
+		return "right"
+	case "page_up", "pgup":
+		return "pageup"
+	case "page_down", "pgdn":
+		return "pagedown"
+	case "period", "dot":
+		return "."
+	case "comma":
+		return ","
+	case "slash":
+		return "/"
+	case "backslash":
+		return "\\"
+	case "backtick", "grave":
+		return "`"
+	case "minus", "dash":
+		return "-"
+	case "equal", "equals", "plus":
+		return "="
+	case "lbracket", "bracketleft":
+		return "["
+	case "rbracket", "bracketright":
+		return "]"
+	case "semicolon":
+		return ";"
+	case "quote", "apostrophe":
+		return "'"
+	default:
+		return k
+	}
+}
+
+// expandKeyTokens splits combined strings like "cmd+shift+p" while keeping literal "+".
+func expandKeyTokens(keys []string) []string {
+	var out []string
+	for _, token := range keys {
+		trimmed := strings.TrimSpace(token)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == "+" {
+			out = append(out, "=")
+			continue
+		}
+		if strings.Contains(trimmed, "+") {
+			parts := strings.Split(trimmed, "+")
+			for _, p := range parts {
+				if np := NormalizeKeyName(p); np != "" {
+					out = append(out, np)
+				}
+			}
+			continue
+		}
+		out = append(out, NormalizeKeyName(trimmed))
+	}
+	return out
+}
+
+// ParseShortcut converts key names (e.g. ["cmd", "shift", "o"] or ["fn", "fn"]) into a macOS Shortcut.
+func ParseShortcut(keys []string) (Shortcut, error) {
+	tokens := expandKeyTokens(keys)
+	if len(tokens) == 0 {
+		return Shortcut{}, fmt.Errorf("%w: empty key list", ErrInvalidShortcut)
+	}
+
+	// Special double-tap detection (e.g. ["fn", "fn"], ["escape", "escape"], ["opt", "opt"]).
+	if len(tokens) == 2 && tokens[0] == tokens[1] {
+		tok := tokens[0]
+		if code, ok := keyCodes[tok]; ok {
+			return Shortcut{
+				KeyCode:     code,
+				Flags:       modifierFlags[tok],
+				IsDoubleTap: true,
+				KeyName:     tok,
+			}, nil
+		}
+		if tok == "opt" {
+			return Shortcut{
+				KeyCode:     0x3A, // kVK_Option
+				Flags:       FlagAlternate,
+				IsDoubleTap: true,
+				KeyName:     "opt",
+			}, nil
+		}
+		if tok == "cmd" {
+			return Shortcut{
+				KeyCode:     0x37, // kVK_Command
+				Flags:       FlagCommand,
+				IsDoubleTap: true,
+				KeyName:     "cmd",
+			}, nil
+		}
+	}
+
+	var flags uint64
+	var mods []string
+	var mainKey string
+	seenMod := make(map[string]bool)
+
+	for i, tok := range tokens {
+		isLast := i == len(tokens)-1
+		if mask, isMod := modifierFlags[tok]; isMod {
+			// Allow "fn" as the sole/final key if no other non-modifier key exists.
+			if isLast && mainKey == "" && tok == "fn" {
+				mainKey = "fn"
+				flags |= FlagSecondaryFn
+				continue
+			}
+			if !seenMod[tok] {
+				seenMod[tok] = true
+				flags |= mask
+				mods = append(mods, tok)
+			}
+			continue
+		}
+		if mainKey != "" {
+			return Shortcut{}, fmt.Errorf("%w: multiple non-modifier keys (%q and %q)", ErrInvalidShortcut, mainKey, tok)
+		}
+		mainKey = tok
+	}
+
+	if mainKey == "" {
+		return Shortcut{}, fmt.Errorf("%w: no primary key in %v", ErrInvalidShortcut, keys)
+	}
+
+	code, ok := keyCodes[mainKey]
+	if !ok {
+		return Shortcut{}, fmt.Errorf("%w: unknown key %q", ErrInvalidShortcut, mainKey)
+	}
+
+	return Shortcut{
+		KeyCode:   code,
+		Flags:     flags,
+		KeyName:   mainKey,
+		Modifiers: mods,
+	}, nil
+}
+
+// SymbolicHotkeyDictation holds the parsed dictation hotkey from com.apple.symbolichotkeys.plist.
+type SymbolicHotkeyDictation struct {
+	Enabled   bool
+	KeyCode   uint16
+	Modifiers uint64
+}
+
+var (
+	reLSAppName   = regexp.MustCompile(`"([^"]+)"\s+ASN:`)
+	reLSAppBundle = regexp.MustCompile(`bundleID="([^"]+)"`)
+	reLSAppPID    = regexp.MustCompile(`\bpid\s*=\s*(\d+)`)
+)
+
+// ParseLSAppInfo parses the output of `lsappinfo info -only bundleid,name,pid <asn>`.
+func ParseLSAppInfo(raw string) FrontmostApp {
+	var app FrontmostApp
+	if m := reLSAppName.FindStringSubmatch(raw); len(m) > 1 {
+		app.Name = m[1]
+	}
+	if m := reLSAppBundle.FindStringSubmatch(raw); len(m) > 1 {
+		app.BundleID = m[1]
+	}
+	if m := reLSAppPID.FindStringSubmatch(raw); len(m) > 1 {
+		if pid, err := strconv.Atoi(m[1]); err == nil {
+			app.PID = pid
+		}
+	}
+	return app
+}
+
+// MatchLSAppList checks whether any bundleID or app/process name appears in `lsappinfo list` output.
+func MatchLSAppList(raw string, bundleIDs []string, processNames []string) bool {
+	if raw == "" {
+		return false
+	}
+	wantBundles := make(map[string]bool, len(bundleIDs))
+	for _, b := range bundleIDs {
+		if lb := strings.ToLower(strings.TrimSpace(b)); lb != "" {
+			wantBundles[lb] = true
+		}
+	}
+	wantNames := make(map[string]bool, len(processNames))
+	for _, n := range processNames {
+		if ln := strings.ToLower(strings.TrimSpace(n)); ln != "" {
+			wantNames[ln] = true
+		}
+	}
+
+	for _, m := range reLSAppBundle.FindAllStringSubmatch(raw, -1) {
+		if len(m) > 1 && wantBundles[strings.ToLower(m[1])] {
+			return true
+		}
+	}
+	for _, m := range reLSAppName.FindAllStringSubmatch(raw, -1) {
+		if len(m) > 1 && wantNames[strings.ToLower(m[1])] {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordedCall stores a single invocation recorded by MockExecutor.
+type RecordedCall struct {
+	Method string
+	Args   []any
+}
+
+// MockExecutor is a thread-safe test double for Executor.
+type MockExecutor struct {
+	mu                sync.Mutex
+	Permissions       PermissionStatus
+	Frontmost         FrontmostApp
+	RunningApps       map[string]bool
+	AppleScriptResult string
+	Errors            map[string]error
+	Calls             []RecordedCall
+}
+
+// NewMockExecutor creates a MockExecutor with Accessibility and InputMonitoring enabled by default.
+func NewMockExecutor() *MockExecutor {
+	return &MockExecutor{
+		Permissions: PermissionStatus{
+			Accessibility:   true,
+			InputMonitoring: true,
+		},
+		RunningApps: make(map[string]bool),
+		Errors:      make(map[string]error),
+	}
+}
+
+func (m *MockExecutor) record(method string, args ...any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Calls = append(m.Calls, RecordedCall{Method: method, Args: args})
+	if m.Errors != nil {
+		if err, ok := m.Errors[method]; ok {
+			return err
+		}
+	}
+	return nil
+}
+
+// RecordedCalls returns a snapshot copy of all recorded calls.
+func (m *MockExecutor) RecordedCalls() []RecordedCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := make([]RecordedCall, len(m.Calls))
+	copy(cp, m.Calls)
+	return cp
+}
+
+// ResetCalls clears recorded calls.
+func (m *MockExecutor) ResetCalls() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Calls = nil
+}
+
+func (m *MockExecutor) CheckPermissions() PermissionStatus {
+	_ = m.record("CheckPermissions")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Permissions
+}
+
+func (m *MockExecutor) RequestAccessibility() error {
+	return m.record("RequestAccessibility")
+}
+
+func (m *MockExecutor) OpenSystemSettings(pane string) error {
+	return m.record("OpenSystemSettings", pane)
+}
+
+func (m *MockExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
+	if err := m.record("FrontmostApp"); err != nil {
+		return FrontmostApp{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Frontmost, nil
+}
+
+func (m *MockExecutor) IsAppRunning(_ context.Context, bundleIDs []string, processNames []string) (bool, error) {
+	if err := m.record("IsAppRunning", bundleIDs, processNames); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range bundleIDs {
+		if m.RunningApps[b] {
+			return true, nil
+		}
+	}
+	for _, p := range processNames {
+		if m.RunningApps[p] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *MockExecutor) ActivateApp(_ context.Context, bundleID string, appName string) error {
+	return m.record("ActivateApp", bundleID, appName)
+}
+
+func (m *MockExecutor) SendShortcut(_ context.Context, keys []string) error {
+	if _, err := ParseShortcut(keys); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	hasAX := m.Permissions.Accessibility
+	m.mu.Unlock()
+	if err := m.record("SendShortcut", keys); err != nil {
+		return err
+	}
+	if !hasAX {
+		return ErrAccessibilityRequired
+	}
+	return nil
+}
+
+func (m *MockExecutor) SendScroll(_ context.Context, deltaY int) error {
+	m.mu.Lock()
+	hasAX := m.Permissions.Accessibility
+	m.mu.Unlock()
+	if err := m.record("SendScroll", deltaY); err != nil {
+		return err
+	}
+	if !hasAX {
+		return ErrAccessibilityRequired
+	}
+	return nil
+}
+
+func (m *MockExecutor) RunAppleScript(_ context.Context, script string) (string, error) {
+	if err := m.record("RunAppleScript", script); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.AppleScriptResult, nil
+}
+
+func (m *MockExecutor) TriggerDictation(_ context.Context) error {
+	m.mu.Lock()
+	hasAX := m.Permissions.Accessibility
+	m.mu.Unlock()
+	if err := m.record("TriggerDictation"); err != nil {
+		return err
+	}
+	if !hasAX {
+		return ErrAccessibilityRequired
+	}
+	return nil
+}
+
+func (m *MockExecutor) OpenURL(_ context.Context, rawURL string) error {
+	return m.record("OpenURL", rawURL)
+}

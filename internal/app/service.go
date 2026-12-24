@@ -1,58 +1,454 @@
 package app
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"vibe-key-studio/internal/au05"
+	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/engine"
+	"vibe-key-studio/internal/macos"
+	"vibe-key-studio/internal/targets"
 )
 
-// AppSnapshot is the top-level state payload sent to the Vibe Key Studio frontend.
-type AppSnapshot struct {
-	AppName        string    `json:"appName"`
-	AppVersion     string    `json:"appVersion"`
-	GoVersion      string    `json:"goVersion"`
-	Platform       string    `json:"platform"`
-	Arch           string    `json:"arch"`
-	DeviceStatus   string    `json:"deviceStatus"`
-	ActiveTargetID string    `json:"activeTargetId"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+// HardwareSettings mirrors the safe device parameters edited from the UI.
+type HardwareSettings struct {
+	StandbySec        uint32 `json:"standbySec"`
+	SleepSec          uint32 `json:"sleepSec"`
+	MicNoiseReduction int    `json:"micNoiseReduction"`
+	LEDMode           string `json:"ledMode"`       // working | always_on | always_off
+	LEDBrightness     int    `json:"ledBrightness"` // 0..100
 }
 
-// StateUpdated broadcasts snapshot changes from Go to the frontend.
-var StateUpdated = mygo.NewEvent[AppSnapshot]("stateUpdated")
+// DeviceSnapshot is the UI-ready view of AU05 hardware / simulator state.
+type DeviceSnapshot struct {
+	TransportMode   string           `json:"transportMode"` // auto | hardware | virtual
+	Connected       bool             `json:"connected"`
+	BodyOnline      bool             `json:"bodyOnline"`
+	VID             string           `json:"vid"`
+	PID             string           `json:"pid"`
+	Product         string           `json:"product"`
+	FirmwareVersion string           `json:"firmwareVersion"`
+	HardwareVersion string           `json:"hardwareVersion"`
+	SerialNumber    string           `json:"serialNumber"`
+	BatteryLevel    int              `json:"batteryLevel"`
+	Charging        bool             `json:"charging"`
+	Settings        HardwareSettings `json:"settings"`
+	PressedControls []int            `json:"pressedControls"`
+}
 
-// StudioService is the primary bound RPC service exposed to the frontend via `mygo generate`.
+// KeySlotView is the UI representation of a single AU05 key binding.
+type KeySlotView struct {
+	Label          string `json:"label"`
+	Short          string `json:"short"`
+	Long           string `json:"long"`
+	TargetOverride string `json:"targetOverride,omitempty"`
+}
+
+// KnobView is the UI representation of the AU05 rotary encoder binding.
+type KnobView struct {
+	CW        string `json:"cw"`
+	CCW       string `json:"ccw"`
+	Press     string `json:"press"`
+	LongPress string `json:"longPress"`
+}
+
+// LayerView is the UI representation of one Vibe Key layer.
+type LayerView struct {
+	Index    int           `json:"index"`
+	Name     string        `json:"name"`
+	Subtitle string        `json:"subtitle"`
+	Keys     []KeySlotView `json:"keys"`
+	Knob     KnobView      `json:"knob"`
+}
+
+// TargetView is the UI-ready snapshot of a built-in or custom AI target.
+type TargetView struct {
+	ID           string                       `json:"id"`
+	Name         string                       `json:"name"`
+	Kind         string                       `json:"kind"` // builtin | custom
+	AccentColor  string                       `json:"accentColor"`
+	BundleIDs    []string                     `json:"bundleIds"`
+	ProcessNames []string                     `json:"processNames"`
+	Running      bool                         `json:"running"`
+	Status       targets.AgentStatus          `json:"status"`
+	StatusDetail string                       `json:"statusDetail"`
+	StatusSource string                       `json:"statusSource"`
+	UpdatedAt    time.Time                    `json:"updatedAt"`
+	Capabilities targets.AdapterCaps          `json:"capabilities"`
+	Actions      map[string]config.ActionSpec `json:"actions"`
+}
+
+// CustomProfileInput is sent from the UI modal when creating or updating a custom app profile.
+type CustomProfileInput struct {
+	ID           string                       `json:"id,omitempty"`
+	Name         string                       `json:"name"`
+	AccentColor  string                       `json:"accentColor"`
+	BundleIDs    []string                     `json:"bundleIds"`
+	ProcessNames []string                     `json:"processNames"`
+	Actions      map[string]config.ActionSpec `json:"actions"`
+}
+
+// HookView describes one 1-click hook integration card in the UI.
+type HookView struct {
+	TargetID    string `json:"targetId"`
+	Name        string `json:"name"`
+	ConfigPath  string `json:"configPath"`
+	Installed   bool   `json:"installed"`
+	Supported   bool   `json:"supported"`
+	Note        string `json:"note"`
+	LastEventAt string `json:"lastEventAt,omitempty"`
+}
+
+// StudioState is the complete top-level state snapshot synced to the Vibe Key Studio frontend.
+type StudioState struct {
+	AppName           string                 `json:"appName"`
+	AppVersion        string                 `json:"appVersion"`
+	GoVersion         string                 `json:"goVersion"`
+	Platform          string                 `json:"platform"`
+	Arch              string                 `json:"arch"`
+	RoutingMode       config.RoutingMode     `json:"routingMode"`
+	ActiveTargetID    string                 `json:"activeTargetId"`
+	FrontmostBundleID string                 `json:"frontmostBundleId"`
+	FrontmostAppName  string                 `json:"frontmostAppName"`
+	ActiveLayer       int                    `json:"activeLayer"`
+	HookServerURL     string                 `json:"hookServerUrl"`
+	HookServerRunning bool                   `json:"hookServerRunning"`
+	Permissions       macos.PermissionStatus `json:"permissions"`
+	Device            DeviceSnapshot         `json:"device"`
+	Layers            []LayerView            `json:"layers"`
+	Targets           []TargetView           `json:"targets"`
+	Hooks             []HookView             `json:"hooks"`
+	Activities        []engine.ActivityEntry `json:"activities"`
+	UpdatedAt         time.Time              `json:"updatedAt"`
+}
+
+// StateUpdated broadcasts StudioState updates from Go to the frontend.
+var StateUpdated = mygo.NewEvent[StudioState]("stateUpdated")
+
+// DevicePressUpdated streams raw AU05 key/knob edge events for immediate UI highlight.
+var DevicePressUpdated = mygo.NewEvent[au05.InputEvent]("devicePressUpdated")
+
+// ServiceOptions configures StudioService construction (primarily for tests & headless mode).
+type ServiceOptions struct {
+	Version          string
+	ConfigDir        string
+	HookHomeDir      string
+	HookPort         int
+	Executor         macos.Executor
+	InitialTransport au05.TransportMode
+	DisablePolling   bool
+	EmitMyGoEvents   bool
+	AntigravityOpts  *engine.AntigravityOptions
+	CodexOpts        *engine.CodexOptions
+}
+
+// StudioService wires config, macOS automation, TargetManager, HookServer, ActionEngine,
+// and AU05 Manager into a single thread-safe RPC service bound to MyGo and HTTP Bridge.
 type StudioService struct {
-	mu       sync.RWMutex
-	snapshot AppSnapshot
+	mu sync.RWMutex
+
+	version        string
+	emitMyGoEvents bool
+	disablePolling bool
+
+	store         *config.Store
+	cfg           *config.AppConfig
+	exec          macos.Executor
+	targetMgr     *targets.TargetManager
+	hookSrv       *targets.HookServer
+	hookInstaller *targets.HookInstaller
+	actionEngine  *engine.ActionEngine
+	au05Mgr       *au05.Manager
+
+	hookRunning       bool
+	started           bool
+	closed            bool
+	frontmost         macos.FrontmostApp
+	lastHookEventAt   map[string]time.Time
+	activitiesCleared time.Time
+
+	unsubs     []func()
+	nextSubID  int
+	stateSubs  map[int]func(StudioState)
+	onTraySync func(StudioState)
 }
 
-// NewStudioService creates a StudioService with initial bootstrap metadata.
-func NewStudioService(version string) *StudioService {
-	return &StudioService{
-		snapshot: AppSnapshot{
-			AppName:        "Vibe Key Studio",
-			AppVersion:     version,
-			GoVersion:      runtime.Version(),
-			Platform:       runtime.GOOS,
-			Arch:           runtime.GOARCH,
-			DeviceStatus:   "disconnected",
-			ActiveTargetID: "antigravity",
-			UpdatedAt:      time.Now().UTC(),
-		},
+// NewStudioService constructs a fully wired StudioService (call Start to activate servers/HID/polling).
+func NewStudioService(opts ServiceOptions) (*StudioService, error) {
+	if opts.Version == "" {
+		opts.Version = "0.1.0"
+	}
+
+	configDir := opts.ConfigDir
+	if configDir == "" {
+		configDir = strings.TrimSpace(os.Getenv("VIBE_KEY_CONFIG_DIR"))
+	}
+	store, err := config.NewStore(configDir)
+	if err != nil {
+		return nil, fmt.Errorf("init config store: %w", err)
+	}
+	cfg, err := store.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	cfg.Normalize()
+
+	exec := opts.Executor
+	if exec == nil {
+		if os.Getenv("VIBE_KEY_MOCK_MACOS") == "1" {
+			exec = macos.NewMockExecutor()
+		} else {
+			exec = macos.NewExecutor()
+		}
+	}
+
+	targetMgr := targets.NewTargetManager(store, exec)
+	targetMgr.Register(engine.NewAntigravityAdapter(exec, opts.AntigravityOpts))
+	targetMgr.Register(engine.NewCodexAdapter(exec, opts.CodexOpts))
+	targetMgr.RegisterBuiltinPresets()
+	if err := targetMgr.LoadCustomProfiles(); err != nil {
+		return nil, fmt.Errorf("load custom profiles: %w", err)
+	}
+	targetMgr.ApplyConfig(cfg)
+
+	actionEngine := engine.NewActionEngine(cfg, store, targetMgr, exec)
+
+	hookPort := cfg.HookPort
+	if opts.HookPort != 0 {
+		hookPort = opts.HookPort
+	} else if os.Getenv("VIBE_KEY_HOOK_PORT") != "" {
+		var p int
+		if _, err := fmt.Sscanf(os.Getenv("VIBE_KEY_HOOK_PORT"), "%d", &p); err == nil && p >= 0 {
+			hookPort = p
+		}
+	}
+
+	initialTransport := opts.InitialTransport
+	if initialTransport == "" {
+		if envMode := strings.TrimSpace(os.Getenv("VIBE_KEY_TRANSPORT")); envMode != "" {
+			initialTransport = au05.TransportMode(envMode)
+		} else {
+			initialTransport = au05.TransportMode(cfg.Device.TransportMode)
+		}
+	}
+	if initialTransport == "" {
+		initialTransport = au05.ModeAuto
+	}
+
+	au05Mgr := au05.NewManager(au05.ManagerOptions{
+		InitialMode:        initialTransport,
+		LongPressThreshold: time.Duration(cfg.Device.LongPressMs) * time.Millisecond,
+	})
+
+	svc := &StudioService{
+		version:         opts.Version,
+		emitMyGoEvents:  opts.EmitMyGoEvents,
+		disablePolling:  opts.DisablePolling,
+		store:           store,
+		cfg:             cfg,
+		exec:            exec,
+		targetMgr:       targetMgr,
+		actionEngine:    actionEngine,
+		au05Mgr:         au05Mgr,
+		lastHookEventAt: make(map[string]time.Time),
+		stateSubs:       make(map[int]func(StudioState)),
+	}
+
+	svc.hookSrv = targets.NewHookServer(hookPort, func(snap targets.StatusSnapshot) {
+		svc.mu.Lock()
+		svc.lastHookEventAt[snap.TargetID] = time.Now().UTC()
+		svc.mu.Unlock()
+		svc.targetMgr.UpdateStatus(snap)
+		svc.actionEngine.RecordHookActivity(snap)
+		svc.broadcastState()
+	})
+
+	hookHome := opts.HookHomeDir
+	if hookHome == "" {
+		hookHome = strings.TrimSpace(os.Getenv("VIBE_KEY_HOOK_HOME"))
+	}
+	installer, err := targets.NewHookInstaller(hookHome, svc.hookSrv.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("init hook installer: %w", err)
+	}
+	svc.hookInstaller = installer
+
+	// Wire LED hint from ActionEngine to AU05 Manager when device is in "working" LED mode.
+	svc.actionEngine.SetLEDHintCallback(func(mode au05.LEDMode) {
+		devState := svc.au05Mgr.State()
+		if !devState.Connected {
+			return
+		}
+		svc.mu.RLock()
+		prefLED := svc.cfg.Device.LEDMode
+		svc.mu.RUnlock()
+		if prefLED != 0 {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			defer cancel()
+			_ = svc.au05Mgr.SetLEDMode(ctx, mode)
+		}()
+	})
+
+	// Subscribe to AU05 input events (raw edges + recognized gestures).
+	svc.unsubs = append(svc.unsubs, svc.au05Mgr.SubscribeInput(func(ev au05.InputEvent) {
+		if svc.emitMyGoEvents {
+			DevicePressUpdated.Broadcast(ev)
+		}
+		if ev.Gesture != au05.GestureDown && ev.Gesture != au05.GestureUp {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			svc.actionEngine.HandleInputEvent(ctx, ev)
+		}
+		svc.broadcastState()
+	}))
+
+	svc.unsubs = append(svc.unsubs, svc.au05Mgr.SubscribeState(func(au05.DeviceState) {
+		svc.broadcastState()
+	}))
+
+	svc.unsubs = append(svc.unsubs, svc.targetMgr.Subscribe(func() {
+		svc.broadcastState()
+	}))
+
+	svc.unsubs = append(svc.unsubs, svc.actionEngine.Subscribe(func(engine.ActivityEntry) {
+		svc.broadcastState()
+	}))
+
+	return svc, nil
+}
+
+// SetTraySyncCallback registers a hook invoked whenever top-level state changes so the macOS menu bar stays fresh.
+func SetTraySyncCallback(s *StudioService, fn func(StudioState)) {
+	s.mu.Lock()
+	s.onTraySync = fn
+	s.mu.Unlock()
+}
+
+// SubscribeState registers an in-process listener (used by HTTP SSE bridge).
+func SubscribeState(s *StudioService, fn func(StudioState)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.nextSubID++
+	id := s.nextSubID
+	s.stateSubs[id] = fn
+	s.mu.Unlock()
+
+	return func() {
+		s.mu.Lock()
+		delete(s.stateSubs, id)
+		s.mu.Unlock()
 	}
 }
 
-// GetSnapshot returns the current studio status snapshot.
-func (s *StudioService) GetSnapshot() AppSnapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	snap := s.snapshot
-	snap.UpdatedAt = time.Now().UTC()
-	return snap
+// HookServerURL returns the active loopback HookServer base URL.
+func HookServerURL(s *StudioService) string {
+	return s.hookSrv.BaseURL()
 }
+
+// HookHandler returns the HookServer instance (useful for in-process tests).
+func HookHandler(s *StudioService) *targets.HookServer {
+	return s.hookSrv
+}
+
+// StartService activates the loopback HookServer, AU05 Manager, and TargetManager background polling.
+func StartService(s *StudioService, ctx context.Context) error {
+	s.mu.Lock()
+	if s.started {
+		s.mu.Unlock()
+		return nil
+	}
+	s.started = true
+	s.closed = false
+	s.mu.Unlock()
+
+	if err := s.hookSrv.Start(); err == nil {
+		s.mu.Lock()
+		s.hookRunning = true
+		s.mu.Unlock()
+	}
+
+	// Best-effort start of AU05 transport; failures (e.g., no hardware plugged in)
+	// are captured in DeviceState.LastError rather than crashing the studio app.
+	_ = s.au05Mgr.Start()
+
+	if !s.disablePolling {
+		s.targetMgr.Start(ctx, 2*time.Second)
+	}
+
+	s.broadcastState()
+	return nil
+}
+
+// CloseService gracefully stops AU05 (sending Software Offline synchronously), TargetManager, and HookServer.
+func CloseService(s *StudioService) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.started = false
+	unsubs := s.unsubs
+	s.unsubs = nil
+	s.mu.Unlock()
+
+	for _, u := range unsubs {
+		u()
+	}
+
+	_ = s.au05Mgr.Close()
+	s.targetMgr.Stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.hookSrv.Stop(ctx)
+
+	s.mu.Lock()
+	s.hookRunning = false
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *StudioService) broadcastState() {
+	snap := s.GetSnapshot()
+	if s.emitMyGoEvents {
+		StateUpdated.Broadcast(snap)
+	}
+
+	s.mu.RLock()
+	subs := make([]func(StudioState), 0, len(s.stateSubs))
+	for _, fn := range s.stateSubs {
+		subs = append(subs, fn)
+	}
+	trayFn := s.onTraySync
+	s.mu.RUnlock()
+
+	for _, fn := range subs {
+		fn(snap)
+	}
+	if trayFn != nil {
+		trayFn(snap)
+	}
+}
+
+func (s *StudioService) saveConfigLocked() {
+	cp := s.cfg.Clone()
+	_ = s.store.Save(cp)
+}
+
+// ---- Bound RPC Methods (exposed via `mygo generate` & HTTP Bridge) ----
 
 // Ping verifies Go <-> Frontend RPC connectivity.
 func (s *StudioService) Ping(message string) string {
@@ -60,4 +456,590 @@ func (s *StudioService) Ping(message string) string {
 		return "pong"
 	}
 	return "pong: " + message
+}
+
+// GetState returns the full StudioState snapshot.
+func (s *StudioService) GetState() StudioState {
+	return s.GetSnapshot()
+}
+
+// GetSnapshot returns the complete real-time StudioState snapshot.
+func (s *StudioService) GetSnapshot() StudioState {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	perms := s.exec.CheckPermissions()
+	dev := s.au05Mgr.State()
+	if dev.InputMonitoringGranted {
+		perms.InputMonitoring = true
+	}
+
+	front, _ := s.exec.FrontmostApp(ctx)
+
+	s.mu.RLock()
+	cfgCopy := s.cfg.Clone()
+	hookRunning := s.hookRunning
+	clearedAt := s.activitiesCleared
+	lastHooks := make(map[string]time.Time, len(s.lastHookEventAt))
+	for k, v := range s.lastHookEventAt {
+		lastHooks[k] = v
+	}
+	s.mu.RUnlock()
+
+	targetInfos := s.targetMgr.ListTargets(ctx)
+	targetViews := make([]TargetView, 0, len(targetInfos))
+	for _, info := range targetInfos {
+		actions := map[string]config.ActionSpec{}
+		if info.Profile != nil && info.Profile.Actions != nil {
+			actions = info.Profile.Actions
+		}
+		bundleIDs := info.BundleIDs
+		if bundleIDs == nil {
+			bundleIDs = []string{}
+		}
+		procNames := info.ProcessNames
+		if procNames == nil {
+			procNames = []string{}
+		}
+		accent := info.AccentColor
+		if accent == "" {
+			accent = "#6366f1"
+		}
+		targetViews = append(targetViews, TargetView{
+			ID:           info.ID,
+			Name:         info.Name,
+			Kind:         info.Kind,
+			AccentColor:  accent,
+			BundleIDs:    bundleIDs,
+			ProcessNames: procNames,
+			Running:      info.Running,
+			Status:       info.Status.Status,
+			StatusDetail: info.Status.Detail,
+			StatusSource: info.Status.Source,
+			UpdatedAt:    info.Status.UpdatedAt,
+			Capabilities: info.Capabilities,
+			Actions:      actions,
+		})
+	}
+
+	engineLayers := s.actionEngine.Layers()
+	layerViews := make([]LayerView, 0, len(engineLayers))
+	for idx, l := range engineLayers {
+		keys := make([]KeySlotView, 0, 3)
+		for k := 0; k < 3; k++ {
+			if k < len(l.Keys) {
+				slot := l.Keys[k]
+				override := slot.ShortTarget
+				if override == "" {
+					override = slot.LongTarget
+				}
+				keys = append(keys, KeySlotView{
+					Label:          slot.Label,
+					Short:          slot.Short,
+					Long:           slot.Long,
+					TargetOverride: override,
+				})
+			} else {
+				keys = append(keys, KeySlotView{
+					Label: fmt.Sprintf("Key %d", k+1),
+					Short: string(targets.ActionFocus),
+					Long:  string(targets.ActionFocus),
+				})
+			}
+		}
+		layerViews = append(layerViews, LayerView{
+			Index:    idx,
+			Name:     fmt.Sprintf("Layer %d: %s", idx+1, strings.TrimPrefix(l.Name, fmt.Sprintf("Layer %d: ", idx+1))),
+			Subtitle: l.Description,
+			Keys:     keys,
+			Knob: KnobView{
+				CW:        l.Knob.CW,
+				CCW:       l.Knob.CCW,
+				Press:     l.Knob.Press,
+				LongPress: l.Knob.LongPress,
+			},
+		})
+	}
+
+	hookStatuses := s.hookInstaller.CheckHooks()
+	hookViews := make([]HookView, 0, len(hookStatuses))
+	for _, hs := range hookStatuses {
+		hv := HookView{
+			TargetID:   hs.TargetID,
+			Name:       hs.Name,
+			ConfigPath: hs.ConfigPath,
+			Installed:  hs.Installed,
+			Supported:  true,
+			Note:       hs.Notes,
+		}
+		if t, ok := lastHooks[hs.TargetID]; ok && !t.IsZero() {
+			hv.LastEventAt = t.Format(time.RFC3339)
+		}
+		hookViews = append(hookViews, hv)
+	}
+
+	rawActivities := s.actionEngine.Activities()
+	activities := make([]engine.ActivityEntry, 0, len(rawActivities))
+	for _, a := range rawActivities {
+		if !clearedAt.IsZero() && a.Timestamp.Before(clearedAt) {
+			continue
+		}
+		activities = append(activities, a)
+	}
+
+	pressed := make([]int, 0, len(dev.PressedControls))
+	for _, c := range dev.PressedControls {
+		pressed = append(pressed, int(c))
+	}
+
+	hwSettings := HardwareSettings{
+		StandbySec:        cfgCopy.Device.StandbySec,
+		SleepSec:          cfgCopy.Device.SleepSec,
+		MicNoiseReduction: int(cfgCopy.Device.MicNRLevel),
+		LEDMode:           ledModeCodeToString(cfgCopy.Device.LEDMode),
+		LEDBrightness:     int(cfgCopy.Device.LEDBrightness),
+	}
+	if dev.Connected {
+		if dev.StandbySeconds > 0 {
+			hwSettings.StandbySec = dev.StandbySeconds
+		}
+		if dev.SleepSeconds > 0 {
+			hwSettings.SleepSec = dev.SleepSeconds
+		}
+		if dev.NoiseReductionLevel >= 0 {
+			hwSettings.MicNoiseReduction = dev.NoiseReductionLevel
+		}
+		if dev.LEDMode != "" && dev.LEDMode != au05.LEDModeUnknown {
+			hwSettings.LEDMode = string(dev.LEDMode)
+		}
+		if dev.Brightness >= 0 {
+			hwSettings.LEDBrightness = dev.Brightness
+		}
+	}
+
+	battery := dev.BatteryPercent
+	if battery < 0 {
+		battery = 0
+	}
+	fw := dev.FirmwareVersion
+	if fw == "" {
+		fw = "—"
+	}
+	hw := dev.HardwareVersion
+	if hw == "" {
+		hw = "—"
+	}
+	sn := dev.DeviceSN
+	if sn == "" {
+		sn = "未连接"
+	}
+
+	return StudioState{
+		AppName:           "Vibe Key Studio",
+		AppVersion:        s.version,
+		GoVersion:         runtime.Version(),
+		Platform:          runtime.GOOS,
+		Arch:              runtime.GOARCH,
+		RoutingMode:       s.targetMgr.RoutingMode(),
+		ActiveTargetID:    s.targetMgr.ActiveTargetID(),
+		FrontmostBundleID: front.BundleID,
+		FrontmostAppName:  front.Name,
+		ActiveLayer:       s.actionEngine.ActiveLayer(),
+		HookServerURL:     s.hookSrv.BaseURL(),
+		HookServerRunning: hookRunning,
+		Permissions:       perms,
+		Device: DeviceSnapshot{
+			TransportMode:   string(dev.Mode),
+			Connected:       dev.Connected,
+			BodyOnline:      dev.DeviceOnline,
+			VID:             dev.VendorID,
+			PID:             dev.ProductID,
+			Product:         "Ulanzi AU05 Vibe Key",
+			FirmwareVersion: fw,
+			HardwareVersion: hw,
+			SerialNumber:    sn,
+			BatteryLevel:    battery,
+			Charging:        dev.Charging,
+			Settings:        hwSettings,
+			PressedControls: pressed,
+		},
+		Layers:     layerViews,
+		Targets:    targetViews,
+		Hooks:      hookViews,
+		Activities: activities,
+		UpdatedAt:  time.Now().UTC(),
+	}
+}
+
+// SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine.
+func (s *StudioService) SimulateInput(control int, gesture string) (StudioState, error) {
+	ctrl := au05.ControlID(control)
+	if !ctrl.IsValid() {
+		return s.GetSnapshot(), fmt.Errorf("invalid AU05 control index %d", control)
+	}
+	var g au05.GestureType
+	switch strings.ToLower(strings.TrimSpace(gesture)) {
+	case "short_press", "press", "short":
+		g = au05.GestureShortPress
+	case "long_press", "long":
+		g = au05.GestureLongPress
+	case "rotate_cw", "cw":
+		g = au05.GestureRotateCW
+		ctrl = au05.ControlKnobCW
+	case "rotate_ccw", "ccw":
+		g = au05.GestureRotateCCW
+		ctrl = au05.ControlKnobCCW
+	default:
+		return s.GetSnapshot(), fmt.Errorf("unsupported gesture %q", gesture)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ev := au05.InputEvent{
+		Control:     ctrl,
+		ControlName: ctrl.String(),
+		Gesture:     g,
+		Simulated:   true,
+		Timestamp:   time.Now().UTC(),
+	}
+	s.actionEngine.HandleInputEvent(ctx, ev)
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// TriggerAction executes a specific canonical ActionID on a target directly from the UI.
+func (s *StudioService) TriggerAction(targetID string, actionID string) (StudioState, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s.actionEngine.ExecuteAction(
+		ctx,
+		"ui",
+		"快捷测试",
+		"点击",
+		targets.ActionID(actionID),
+		targetID,
+		nil,
+	)
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SetLayer activates a specific keymap layer (0..N-1).
+func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
+	if err := s.actionEngine.SetActiveLayer(layerIndex); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.ActiveLayer = layerIndex
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// UpdateLayerKeymap updates a single layer's keys and knob bindings and persists config.
+func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) {
+	layers := s.actionEngine.Layers()
+	if layer.Index < 0 || layer.Index >= len(layers) {
+		return s.GetSnapshot(), fmt.Errorf("layer index %d out of range", layer.Index)
+	}
+	target := &layers[layer.Index]
+	if trimmed := strings.TrimSpace(layer.Name); trimmed != "" {
+		target.Name = strings.TrimPrefix(trimmed, fmt.Sprintf("Layer %d: ", layer.Index+1))
+	}
+	if layer.Subtitle != "" {
+		target.Description = layer.Subtitle
+	}
+	newKeys := make([]config.KeySlotConfig, 0, len(layer.Keys))
+	for _, k := range layer.Keys {
+		newKeys = append(newKeys, config.KeySlotConfig{
+			Label:       k.Label,
+			Short:       k.Short,
+			Long:        k.Long,
+			ShortTarget: k.TargetOverride,
+			LongTarget:  k.TargetOverride,
+		})
+	}
+	target.Keys = newKeys
+	target.Knob = config.KnobConfig{
+		CW:        layer.Knob.CW,
+		CCW:       layer.Knob.CCW,
+		Press:     layer.Knob.Press,
+		LongPress: layer.Knob.LongPress,
+	}
+
+	if err := s.actionEngine.UpdateLayers(layers); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.Layers = layers
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SetRoutingMode switches between "auto_follow" and "locked".
+func (s *StudioService) SetRoutingMode(mode string) (StudioState, error) {
+	rm := config.RoutingMode(mode)
+	if rm != config.RoutingAutoFollow && rm != config.RoutingLocked {
+		return s.GetSnapshot(), fmt.Errorf("invalid routing mode %q", mode)
+	}
+	s.targetMgr.SetRoutingMode(rm)
+	s.mu.Lock()
+	s.cfg.RoutingMode = rm
+	s.cfg.LockedTarget = s.targetMgr.LockedTargetID()
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SetLockedTarget pins the active target and switches routing mode to locked.
+func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
+	if err := s.targetMgr.SetLockedTarget(targetID); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.RoutingMode = config.RoutingLocked
+	s.cfg.LockedTarget = targetID
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// CycleTarget cycles forward/backward across registered AI targets.
+func (s *StudioService) CycleTarget(delta int) (StudioState, error) {
+	nextID, err := s.targetMgr.CycleTarget(delta)
+	if err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.RoutingMode = config.RoutingLocked
+	s.cfg.LockedTarget = nextID
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// FocusTarget activates a target window (and optionally locks routing onto it).
+func (s *StudioService) FocusTarget(targetID string, lock bool) (StudioState, error) {
+	if lock {
+		if _, err := s.SetLockedTarget(targetID); err != nil {
+			return s.GetSnapshot(), err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s.actionEngine.ExecuteAction(ctx, "ui", "目标选择", "聚焦", targets.ActionFocus, targetID, nil)
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SaveCustomProfile creates or updates a user-defined JSON app profile.
+func (s *StudioService) SaveCustomProfile(input CustomProfileInput) (StudioState, error) {
+	id := strings.TrimSpace(input.ID)
+	if id == "" {
+		id = config.NormalizeProfileID(input.Name)
+	}
+	actions := input.Actions
+	if actions == nil {
+		actions = map[string]config.ActionSpec{}
+	}
+	if _, ok := actions[string(targets.ActionFocus)]; !ok {
+		actions[string(targets.ActionFocus)] = config.ActionSpec{Type: "activate"}
+	}
+	spec := config.ProfileSpec{
+		Version:     config.CurrentProfileVersion,
+		ID:          id,
+		Name:        strings.TrimSpace(input.Name),
+		AccentColor: strings.TrimSpace(input.AccentColor),
+		Match: config.MatchRule{
+			BundleIDs:    input.BundleIDs,
+			ProcessNames: input.ProcessNames,
+		},
+		Activation: config.ActivationConfig{
+			ActivateBeforeAction: true,
+			DelayMs:              60,
+		},
+		Actions: actions,
+		Status: config.StatusConfig{
+			Source:         "http_hook",
+			HookEndpoint:   "/v1/hook/" + id,
+			IdleTimeoutSec: 300,
+		},
+	}
+	if _, err := s.targetMgr.SaveCustomProfile(spec); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// DeleteCustomProfile removes a user-defined app profile.
+func (s *StudioService) DeleteCustomProfile(targetID string) (StudioState, error) {
+	if err := s.targetMgr.DeleteCustomProfile(targetID); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// InstallHook installs Vibe Key status hooks for antigravity / codex / claude-code / cursor.
+func (s *StudioService) InstallHook(targetID string) (StudioState, error) {
+	if _, err := s.hookInstaller.InstallHook(targetID); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// UninstallHook removes Vibe Key status hooks for a target.
+func (s *StudioService) UninstallHook(targetID string) (StudioState, error) {
+	if _, err := s.hookInstaller.UninstallHook(targetID); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SimulateStatus injects a simulated live AgentStatus update for testing UI & context-smart keys.
+func (s *StudioService) SimulateStatus(targetID string, status string, detail string) (StudioState, error) {
+	st := targets.AgentStatus(strings.ToLower(strings.TrimSpace(status)))
+	switch st {
+	case targets.StatusOffline, targets.StatusIdle, targets.StatusRunning,
+		targets.StatusWaitingApproval, targets.StatusDone, targets.StatusError:
+	default:
+		return s.GetSnapshot(), fmt.Errorf("invalid agent status %q", status)
+	}
+	snap := targets.StatusSnapshot{
+		TargetID:  targetID,
+		Status:    st,
+		Detail:    detail,
+		Source:    "manual",
+		UpdatedAt: time.Now().UTC(),
+	}
+	s.mu.Lock()
+	s.lastHookEventAt[targetID] = snap.UpdatedAt
+	s.mu.Unlock()
+	s.targetMgr.UpdateStatus(snap)
+	s.actionEngine.RecordHookActivity(snap)
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// RequestAccessibility triggers the macOS Accessibility permission prompt.
+func (s *StudioService) RequestAccessibility() (StudioState, error) {
+	err := s.exec.RequestAccessibility()
+	s.broadcastState()
+	return s.GetSnapshot(), err
+}
+
+// OpenSystemSettings opens macOS Privacy & Security settings for accessibility or input_monitoring.
+func (s *StudioService) OpenSystemSettings(pane string) error {
+	return s.exec.OpenSystemSettings(pane)
+}
+
+// SetTransportMode switches AU05 between "auto", "hardware", and "virtual".
+func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
+	tm := au05.TransportMode(strings.ToLower(strings.TrimSpace(mode)))
+	if err := s.au05Mgr.SetMode(tm); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.Device.TransportMode = string(tm)
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// ReconnectDevice reconnects the active AU05 transport and refreshes telemetry.
+func (s *StudioService) ReconnectDevice() (StudioState, error) {
+	err := s.au05Mgr.Reconnect()
+	s.broadcastState()
+	return s.GetSnapshot(), err
+}
+
+// SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle.
+func (s *StudioService) SafeDisconnectDevice() (StudioState, error) {
+	err := s.au05Mgr.SafeDisconnect()
+	s.broadcastState()
+	return s.GetSnapshot(), err
+}
+
+// UpdateDeviceSettings persists device preferences and applies them safely to connected AU05 hardware/virtual device.
+func (s *StudioService) UpdateDeviceSettings(settings HardwareSettings) (StudioState, error) {
+	s.mu.Lock()
+	s.cfg.Device.StandbySec = settings.StandbySec
+	s.cfg.Device.SleepSec = settings.SleepSec
+	if settings.MicNoiseReduction < 0 {
+		settings.MicNoiseReduction = 0
+	}
+	if settings.MicNoiseReduction > 3 {
+		settings.MicNoiseReduction = 3
+	}
+	s.cfg.Device.MicNRLevel = uint8(settings.MicNoiseReduction)
+	if settings.LEDBrightness < 0 {
+		settings.LEDBrightness = 0
+	}
+	if settings.LEDBrightness > 100 {
+		settings.LEDBrightness = 100
+	}
+	s.cfg.Device.LEDBrightness = uint8(settings.LEDBrightness)
+	s.cfg.Device.LEDMode = ledModeStringToCode(settings.LEDMode)
+	s.saveConfigLocked()
+	s.mu.Unlock()
+
+	if s.au05Mgr.State().Connected {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.au05Mgr.SetStandbySeconds(ctx, settings.StandbySec)
+		_ = s.au05Mgr.SetSleepSeconds(ctx, settings.SleepSec)
+		_ = s.au05Mgr.SetBrightness(ctx, uint8(settings.LEDBrightness))
+		_ = s.au05Mgr.SetLEDMode(ctx, au05.LEDMode(settings.LEDMode))
+		nr := uint8(settings.MicNoiseReduction)
+		if nr > 2 {
+			nr = 2
+		}
+		_ = s.au05Mgr.SetNoiseReduction(ctx, nr)
+	}
+
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// ClearActivities hides older activity entries from the UI feed.
+func (s *StudioService) ClearActivities() StudioState {
+	s.mu.Lock()
+	s.activitiesCleared = time.Now().UTC()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot()
+}
+
+func ledModeCodeToString(code uint8) string {
+	switch code {
+	case 1:
+		return string(au05.LEDModeAlwaysOn)
+	case 2:
+		return string(au05.LEDModeAlwaysOff)
+	default:
+		return string(au05.LEDModeWorking)
+	}
+}
+
+func ledModeStringToCode(mode string) uint8 {
+	switch au05.LEDMode(strings.ToLower(strings.TrimSpace(mode))) {
+	case au05.LEDModeAlwaysOn:
+		return 1
+	case au05.LEDModeAlwaysOff:
+		return 2
+	default:
+		return 0
+	}
 }

@@ -2,25 +2,71 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"embed"
+	"flag"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io/fs"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/egoist/mygo"
 	"vibe-key-studio/internal/app"
+	"vibe-key-studio/internal/config"
 )
 
 const appVersion = "0.1.0"
 
+//go:embed all:frontend/dist
+var embeddedFrontend embed.FS
+
 func main() {
-	svc := app.NewStudioService(appVersion)
+	headlessBridge := flag.String("headless-bridge", "", "Run headless StudioService + HTTP/SSE bridge on addr (e.g. 127.0.0.1:17866) without AppKit GUI")
+	flag.Parse()
+
+	isCodegen := os.Getenv("MYGO_GENERATE") != ""
+
+	svc, err := app.NewStudioService(app.ServiceOptions{
+		Version:        appVersion,
+		EmitMyGoEvents: *headlessBridge == "" && !isCodegen,
+	})
+	if err != nil {
+		log.Fatalf("init studio service: %v", err)
+	}
+
+	// Headless HTTP+SSE Bridge mode (used for live full-stack Playwright E2E tests or CLI daemon mode).
+	if *headlessBridge != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+
+		if err := app.StartService(svc, ctx); err != nil {
+			log.Fatalf("start studio service: %v", err)
+		}
+		defer func() {
+			_ = app.CloseService(svc)
+		}()
+
+		if err := app.ServeHTTPBridge(ctx, *headlessBridge, svc); err != nil {
+			log.Fatalf("serve headless bridge: %v", err)
+		}
+		return
+	}
+
+	// Embed built frontend assets so both `go build` and `go tool mygo build` are self-contained.
+	if web, err := fs.Sub(embeddedFrontend, "frontend/dist"); err == nil {
+		mygo.SetFrontend(web)
+	}
+
 	mygo.Bind(svc)
 
 	// Skip single-instance lock during `mygo generate` codegen runs so an
 	// already-running instance does not block TypeScript client generation.
-	if os.Getenv("MYGO_GENERATE") == "" && !mygo.App.RequestSingleInstanceLock() {
+	if !isCodegen && !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
 
@@ -28,8 +74,11 @@ func main() {
 	mygo.App.OnWindowAllClosed(func() {})
 
 	var (
-		mainWin  *mygo.Window
-		quitting bool
+		mainWin   *mygo.Window
+		trayIcon  *mygo.Tray
+		quitting  bool
+		appCtx    context.Context
+		appCancel context.CancelFunc
 	)
 
 	showMainWindow := func() {
@@ -40,8 +89,91 @@ func main() {
 		mainWin.Focus()
 	}
 
+	buildTrayMenu := func(st app.StudioState) *mygo.Menu {
+		targetLabel := st.ActiveTargetID
+		statusLabel := ""
+		for _, t := range st.Targets {
+			if t.ID == st.ActiveTargetID {
+				targetLabel = t.Name
+				statusLabel = string(t.Status)
+				break
+			}
+		}
+		header := fmt.Sprintf("目标: %s (%s) · L%d", targetLabel, statusLabel, st.ActiveLayer+1)
+
+		items := []*mygo.MenuItem{
+			{
+				ID:       "status-header",
+				Label:    header,
+				Disabled: true,
+			},
+			mygo.Separator(),
+			{
+				ID:    "open",
+				Label: "打开 Vibe Key Studio",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					showMainWindow()
+				},
+			},
+			mygo.Separator(),
+		}
+
+		for _, layer := range st.Layers {
+			idx := layer.Index
+			items = append(items, &mygo.MenuItem{
+				ID:      fmt.Sprintf("layer-%d", idx),
+				Label:   layer.Name,
+				Type:    mygo.MenuItemRadio,
+				Checked: st.ActiveLayer == idx,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					_, _ = svc.SetLayer(idx)
+				},
+			})
+		}
+
+		autoFollow := st.RoutingMode == config.RoutingAutoFollow
+		items = append(items,
+			mygo.Separator(),
+			&mygo.MenuItem{
+				ID:      "auto-follow",
+				Label:   "自动跟随前景 AI 应用",
+				Type:    mygo.MenuItemCheckbox,
+				Checked: autoFollow,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					next := string(config.RoutingLocked)
+					if !autoFollow {
+						next = string(config.RoutingAutoFollow)
+					}
+					_, _ = svc.SetRoutingMode(next)
+				},
+			},
+			&mygo.MenuItem{
+				ID:    "safe-disconnect",
+				Label: "安全断开 AU05（归还离线预设）",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					_, _ = svc.SafeDisconnectDevice()
+				},
+			},
+			mygo.Separator(),
+			&mygo.MenuItem{
+				ID:    "quit",
+				Label: "退出 Vibe Key Studio",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					mygo.App.Quit()
+				},
+			},
+		)
+
+		return mygo.NewMenu(items)
+	}
+
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting = true
+		if appCancel != nil {
+			appCancel()
+		}
+		// Synchronously sends Software Offline (01 01 10 00 00) to AU05 before exit.
+		_ = app.CloseService(svc)
 	})
 
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
@@ -55,14 +187,19 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		appCtx, appCancel = context.WithCancel(context.Background())
+		if err := app.StartService(svc, appCtx); err != nil {
+			log.Printf("studio service start warning: %v", err)
+		}
+
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Vibe Key Studio",
-			Width:           1120,
-			Height:          740,
-			MinWidth:        920,
-			MinHeight:       620,
+			Width:           1180,
+			Height:          780,
+			MinWidth:        940,
+			MinHeight:       640,
 			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			BackgroundColor: "light-dark(#f6f7f9, #0c0e14)",
+			BackgroundColor: "light-dark(#f6f7f9, #090b10)",
 			StateKey:        "main",
 			URL:             "/",
 		})
@@ -74,33 +211,23 @@ func main() {
 			}
 		})
 
-		menu := mygo.NewMenu([]*mygo.MenuItem{
-			{
-				ID:    "open",
-				Label: "Open Vibe Key Studio",
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					showMainWindow()
-				},
-			},
-			mygo.Separator(),
-			{
-				ID:    "quit",
-				Label: "Quit Vibe Key Studio",
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					mygo.App.Quit()
-				},
-			},
-		})
-
-		if _, err := mygo.NewTray(mygo.TrayOptions{
+		var err error
+		trayIcon, err = mygo.NewTray(mygo.TrayOptions{
 			ID:             "vibe-key-studio-tray",
 			Icon:           makeTemplateTrayIcon(),
 			IconIsTemplate: true,
-			ToolTip:        "Vibe Key Studio",
-			Menu:           menu,
-		}); err != nil {
+			ToolTip:        "Vibe Key Studio · AU05",
+			Menu:           buildTrayMenu(svc.GetSnapshot()),
+		})
+		if err != nil {
 			log.Printf("tray init warning: %v", err)
 		}
+
+		app.SetTraySyncCallback(svc, func(st app.StudioState) {
+			if trayIcon != nil {
+				trayIcon.SetMenu(buildTrayMenu(st))
+			}
+		})
 	})
 
 	if err := mygo.App.Run(); err != nil {
@@ -113,7 +240,6 @@ func main() {
 func makeTemplateTrayIcon() []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, 18, 18))
 	ink := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
-	// Outer rounded-ish frame
 	for x := 2; x <= 15; x++ {
 		img.SetNRGBA(x, 3, ink)
 		img.SetNRGBA(x, 14, ink)
@@ -122,7 +248,6 @@ func makeTemplateTrayIcon() []byte {
 		img.SetNRGBA(1, y, ink)
 		img.SetNRGBA(16, y, ink)
 	}
-	// 3 tactile key dots + 1 knob dot
 	for _, cx := range []int{4, 7, 10} {
 		img.SetNRGBA(cx, 8, ink)
 		img.SetNRGBA(cx+1, 8, ink)

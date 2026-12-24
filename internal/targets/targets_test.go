@@ -1,0 +1,484 @@
+package targets
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/macos"
+)
+
+func TestBuiltinPresetShortcutsValid(t *testing.T) {
+	execMock := macos.NewMockExecutor()
+	adapters := NewBuiltinProfileAdapters(execMock)
+	if len(adapters) != 7 {
+		t.Fatalf("expected 7 builtin preset adapters, got %d", len(adapters))
+	}
+
+	ctx := context.Background()
+	for _, a := range adapters {
+		pa, ok := a.(*ProfileAdapter)
+		if !ok {
+			t.Fatalf("adapter %s is not *ProfileAdapter", a.ID())
+		}
+		spec := pa.ProfileSpec()
+		for actName, actSpec := range spec.Actions {
+			if actSpec.Type == "shortcut" {
+				if _, err := macos.ParseShortcut(actSpec.Keys); err != nil {
+					t.Errorf("builtin %s action %s has invalid shortcut %v: %v", a.ID(), actName, actSpec.Keys, err)
+				}
+			}
+		}
+		// Execute focus & stop against mock executor to confirm no runtime error.
+		if err := a.ExecuteAction(ctx, ActionFocus, nil); err != nil {
+			t.Errorf("builtin %s focus failed: %v", a.ID(), err)
+		}
+		if err := a.ExecuteAction(ctx, ActionStop, nil); err != nil {
+			t.Errorf("builtin %s stop failed: %v", a.ID(), err)
+		}
+	}
+}
+
+func TestTargetManagerRoutingAndStickyAutoFollow(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(store, mock)
+	mgr.RegisterBuiltinPresets()
+
+	// Switch to T3 Code via frontmost app.
+	active := mgr.HandleFrontmostApp(macos.FrontmostApp{
+		BundleID: "com.t3tools.t3code",
+		Name:     "T3 Code (Beta)",
+	})
+	if active != "t3-code" {
+		t.Fatalf("expected auto-follow to select t3-code, got %q", active)
+	}
+
+	// Switch to Cursor via frontmost app.
+	active = mgr.HandleFrontmostApp(macos.FrontmostApp{
+		BundleID: "com.todesktop.230313mzl4w4u92",
+		Name:     "Cursor",
+	})
+	if active != "cursor" {
+		t.Fatalf("expected auto-follow to select cursor, got %q", active)
+	}
+
+	// Focus non-AI app (Finder): active target must stay sticky on cursor!
+	active = mgr.HandleFrontmostApp(macos.FrontmostApp{
+		BundleID: "com.apple.finder",
+		Name:     "Finder",
+	})
+	if active != "cursor" {
+		t.Fatalf("expected sticky active target cursor on Finder, got %q", active)
+	}
+
+	// Lock to claude-desktop: frontmost T3 Code must NOT steal active target.
+	if err := mgr.SetLockedTarget("claude-desktop"); err != nil {
+		t.Fatalf("SetLockedTarget: %v", err)
+	}
+	if mgr.RoutingMode() != config.RoutingLocked {
+		t.Fatalf("expected locked routing mode")
+	}
+	active = mgr.HandleFrontmostApp(macos.FrontmostApp{
+		BundleID: "com.t3tools.t3code",
+		Name:     "T3 Code (Beta)",
+	})
+	if active != "claude-desktop" {
+		t.Fatalf("expected locked target claude-desktop, got %q", active)
+	}
+
+	// CycleTarget forward and backward.
+	nextID, err := mgr.CycleTarget(1)
+	if err != nil || nextID != "t3-code" {
+		t.Fatalf("CycleTarget(+1) expected t3-code, got %q (err=%v)", nextID, err)
+	}
+	prevID, err := mgr.CycleTarget(-1)
+	if err != nil || prevID != "claude-desktop" {
+		t.Fatalf("CycleTarget(-1) expected claude-desktop, got %q (err=%v)", prevID, err)
+	}
+
+	// Toggle back to auto_follow immediately resolves current frontmost (t3-code).
+	mode := mgr.ToggleRoutingMode()
+	if mode != config.RoutingAutoFollow {
+		t.Fatalf("expected auto_follow after toggle, got %q", mode)
+	}
+	if mgr.ActiveTargetID() != "t3-code" {
+		t.Fatalf("expected active target t3-code after resuming auto_follow, got %q", mgr.ActiveTargetID())
+	}
+}
+
+func TestTargetManagerIdleDecay(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mock.RunningApps["com.t3tools.t3code"] = true
+
+	mgr := NewTargetManager(nil, mock)
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	mgr.nowFn = func() time.Time { return now }
+	mgr.doneDecay = 10 * time.Second
+	mgr.idleTimeout = 60 * time.Second
+	mgr.RegisterBuiltinPresets()
+
+	mgr.UpdateStatus(StatusSnapshot{
+		TargetID:  "t3-code",
+		Status:    StatusDone,
+		Source:    "hook",
+		UpdatedAt: now,
+	})
+	if got := mgr.GetStatus("t3-code").Status; got != StatusDone {
+		t.Fatalf("expected done immediately, got %q", got)
+	}
+
+	// Advance past doneDecay and poll -> should decay to idle.
+	now = now.Add(15 * time.Second)
+	mgr.PollOnce(context.Background())
+	if got := mgr.GetStatus("t3-code").Status; got != StatusIdle {
+		t.Fatalf("expected idle after doneDecay, got %q", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestCustomProfileCRUDAndExecution(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	var hitHTTP bool
+	var hitURL string
+	mockHTTP := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hitHTTP = true
+			hitURL = req.URL.String()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(store, mock)
+	mgr.RegisterBuiltinPresets()
+
+	// Reject overwriting a built-in target.
+	if _, err := mgr.SaveCustomProfile(config.ProfileSpec{ID: "cursor", Name: "Fake Cursor"}); err == nil {
+		t.Fatalf("expected error overwriting built-in target")
+	}
+
+	saved, err := mgr.SaveCustomProfile(config.ProfileSpec{
+		Name: "Qoder",
+		Match: config.MatchRule{
+			BundleIDs:    []string{"com.qoder.desktop"},
+			ProcessNames: []string{"Qoder"},
+		},
+		Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 1},
+		Actions: map[string]config.ActionSpec{
+			"send":   {Type: "shortcut", Keys: []string{"cmd", "return"}},
+			"custom": {Type: "http", Method: "POST", URL: "http://127.0.0.1:9999/run", Body: `{"action":"ping"}`},
+			"stop": {
+				Type: "sequence",
+				Steps: []config.ActionSpec{
+					{Type: "shortcut", Keys: []string{"escape"}, DelayMs: 1},
+					{Type: "url", URL: "qoder://stop"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomProfile: %v", err)
+	}
+	if saved.ID != "qoder" {
+		t.Fatalf("expected normalized id qoder, got %q", saved.ID)
+	}
+
+	// Execute custom actions.
+	adapter, ok := mgr.Get("qoder")
+	if !ok {
+		t.Fatalf("custom target qoder not registered")
+	}
+	adapter.(*ProfileAdapter).WithHTTPClient(mockHTTP)
+	ctx := context.Background()
+	if err := adapter.ExecuteAction(ctx, ActionSend, nil); err != nil {
+		t.Fatalf("ExecuteAction send: %v", err)
+	}
+	if err := adapter.ExecuteAction(ctx, ActionCustom, nil); err != nil {
+		t.Fatalf("ExecuteAction custom http: %v", err)
+	}
+	if !hitHTTP || hitURL != "http://127.0.0.1:9999/run" {
+		t.Fatalf("expected custom HTTP action to invoke transport, hit=%v url=%q", hitHTTP, hitURL)
+	}
+	if err := adapter.ExecuteAction(ctx, ActionStop, nil); err != nil {
+		t.Fatalf("ExecuteAction stop sequence: %v", err)
+	}
+
+	// Reload into a fresh manager and confirm persistence.
+	mgr2 := NewTargetManager(store, mock)
+	mgr2.RegisterBuiltinPresets()
+	if err := mgr2.LoadCustomProfiles(); err != nil {
+		t.Fatalf("LoadCustomProfiles: %v", err)
+	}
+	if _, ok := mgr2.Get("qoder"); !ok {
+		t.Fatalf("expected qoder persisted across reload")
+	}
+
+	// Reject deleting built-in target.
+	if err := mgr2.DeleteCustomProfile("cursor"); err == nil {
+		t.Fatalf("expected error deleting built-in target")
+	}
+
+	// Delete custom profile cleanly.
+	if err := mgr2.DeleteCustomProfile("qoder"); err != nil {
+		t.Fatalf("DeleteCustomProfile: %v", err)
+	}
+	if _, ok := mgr2.Get("qoder"); ok {
+		t.Fatalf("expected qoder removed after delete")
+	}
+}
+
+func TestHookServerPayloads(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	srv := NewHookServer(17865, mgr.UpdateStatus)
+	handler := srv.Handler()
+
+	// Health check via httptest.ResponseRecorder (sandbox-safe, no socket required).
+	hRec := httptest.NewRecorder()
+	handler.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if hRec.Code != http.StatusOK || !strings.Contains(hRec.Body.String(), `"ok":true`) {
+		t.Fatalf("GET /health failed: code=%d body=%q", hRec.Code, hRec.Body.String())
+	}
+
+	cases := []struct {
+		name     string
+		path     string
+		body     string
+		targetID string
+		want     AgentStatus
+	}{
+		{
+			name:     "Claude Code UserPromptSubmit",
+			path:     "/v1/hook/claude-code",
+			body:     `{"hook_event_name":"UserPromptSubmit","session_id":"s1"}`,
+			targetID: "claude-code",
+			want:     StatusRunning,
+		},
+		{
+			name:     "Claude Code PermissionRequest",
+			path:     "/v1/hook/claude-code",
+			body:     `{"hook_event_name":"PermissionRequest","tool_name":"Bash"}`,
+			targetID: "claude-code",
+			want:     StatusWaitingApproval,
+		},
+		{
+			name:     "Claude Code Stop",
+			path:     "/v1/hook/claude-code",
+			body:     `{"hook_event_name":"Stop"}`,
+			targetID: "claude-code",
+			want:     StatusDone,
+		},
+		{
+			name:     "Antigravity Stop Error",
+			path:     "/v1/hook/antigravity",
+			body:     `{"hookEventName":"Stop","terminationReason":"ERROR","error":"quota exceeded"}`,
+			targetID: "antigravity",
+			want:     StatusError,
+		},
+		{
+			name:     "Antigravity Stop Canceled",
+			path:     "/hooks/antigravity",
+			body:     `{"hookEventName":"Stop","terminationReason":"USER_CANCELED"}`,
+			targetID: "antigravity",
+			want:     StatusIdle,
+		},
+		{
+			name:     "Codex turn complete",
+			path:     "/hooks/codex",
+			body:     `{"type":"agent-turn-complete"}`,
+			targetID: "codex",
+			want:     StatusDone,
+		},
+		{
+			name:     "Cursor beforeSubmitPrompt",
+			path:     "/v1/hook/cursor",
+			body:     `{"event":"beforeSubmitPrompt"}`,
+			targetID: "cursor",
+			want:     StatusRunning,
+		},
+		{
+			name:     "Custom direct status",
+			path:     "/v1/hook/custom-app",
+			body:     `{"status":"waiting_approval","detail":"Confirm deployment"}`,
+			targetID: "custom-app",
+			want:     StatusWaitingApproval,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "{}" {
+				t.Fatalf("expected 200 {} fail-open, got code=%d body=%q", rec.Code, rec.Body.String())
+			}
+			got := mgr.GetStatus(tc.targetID)
+			if got.Status != tc.want {
+				t.Fatalf("target %s status: want %q, got %q (detail=%q)", tc.targetID, tc.want, got.Status, got.Detail)
+			}
+		})
+	}
+}
+
+func TestHookInstallerSafeIdempotentMergeAndBackup(t *testing.T) {
+	home := t.TempDir()
+	installer, err := NewHookInstaller(home, func() string { return "http://127.0.0.1:17865" })
+	if err != nil {
+		t.Fatalf("NewHookInstaller: %v", err)
+	}
+
+	// Pre-seed Claude Code settings with user's existing preferences & hook.
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(claudePath), 0o755); err != nil {
+		t.Fatalf("mkdir .claude: %v", err)
+	}
+	seed := `{
+  "theme": "dark",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "echo existing-user-hook"}]
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(claudePath, []byte(seed), 0o644); err != nil {
+		t.Fatalf("seed claude settings: %v", err)
+	}
+
+	// Initial check: none installed.
+	for _, st := range installer.CheckHooks() {
+		if st.Installed {
+			t.Fatalf("expected %s not installed yet", st.TargetID)
+		}
+	}
+
+	// Install all 4 supported targets.
+	for _, tid := range []string{"antigravity", "codex", "claude-code", "cursor"} {
+		st, err := installer.InstallHook(tid)
+		if err != nil {
+			t.Fatalf("InstallHook(%s): %v", tid, err)
+		}
+		if !st.Installed {
+			t.Fatalf("InstallHook(%s) returned Installed=false", tid)
+		}
+	}
+
+	// Confirm backup created for pre-existing Claude settings.
+	entries, err := os.ReadDir(filepath.Dir(claudePath))
+	if err != nil {
+		t.Fatalf("ReadDir .claude: %v", err)
+	}
+	hasBak := false
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "settings.json.vibe-key.") && strings.HasSuffix(e.Name(), ".bak") {
+			hasBak = true
+		}
+	}
+	if !hasBak {
+		t.Fatalf("expected timestamped .bak backup for existing settings.json")
+	}
+
+	// Re-install Claude Code (idempotency check): no duplicates, user settings & hook preserved!
+	if _, err := installer.InstallHook("claude-code"); err != nil {
+		t.Fatalf("re-install claude-code: %v", err)
+	}
+	raw, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatalf("read claude settings: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal claude settings: %v", err)
+	}
+	if parsed["theme"] != "dark" {
+		t.Fatalf("user setting theme was lost: %v", parsed["theme"])
+	}
+	hooksMap := parsed["hooks"].(map[string]any)
+	preList := hooksMap["PreToolUse"].([]any)
+	if len(preList) != 2 {
+		t.Fatalf("expected exactly 2 PreToolUse hooks (1 user + 1 vibe-key), got %d", len(preList))
+	}
+
+	// Uninstall Claude Code hook -> user hook & theme survive, vibe-key hook removed.
+	st, err := installer.UninstallHook("claude-code")
+	if err != nil {
+		t.Fatalf("UninstallHook: %v", err)
+	}
+	if st.Installed {
+		t.Fatalf("expected Installed=false after uninstall")
+	}
+	rawAfter, _ := os.ReadFile(claudePath)
+	if !strings.Contains(string(rawAfter), "existing-user-hook") {
+		t.Fatalf("existing user hook was lost during uninstall")
+	}
+	if strings.Contains(string(rawAfter), "/v1/hook/claude-code") {
+		t.Fatalf("vibe-key hook still present after uninstall")
+	}
+}
+
+func TestT3CodeSQLiteReadOnlyProbe(t *testing.T) {
+	sqliteBin := "/usr/bin/sqlite3"
+	if _, err := os.Stat(sqliteBin); err != nil {
+		t.Skip("sqlite3 binary not available")
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "statev2.sqlite")
+	setupSQL := `
+CREATE TABLE projection_pending_approvals (request_id TEXT PRIMARY KEY, thread_id TEXT);
+CREATE TABLE projection_thread_sessions (thread_id TEXT PRIMARY KEY, status TEXT, provider_name TEXT, updated_at TEXT);
+INSERT INTO projection_thread_sessions VALUES ('t1', 'running', 'claude', '2026-12-25T10:00:00Z');
+`
+	if out, err := exec.Command(sqliteBin, dbPath, setupSQL).CombinedOutput(); err != nil {
+		t.Fatalf("init temp sqlite db: %v (%s)", err, string(out))
+	}
+
+	snap, ok := queryT3CodeSQLite(context.Background(), dbPath)
+	if !ok || snap.Status != StatusRunning || snap.Detail != "claude" {
+		t.Fatalf("expected running/claude from sqlite, got ok=%v snap=%+v", ok, snap)
+	}
+
+	// Add a pending approval -> must prioritize waiting_approval!
+	if out, err := exec.Command(sqliteBin, dbPath,
+		`INSERT INTO projection_pending_approvals VALUES ('req1', 't1');`).CombinedOutput(); err != nil {
+		t.Fatalf("insert approval: %v (%s)", err, string(out))
+	}
+	snap, ok = queryT3CodeSQLite(context.Background(), dbPath)
+	if !ok || snap.Status != StatusWaitingApproval {
+		t.Fatalf("expected waiting_approval when pending approvals > 0, got ok=%v snap=%+v", ok, snap)
+	}
+}
