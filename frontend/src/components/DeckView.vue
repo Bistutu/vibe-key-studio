@@ -19,7 +19,7 @@ const emit = defineEmits<{
   updateLayer: [layer: LayerConfig];
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
-  updatePTT: [ptt: PTTConfig];
+  updatePtt: [ptt: PTTConfig];
 }>();
 
 const activeLayer = computed(
@@ -45,8 +45,15 @@ const pttForm = reactive<PTTConfig>({
 
 const triggerPreset = ref<string>("right_opt");
 const customKeysText = ref<string>("right_opt");
+let lastSyncedPttJson = "";
 
 function syncFromProps(ptt: PTTConfig) {
+  const serialized = JSON.stringify(ptt);
+  if (serialized === lastSyncedPttJson) {
+    return;
+  }
+  lastSyncedPttJson = serialized;
+
   pttForm.enabled = ptt.enabled;
   pttForm.triggerKeys = [...(ptt.triggerKeys?.length ? ptt.triggerKeys : ["right_opt"])];
   pttForm.autoFocusInput = ptt.autoFocusInput;
@@ -89,7 +96,7 @@ function savePTT() {
           .map((s) => s.trim().toLowerCase())
           .filter(Boolean)
       : [triggerPreset.value];
-  emit("updatePTT", {
+  emit("updatePtt", {
     ...pttForm,
     triggerKeys: keys.length > 0 ? keys : ["right_opt"],
   });
