@@ -58,7 +58,7 @@ func NewAntigravityAdapter(executor macos.Executor, opts *AntigravityOptions) *A
 		)
 	}
 	nowFn := time.Now
-	actDelay := 50 * time.Millisecond
+	actDelay := time.Duration(0) // DarwinExecutor.ActivateApp already polls frontmost + 60ms settle
 
 	if opts != nil {
 		if opts.BrainDir != "" {

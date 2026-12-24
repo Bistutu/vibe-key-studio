@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	maxActivityEntries       = 100
-	defaultPTTActivateDelay  = 50 * time.Millisecond
+	maxActivityEntries      = 100
+	defaultPTTActivateDelay = 0 // DarwinExecutor.ActivateApp already polls frontmost + 60ms settle
 )
 
 // ActivityEntry records a single dispatched hardware/UI/hook event for the studio activity feed.

@@ -53,3 +53,8 @@ func (u *unsupportedExecutor) FocusInputBox(_ context.Context, _ string, _ []str
 func (u *unsupportedExecutor) SelectInputSource(_ context.Context, _ string) error {
 	return ErrUnsupportedPlatform
 }
+
+// ListInputSourceIDs returns ErrUnsupportedPlatform on non-darwin platforms.
+func ListInputSourceIDs() ([]string, error) {
+	return nil, ErrUnsupportedPlatform
+}

@@ -148,6 +148,50 @@ func TestStoreLegacyConfigBackfillsPTT(t *testing.T) {
 	}
 }
 
+func TestThemePersistenceAndNormalization(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Theme != ThemeSystem {
+		t.Fatalf("expected default theme %q, got %q", ThemeSystem, cfg.Theme)
+	}
+	cfg.Theme = "bogus"
+	cfg.Normalize()
+	if cfg.Theme != ThemeSystem {
+		t.Fatalf("expected invalid theme normalized to %q, got %q", ThemeSystem, cfg.Theme)
+	}
+
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Legacy config.json without theme defaults cleanly to system.
+	if err := os.WriteFile(store.ConfigPath(), []byte(`{"version":1,"routingMode":"auto_follow"}`), 0o644); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if loaded.Theme != ThemeSystem {
+		t.Fatalf("expected legacy theme %q, got %q", ThemeSystem, loaded.Theme)
+	}
+
+	for _, want := range []string{ThemeLight, ThemeDark, ThemeSystem} {
+		loaded.Theme = want
+		if err := store.Save(loaded); err != nil {
+			t.Fatalf("Save(%s): %v", want, err)
+		}
+		got, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load(%s): %v", want, err)
+		}
+		if got.Theme != want {
+			t.Fatalf("theme round-trip: want %q, got %q", want, got.Theme)
+		}
+	}
+}
+
 func TestStoreCustomProfileCRUD(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)

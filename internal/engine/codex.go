@@ -61,7 +61,7 @@ func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter 
 	bridgeURL := codexDefaultBridgeURL
 	client := &http.Client{Timeout: codexBridgeHTTPTimeout}
 	nowFn := time.Now
-	actDelay := 50 * time.Millisecond
+	actDelay := time.Duration(0) // DarwinExecutor.ActivateApp already polls frontmost + 60ms settle
 
 	if opts != nil {
 		if opts.SessionsDir != "" {

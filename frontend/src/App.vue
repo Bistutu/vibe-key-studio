@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { studioBridge } from "./lib/bridge";
 import {
   STATUS_META,
@@ -12,6 +12,7 @@ import {
   type LayerConfig,
   type PTTConfig,
   type StudioState,
+  type ThemeMode,
   type TransportMode,
 } from "./types/studio";
 import DeckView from "./components/DeckView.vue";
@@ -24,8 +25,13 @@ type TabID = "deck" | "targets" | "integrations" | "hardware";
 const activeTab = ref<TabID>("deck");
 const state = ref<StudioState | null>(null);
 const toast = ref<string>("");
+const systemPrefersDark = ref<boolean>(
+  typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)").matches : true
+);
+
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
+let mediaQuery: MediaQueryList | null = null;
 
 function notify(msg: string) {
   toast.value = msg;
@@ -34,6 +40,24 @@ function notify(msg: string) {
     toast.value = "";
   }, 2400);
 }
+
+const themeMode = computed<ThemeMode>(() => state.value?.theme ?? "system");
+
+const resolvedTheme = computed<"light" | "dark">(() => {
+  if (themeMode.value === "light") return "light";
+  if (themeMode.value === "dark") return "dark";
+  return systemPrefersDark.value ? "dark" : "light";
+});
+
+watch(
+  resolvedTheme,
+  (val) => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.theme = val;
+    }
+  },
+  { immediate: true }
+);
 
 const activeTarget = computed(() => {
   if (!state.value) return null;
@@ -44,11 +68,28 @@ const activeTarget = computed(() => {
   );
 });
 
-const navItems: { id: TabID; label: string; sub: string; testId: string }[] = [
-  { id: "deck", label: "Deck 总览", sub: "实机镜像与键位", testId: "tab-deck" },
-  { id: "targets", label: "AI 目标与扩展", sub: "预设与自定义 App", testId: "tab-targets" },
-  { id: "integrations", label: "Hooks 与系统权限", sub: "状态同步与授权", testId: "tab-integrations" },
-  { id: "hardware", label: "AU05 硬件设置", sub: "HID 与设备参数", testId: "tab-hardware" },
+const sidebarBatteryLabel = computed(() => {
+  const dev = state.value?.device;
+  if (!dev) return "—";
+  if (!dev.connected) return "未连接";
+  if (dev.transportMode === "virtual") {
+    return dev.batteryLevel >= 0 ? `模拟 ${dev.batteryLevel}%` : "模拟模式";
+  }
+  if (!dev.bodyOnline) return "休眠中";
+  return dev.batteryLevel >= 0 ? `${dev.batteryLevel}%` : "在线";
+});
+
+const navItems: { id: TabID; label: string; testId: string }[] = [
+  { id: "deck", label: "Deck 总览", testId: "tab-deck" },
+  { id: "targets", label: "AI 目标", testId: "tab-targets" },
+  { id: "integrations", label: "状态与权限", testId: "tab-integrations" },
+  { id: "hardware", label: "AU05 硬件", testId: "tab-hardware" },
+];
+
+const themeOptions: { id: ThemeMode; label: string; testId: string }[] = [
+  { id: "light", label: "浅色", testId: "theme-light" },
+  { id: "dark", label: "深色", testId: "theme-dark" },
+  { id: "system", label: "自动", testId: "theme-system" },
 ];
 
 async function runUpdate(fn: () => Promise<StudioState>, successMsg?: string) {
@@ -74,11 +115,24 @@ function toggleQuickTransport() {
   const next: TransportMode = state.value.device.transportMode === "virtual" ? "auto" : "virtual";
   runUpdate(
     () => studioBridge.setTransportMode(next),
-    next === "virtual" ? "已切换至虚拟模拟器模式" : "已切换至 Auto 实机 HID 模式"
+    next === "virtual" ? "已切换至虚拟模拟器模式" : "已切换至 Auto 实机模式"
   );
 }
 
+function selectTheme(mode: ThemeMode) {
+  runUpdate(() => studioBridge.setTheme(mode));
+}
+
+function onMediaChange(ev: MediaQueryListEvent) {
+  systemPrefersDark.value = ev.matches;
+}
+
 onMounted(async () => {
+  if (typeof window !== "undefined") {
+    mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    systemPrefersDark.value = mediaQuery.matches;
+    mediaQuery.addEventListener("change", onMediaChange);
+  }
   unsubscribe = studioBridge.onStateUpdated((next) => {
     state.value = next;
   });
@@ -87,26 +141,26 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unsubscribe?.();
+  mediaQuery?.removeEventListener("change", onMediaChange);
   if (toastTimer) clearTimeout(toastTimer);
 });
 </script>
 
 <template>
-  <div class="flex h-screen w-screen flex-col overflow-hidden bg-[#090b10] text-zinc-100">
-    <!-- Top Status Bar (macOS TitleBarHiddenInset safe drag area) -->
+  <div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <!-- Minimalist Top Status Bar (pl-20 clears macOS traffic lights cleanly) -->
     <header
-      class="macos-drag flex h-14 shrink-0 items-center justify-between gap-4 border-b border-white/8 bg-[#0e1118]/90 pl-24 pr-5 backdrop-blur-md"
+      class="macos-drag flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-topbar)] pl-20 pr-4 backdrop-blur-md"
       data-testid="top-status-bar"
     >
-      <!-- Active Target + Live Status Pill -->
-      <div class="macos-no-drag flex min-w-0 items-center gap-3">
-        <div class="flex items-center gap-2">
+      <div class="macos-no-drag flex min-w-0 items-center gap-2.5">
+        <div class="flex min-w-0 items-center gap-2">
           <span
             v-if="activeTarget"
-            class="h-2.5 w-2.5 rounded-full"
+            class="h-2.5 w-2.5 shrink-0 rounded-full"
             :style="{ backgroundColor: activeTarget.accentColor }"
           />
-          <span class="truncate text-sm font-semibold text-zinc-100" data-testid="active-target-name">
+          <span class="truncate text-sm font-semibold" data-testid="active-target-name">
             {{ activeTarget?.name ?? "Vibe Key Studio" }}
           </span>
         </div>
@@ -114,51 +168,49 @@ onUnmounted(() => {
         <span
           v-if="activeTarget"
           data-testid="active-status-pill"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
           :class="STATUS_META[activeTarget.status].badgeClass"
         >
           <span class="h-1.5 w-1.5 rounded-full" :class="STATUS_META[activeTarget.status].dotClass" />
           {{ STATUS_META[activeTarget.status].label }}
         </span>
 
-        <!-- Routing Mode Toggle -->
         <button
           v-if="state"
           type="button"
           data-testid="routing-mode-toggle"
-          class="rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:border-indigo-400/50 hover:text-zinc-100 transition"
+          class="studio-btn-secondary shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
           @click="toggleRoutingMode"
         >
-          {{ state.routingMode === "auto_follow" ? "自动跟随前景" : "已锁定目标" }}
+          {{ state.routingMode === "auto_follow" ? "自动跟随" : "已锁定" }}
         </button>
 
         <span
           v-if="state?.pttActive"
           data-testid="topbar-ptt-badge"
-          class="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 animate-pulse"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/18 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-200 animate-pulse"
         >
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
           录音中
         </span>
       </div>
 
-      <!-- Right: Hardware/Simulator Badge & Quick Toggle -->
-      <div v-if="state" class="macos-no-drag flex items-center gap-2">
+      <div v-if="state" class="macos-no-drag flex shrink-0 items-center gap-2">
         <button
           type="button"
           data-testid="transport-quick-toggle"
-          class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-zinc-900/90 px-3 py-1 text-[11px] font-medium text-zinc-200 hover:border-indigo-400/50 transition"
+          class="studio-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
           @click="toggleQuickTransport"
         >
           <span
             class="h-2 w-2 rounded-full"
-            :class="state.device.connected ? 'bg-emerald-400' : 'bg-zinc-500'"
+            :class="state.device.connected ? 'bg-emerald-500' : 'bg-zinc-400'"
           />
-          {{ state.device.transportMode === "virtual" ? "虚拟模拟器" : "AU05 实机" }}
+          {{ state.device.transportMode === "virtual" ? "模拟模式" : state.device.connected ? "AU05 实机" : "未连接" }}
         </button>
 
         <span
-          class="hidden rounded-full border border-white/8 bg-zinc-950 px-2.5 py-1 font-mono text-[10px] text-zinc-400 sm:inline"
+          class="hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)] md:inline"
           data-testid="bridge-mode"
         >
           {{ studioBridge.mode }}
@@ -166,59 +218,98 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- Main Split: Left Navigation Sidebar + Content Viewport -->
+    <!-- Unmissable Compact Accessibility Permission Banner -->
+    <div
+      v-if="state && !state.permissions.accessibility"
+      data-testid="accessibility-banner"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+      style="background: var(--banner-bg); border-color: var(--banner-border); color: var(--banner-text);"
+    >
+      <div class="flex min-w-0 items-center gap-2 font-medium">
+        <span class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+        <span class="truncate">需要「辅助功能」权限才能控制 Antigravity / 发送豆包右 Option</span>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          data-testid="banner-request-accessibility"
+          class="whitespace-nowrap rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400 transition"
+          @click="runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
+        >
+          立即授权
+        </button>
+        <button
+          type="button"
+          data-testid="banner-open-settings"
+          class="whitespace-nowrap rounded-lg border border-amber-500/40 px-2.5 py-1 text-[11px] font-medium hover:bg-amber-500/15 transition"
+          @click="studioBridge.openSystemSettings('accessibility')"
+        >
+          打开系统设置
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Split: Compact Sidebar + Scrollable Content -->
     <div class="flex min-h-0 flex-1">
-      <aside class="flex w-56 shrink-0 flex-col justify-between border-r border-white/8 bg-[#0c0f16]/90 p-3">
+      <aside class="flex w-48 shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5">
         <nav class="space-y-1" aria-label="主导航">
           <button
             v-for="item in navItems"
             :key="item.id"
             type="button"
             :data-testid="item.testId"
-            class="flex w-full flex-col rounded-xl px-3 py-2.5 text-left transition"
+            class="flex w-full items-center rounded-xl px-3 py-2 text-left text-xs font-medium transition"
             :class="
               activeTab === item.id
-                ? 'bg-indigo-500/18 text-zinc-100 ring-1 ring-indigo-400/40'
-                : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200'
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold ring-1 ring-[var(--accent-border)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
             "
             @click="activeTab = item.id"
           >
-            <span class="text-xs font-semibold">{{ item.label }}</span>
-            <span class="mt-0.5 text-[10px] text-zinc-500">{{ item.sub }}</span>
+            {{ item.label }}
           </button>
         </nav>
 
-        <!-- Sidebar Bottom Summary -->
-        <div v-if="state" class="space-y-2 border-t border-white/8 pt-3 text-[11px] text-zinc-400">
-          <div class="flex items-center justify-between px-1">
-            <span>权限健康度</span>
-            <span
+        <!-- Sidebar Footer: 3-Way Theme Toggle + Compact Status -->
+        <div class="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+          <div class="grid grid-cols-3 gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+            <button
+              v-for="opt in themeOptions"
+              :key="opt.id"
+              type="button"
+              :data-testid="opt.testId"
+              class="rounded-md py-1 text-[10px] font-medium transition"
               :class="
-                state.permissions.accessibility && state.permissions.inputMonitoring
-                  ? 'text-emerald-400'
-                  : 'text-amber-300'
+                themeMode === opt.id
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               "
+              @click="selectTheme(opt.id)"
             >
-              {{
-                state.permissions.accessibility && state.permissions.inputMonitoring
-                  ? "全部就绪"
-                  : "待补全授权"
-              }}
-            </span>
+              {{ opt.label }}
+            </button>
           </div>
-          <div class="flex items-center justify-between px-1">
-            <span>AU05 电量</span>
-            <span class="font-mono text-zinc-200">{{ state.device.batteryLevel }}%</span>
-          </div>
-          <div class="px-1 font-mono text-[10px] text-zinc-600">
-            Vibe Key Studio v{{ state.appVersion }}
+
+          <div v-if="state" class="space-y-1 px-1 text-[11px] text-[var(--text-muted)]">
+            <div class="flex items-center justify-between">
+              <span>AU05</span>
+              <span class="font-mono text-[var(--text-secondary)]" data-testid="sidebar-battery">
+                {{ sidebarBatteryLabel }}
+              </span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span>权限</span>
+              <span :class="state.permissions.accessibility ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'">
+                {{ state.permissions.accessibility ? "已就绪" : "待授权" }}
+              </span>
+            </div>
           </div>
         </div>
       </aside>
 
-      <!-- Active Tab Viewport -->
-      <main class="min-w-0 flex-1 overflow-y-auto p-6">
-        <div v-if="!state" class="flex h-full items-center justify-center text-sm text-zinc-400">
+      <!-- Main Viewport -->
+      <main class="min-w-0 flex-1 overflow-y-auto p-5">
+        <div v-if="!state" class="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
           正在加载 Vibe Key Studio...
         </div>
 
@@ -229,7 +320,7 @@ onUnmounted(() => {
           @update-layer="(layer: LayerConfig) => runUpdate(() => studioBridge.updateLayer(layer), '键位映射已保存')"
           @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
           @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
-          @update-ptt="(ptt: PTTConfig) => runUpdate(() => studioBridge.updatePTTConfig(ptt), 'PTT 语音配置已保存')"
+          @update-ptt="(ptt: PTTConfig) => runUpdate(() => studioBridge.updatePTTConfig(ptt), 'PTT 配置已保存')"
         />
 
         <TargetsView
@@ -247,7 +338,7 @@ onUnmounted(() => {
           :state="state"
           @install-hook="(id: string) => runUpdate(() => studioBridge.installHook(id), 'Hook 配置已更新')"
           @simulate-status="(id: string, s: AgentStatus, d?: string) => runUpdate(() => studioBridge.simulateStatus(id, s, d), `已推送模拟状态: ${STATUS_META[s].label}`)"
-          @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已触发辅助功能授权检查')"
+          @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
           @open-system-settings="(pane) => studioBridge.openSystemSettings(pane)"
         />
 
@@ -266,7 +357,7 @@ onUnmounted(() => {
     <div
       v-if="toast"
       data-testid="studio-toast"
-      class="pointer-events-none fixed bottom-5 right-5 z-50 rounded-xl border border-indigo-400/35 bg-[#121624]/95 px-4 py-2 text-xs font-medium text-zinc-100 shadow-xl backdrop-blur"
+      class="studio-card pointer-events-none fixed bottom-4 right-4 z-50 rounded-xl px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
     >
       {{ toast }}
     </div>

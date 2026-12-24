@@ -28,6 +28,13 @@ const (
 	KeyModePushToTalk = "push_to_talk"
 )
 
+// Theme constants define supported UI color themes.
+const (
+	ThemeSystem = "system"
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+)
+
 // RoutingMode controls how Vibe Key selects which AI app receives hardware events.
 type RoutingMode string
 
@@ -84,6 +91,7 @@ type LayerConfig struct {
 type MatchRule struct {
 	BundleIDs        []string `json:"bundleIds,omitempty"`
 	ProcessNames     []string `json:"processNames,omitempty"`
+	RequireProcess   string   `json:"requireProcess,omitempty"`
 	WindowTitleRegex string   `json:"windowTitleRegex,omitempty"`
 }
 
@@ -189,6 +197,7 @@ func (p *PTTConfig) Normalize() {
 // AppConfig is the top-level persisted configuration in config.json.
 type AppConfig struct {
 	Version       int           `json:"version"`
+	Theme         string        `json:"theme"` // "system" | "light" | "dark"
 	RoutingMode   RoutingMode   `json:"routingMode"`
 	LockedTarget  string        `json:"lockedTarget,omitempty"`
 	ActiveLayer   int           `json:"activeLayer"`
@@ -257,6 +266,7 @@ func DefaultLayers() []LayerConfig {
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
 		Version:       CurrentConfigVersion,
+		Theme:         ThemeSystem,
 		RoutingMode:   RoutingAutoFollow,
 		LockedTarget:  "antigravity",
 		ActiveLayer:   0,
@@ -281,6 +291,7 @@ func (c *AppConfig) Normalize() {
 	if c.Version <= 0 {
 		c.Version = CurrentConfigVersion
 	}
+	c.Theme = NormalizeTheme(c.Theme)
 	if c.RoutingMode != RoutingAutoFollow && c.RoutingMode != RoutingLocked {
 		c.RoutingMode = RoutingAutoFollow
 	}
@@ -316,6 +327,18 @@ func (c *AppConfig) Normalize() {
 	}
 	if c.ActiveLayer < 0 || c.ActiveLayer >= len(c.Layers) {
 		c.ActiveLayer = 0
+	}
+}
+
+// NormalizeTheme clamps unknown or empty theme values to "system".
+func NormalizeTheme(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ThemeLight:
+		return ThemeLight
+	case ThemeDark:
+		return ThemeDark
+	default:
+		return ThemeSystem
 	}
 }
 

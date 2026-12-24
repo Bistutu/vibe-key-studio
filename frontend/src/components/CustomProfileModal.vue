@@ -33,13 +33,13 @@ const form = reactive({
   name: "",
   bundleId: "",
   processName: "",
-  accentColor: "#8b5cf6",
+  accentColor: "#6366f1",
   voiceShortcut: "fn+fn",
   sendShortcut: "return",
   stopShortcut: "escape",
   newChatShortcut: "cmd+n",
   customActionType: "http" as ActionSpecType,
-  customActionValue: "http://127.0.0.1:8080/trigger",
+  customActionValue: "",
 });
 
 function splitKeys(raw: string): string[] {
@@ -55,7 +55,7 @@ function resetFromProps() {
     form.name = props.editing.name;
     form.bundleId = props.editing.bundleIds[0] ?? "";
     form.processName = props.editing.processNames[0] ?? "";
-    form.accentColor = props.editing.accentColor || "#8b5cf6";
+    form.accentColor = props.editing.accentColor || "#6366f1";
     form.voiceShortcut = props.editing.actions.voice_toggle?.keys?.join("+") ?? "fn+fn";
     form.sendShortcut = props.editing.actions.send?.keys?.join("+") ?? "return";
     form.stopShortcut = props.editing.actions.stop?.keys?.join("+") ?? "escape";
@@ -68,7 +68,7 @@ function resetFromProps() {
     form.name = "";
     form.bundleId = "";
     form.processName = "";
-    form.accentColor = "#8b5cf6";
+    form.accentColor = "#6366f1";
     form.voiceShortcut = "fn+fn";
     form.sendShortcut = "return";
     form.stopShortcut = "escape";
@@ -128,40 +128,39 @@ function submit() {
   <Teleport to="body">
     <div
       v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
       data-testid="custom-profile-modal"
       @click.self="emit('close')"
     >
-      <div class="w-full max-w-xl rounded-2xl border border-white/12 bg-[#11141d] p-6 shadow-2xl">
-        <div class="flex items-start justify-between gap-4 border-b border-white/8 pb-3">
+      <div class="studio-card w-full max-w-lg rounded-2xl p-5">
+        <div class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-3">
           <div class="min-w-0">
-            <h3 class="text-base font-semibold text-zinc-100">
-              {{ editing ? `编辑应用配置 · ${editing.name}` : "添加自定义 AI 应用" }}
+            <h3 class="text-sm font-semibold text-[var(--text-primary)]">
+              {{ editing ? `编辑 · ${editing.name}` : "添加自定义 AI 应用" }}
             </h3>
-            <p class="text-xs text-zinc-400">
-              无需写代码，配置 Bundle ID、快捷键、AppleScript、CLI 或本地 Webhook 即可接入 AU05
+            <p class="mt-0.5 text-xs text-[var(--text-muted)]">
+              配置 Bundle ID、快捷键或 Webhook 即可接入 AU05
             </p>
           </div>
           <button
             type="button"
             data-testid="custom-profile-close"
-            class="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+            class="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             @click="emit('close')"
           >
             关闭
           </button>
         </div>
 
-        <!-- Quick Starters -->
-        <div v-if="!editing" class="mt-4">
-          <div class="text-[11px] font-medium text-zinc-400">快速填充常见应用模板</div>
-          <div class="mt-2 flex flex-wrap gap-2">
+        <div v-if="!editing" class="mt-3.5">
+          <div class="text-[11px] font-medium text-[var(--text-muted)]">快速模板</div>
+          <div class="mt-1.5 flex flex-wrap gap-1.5">
             <button
               v-for="starter in QUICK_STARTERS"
               :key="starter.name"
               type="button"
               :data-testid="`starter-${starter.name.toLowerCase().replace(/\s+/g, '-')}`"
-              class="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 hover:border-indigo-400/50 hover:bg-zinc-800 transition"
+              class="studio-btn-secondary rounded-lg px-2.5 py-1 text-xs transition"
               @click="applyStarter(starter)"
             >
               + {{ starter.name }}
@@ -169,29 +168,29 @@ function submit() {
           </div>
         </div>
 
-        <form class="mt-4 space-y-3.5" @submit.prevent="submit">
+        <form class="mt-4 space-y-3" @submit.prevent="submit">
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label class="block text-xs font-medium text-zinc-400">应用名称 *</label>
+              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">应用名称 *</label>
               <input
                 v-model="form.name"
                 data-testid="custom-app-name"
                 required
-                placeholder="例如: Qoder / ChatGPT"
-                class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-400 focus:outline-none"
+                placeholder="例如: Qoder"
+                class="studio-input mt-1 w-full rounded-xl px-3 py-1.5 text-xs"
               />
             </div>
             <div>
-              <label class="block text-xs font-medium text-zinc-400">主题色 (Accent Color)</label>
+              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">主题色</label>
               <div class="mt-1 flex items-center gap-2">
                 <input
                   v-model="form.accentColor"
                   type="color"
-                  class="h-9 w-11 cursor-pointer rounded-lg border border-white/10 bg-zinc-950 p-1"
+                  class="studio-input h-8 w-10 cursor-pointer rounded-lg p-0.5"
                 />
                 <input
                   v-model="form.accentColor"
-                  class="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200 focus:border-indigo-400 focus:outline-none"
+                  class="studio-input w-full rounded-xl px-3 py-1.5 font-mono text-xs"
                 />
               </div>
             </div>
@@ -199,81 +198,66 @@ function submit() {
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label class="block text-xs font-medium text-zinc-400">macOS Bundle ID</label>
+              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">Bundle ID</label>
               <input
                 v-model="form.bundleId"
                 data-testid="custom-app-bundle-id"
                 placeholder="com.example.app"
-                class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-indigo-400 focus:outline-none"
+                class="studio-input mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
               />
             </div>
             <div>
-              <label class="block text-xs font-medium text-zinc-400">进程名 (Process Name)</label>
+              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">进程名</label>
               <input
                 v-model="form.processName"
                 data-testid="custom-app-process"
-                placeholder="例如: ChatGPT"
-                class="mt-1 w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-indigo-400 focus:outline-none"
+                placeholder="例如: Qoder"
+                class="studio-input mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
               />
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div>
-              <label class="block text-[11px] text-zinc-400">语音快捷键</label>
-              <input
-                v-model="form.voiceShortcut"
-                class="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-              />
+              <label class="block text-[10px] text-[var(--text-muted)]">语音快捷键</label>
+              <input v-model="form.voiceShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
             </div>
             <div>
-              <label class="block text-[11px] text-zinc-400">发送快捷键</label>
-              <input
-                v-model="form.sendShortcut"
-                class="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-              />
+              <label class="block text-[10px] text-[var(--text-muted)]">发送</label>
+              <input v-model="form.sendShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
             </div>
             <div>
-              <label class="block text-[11px] text-zinc-400">停止快捷键</label>
-              <input
-                v-model="form.stopShortcut"
-                class="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-              />
+              <label class="block text-[10px] text-[var(--text-muted)]">停止</label>
+              <input v-model="form.stopShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
             </div>
             <div>
-              <label class="block text-[11px] text-zinc-400">新建会话</label>
-              <input
-                v-model="form.newChatShortcut"
-                class="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-              />
+              <label class="block text-[10px] text-[var(--text-muted)]">新建会话</label>
+              <input v-model="form.newChatShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
             </div>
           </div>
 
-          <div class="rounded-xl border border-white/8 bg-zinc-950/70 p-3">
-            <div class="text-xs font-medium text-zinc-300">可选扩展动作 (Custom Action)</div>
+          <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
+            <div class="text-[11px] font-medium text-[var(--text-secondary)]">可选扩展动作</div>
             <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <select
-                v-model="form.customActionType"
-                class="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100"
-              >
+              <select v-model="form.customActionType" class="studio-input rounded-lg px-2.5 py-1.5 text-xs">
                 <option value="http">HTTP Webhook</option>
-                <option value="shortcut">快捷键组合</option>
+                <option value="shortcut">快捷键</option>
                 <option value="applescript">AppleScript</option>
                 <option value="cli">CLI 命令</option>
                 <option value="url">URL Scheme</option>
               </select>
               <input
                 v-model="form.customActionValue"
-                placeholder="URL / 脚本 / CLI 命令 / 快捷键"
-                class="sm:col-span-2 rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                placeholder="URL / 脚本 / 命令"
+                class="studio-input sm:col-span-2 rounded-lg px-2.5 py-1.5 font-mono text-xs"
               />
             </div>
           </div>
 
-          <div class="flex justify-end gap-2 pt-2">
+          <div class="flex justify-end gap-2 pt-1">
             <button
               type="button"
-              class="rounded-xl border border-white/10 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/5"
+              class="studio-btn-secondary rounded-xl px-4 py-1.5 text-xs font-medium"
               @click="emit('close')"
             >
               取消
@@ -281,7 +265,7 @@ function submit() {
             <button
               type="submit"
               data-testid="custom-app-submit"
-              class="rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 transition"
+              class="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] transition"
             >
               {{ editing ? "保存修改" : "添加并启用" }}
             </button>

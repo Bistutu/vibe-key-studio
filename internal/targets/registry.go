@@ -14,9 +14,21 @@ import (
 )
 
 const (
-	defaultDoneDecay   = 15 * time.Second
-	defaultIdleTimeout = 5 * time.Minute
+	defaultDoneDecay     = 15 * time.Second
+	defaultIdleTimeout   = 5 * time.Minute
+	studioAppBundleID    = "dev.vibekey.studio"
 )
+
+// guiTargetPriority defines the preferred order for smart initial target selection in auto_follow mode.
+var guiTargetPriority = []string{
+	"antigravity",
+	"codex",
+	"t3-code",
+	"claude-desktop",
+	"cursor",
+	"windsurf",
+	"zed",
+}
 
 // TargetManager coordinates built-in and custom TargetAdapters, frontmost auto-follow
 // routing, manual locking/cycling, live status caching with idle decay, and custom CRUD.
@@ -84,10 +96,15 @@ func (m *TargetManager) Register(adapter TargetAdapter) {
 		}
 	}
 	if m.activeTargetID == "" {
-		m.activeTargetID = id
+		m.activeTargetID = m.pickInitialTargetLocked()
+	} else if m.lastMatchedID == "" && m.routingMode == config.RoutingAutoFollow {
+		// Upgrade initial default away from a CLI/RequireProcess target (or to antigravity) before any frontmost match.
+		if cur, ok := m.adapters[m.activeTargetID]; ok && (cur.MatchRule().RequireProcess != "" || (id == "antigravity" && m.activeTargetID != "antigravity")) {
+			m.activeTargetID = m.pickInitialTargetLocked()
+		}
 	}
 	if m.lockedTargetID == "" {
-		m.lockedTargetID = id
+		m.lockedTargetID = m.pickInitialTargetLocked()
 	}
 	m.mu.Unlock()
 	m.notify()
@@ -283,6 +300,11 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 		if m.applyFrontmostLocked(front) {
 			changed = true
 		}
+	} else if m.routingMode == config.RoutingAutoFollow && m.lastMatchedID == "" {
+		if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
+			m.activeTargetID = smart
+			changed = true
+		}
 	}
 	m.mu.Unlock()
 
@@ -381,7 +403,8 @@ func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
 		return changed
 	}
 	// Sticky behavior: when frontmost is a non-AI app (Finder, Safari, Vibe Key Studio),
-	// keep activeTargetID sticky on lastMatchedID (or lockedTargetID / first registered).
+	// keep activeTargetID sticky on lastMatchedID; before any frontmost AI match, prefer a
+	// running GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor), else antigravity.
 	if m.lastMatchedID != "" {
 		if _, ok := m.adapters[m.lastMatchedID]; ok {
 			if m.activeTargetID != m.lastMatchedID {
@@ -391,29 +414,58 @@ func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
 			return false
 		}
 	}
-	if m.activeTargetID == "" {
-		if m.lockedTargetID != "" {
-			if _, ok := m.adapters[m.lockedTargetID]; ok {
-				m.activeTargetID = m.lockedTargetID
-				return true
-			}
-		}
-		if len(m.order) > 0 {
-			m.activeTargetID = m.order[0]
-			return true
-		}
+	if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
+		m.activeTargetID = smart
+		return true
 	}
 	return false
 }
 
+// pickInitialTargetLocked chooses the best initial target in priority order:
+// 1) first actually-running GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor -> windsurf -> zed)
+// 2) antigravity if registered
+// 3) first registered non-RequireProcess target (never claude-code by accident)
+// 4) first registered target as last resort
+func (m *TargetManager) pickInitialTargetLocked() string {
+	for _, id := range guiTargetPriority {
+		if a, ok := m.adapters[id]; ok && a.MatchRule().RequireProcess == "" && m.running[id] {
+			return id
+		}
+	}
+	if _, ok := m.adapters["antigravity"]; ok {
+		return "antigravity"
+	}
+	for _, id := range guiTargetPriority {
+		if a, ok := m.adapters[id]; ok && a.MatchRule().RequireProcess == "" {
+			return id
+		}
+	}
+	for _, id := range m.order {
+		if a, ok := m.adapters[id]; ok && a.MatchRule().RequireProcess == "" {
+			return id
+		}
+	}
+	if len(m.order) > 0 {
+		return m.order[0]
+	}
+	return ""
+}
+
 // matchFrontmostLocked finds the best registered adapter matching the frontmost macOS app.
-// Prefers exact dedicated BundleID matches (fewer bundle IDs = more specific) over generic terminal hosts.
+// Never matches Vibe Key Studio itself, never matches RequireProcess CLI targets unless their
+// required CLI process is actually running, and prefers dedicated BundleID matches over terminal hosts.
 func (m *TargetManager) matchFrontmostLocked(front macos.FrontmostApp) string {
+	if strings.EqualFold(strings.TrimSpace(front.BundleID), studioAppBundleID) {
+		return ""
+	}
 	bestID := ""
 	bestScore := 0
 	for _, id := range m.order {
 		a := m.adapters[id]
 		rule := a.MatchRule()
+		if strings.TrimSpace(rule.RequireProcess) != "" && !m.running[id] {
+			continue
+		}
 		score := matchScore(rule, front)
 		if score > bestScore {
 			bestScore = score

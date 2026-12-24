@@ -326,3 +326,113 @@ func TestManagerSafeDisconnectAndReconnect(t *testing.T) {
 		t.Fatalf("expected reconnected + SoftwareOnline after Reconnect(), got %+v", mgr.State())
 	}
 }
+
+func TestManagerBatteryUnknownWhenDisconnectedOrAsleepAndAutoWake(t *testing.T) {
+	// 1. Disconnected state must report BatteryPercent == -1 and clear ConnectionHint.
+	mgr := NewManager(ManagerOptions{
+		InitialMode:       ModeVirtual,
+		HeartbeatInterval: 50 * time.Millisecond,
+		RequestTimeout:    300 * time.Millisecond,
+	})
+	st0 := mgr.State()
+	if st0.BatteryPercent != -1 {
+		t.Fatalf("expected disconnected BatteryPercent=-1, got %d", st0.BatteryPercent)
+	}
+
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().SoftwareOnline && mgr.State().BatteryPercent == 87 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 2. Simulate AU05 body going to sleep (dongle still connected, DeviceOnline=false, battery=0).
+	vt := mgr.Virtual()
+	vt.SetDeviceOnline(false)
+	vt.SetBattery(0, false)
+	if err := mgr.RefreshTelemetry(context.Background()); err != nil {
+		t.Fatalf("RefreshTelemetry error: %v", err)
+	}
+	stSleep := mgr.State()
+	if stSleep.DeviceOnline {
+		t.Fatalf("expected DeviceOnline=false while asleep")
+	}
+	if stSleep.BatteryPercent != -1 {
+		t.Fatalf("expected BatteryPercent=-1 while asleep (never misleading 0%%), got %d", stSleep.BatteryPercent)
+	}
+
+	// 3. Physical key press wakes sleeping AU05 body and triggers battery refresh.
+	vt.SetDeviceOnline(true)
+	vt.SetBattery(73, true)
+	vt.SimulateKeyDown(ControlKey1)
+	vt.SimulateKeyUp(ControlKey1)
+
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.State()
+		if st.DeviceOnline && st.BatteryPercent == 73 && st.Charging {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	stAwake := mgr.State()
+	if !stAwake.DeviceOnline || stAwake.BatteryPercent != 73 || !stAwake.Charging {
+		t.Fatalf("expected auto-wake telemetry refresh (online=true, battery=73, charging=true), got %+v", stAwake)
+	}
+
+	// 4. SafeDisconnect resets BatteryPercent back to -1.
+	_ = mgr.SafeDisconnect()
+	if got := mgr.State().BatteryPercent; got != -1 {
+		t.Fatalf("expected BatteryPercent=-1 after SafeDisconnect, got %d", got)
+	}
+}
+
+func TestComputeConnectionHintStates(t *testing.T) {
+	cases := []struct {
+		name string
+		st   DeviceState
+		want string
+	}{
+		{
+			name: "virtual connected",
+			st:   DeviceState{Mode: ModeVirtual, ActiveTransport: "virtual", Connected: true},
+			want: "虚拟模拟器已就绪",
+		},
+		{
+			name: "hardware missing dongle",
+			st:   DeviceState{Mode: ModeAuto, ActiveTransport: "iokit", Connected: false},
+			want: "未检测到 AU05 接收器（可切换模拟器）",
+		},
+		{
+			name: "hardware permission denied",
+			st:   DeviceState{Mode: ModeAuto, ActiveTransport: "iokit", LastError: "IOHIDDeviceOpen permission denied (0xe00002e2)"},
+			want: "需要输入监控权限",
+		},
+		{
+			name: "hardware exclusive conflict",
+			st:   DeviceState{Mode: ModeAuto, ActiveTransport: "iokit", LastError: "IOHIDDeviceOpen exclusive access conflict (0xe00002c5)"},
+			want: "AU05 被其他应用占用（请退出 Ulanzi Studio）",
+		},
+		{
+			name: "hardware asleep",
+			st:   DeviceState{Mode: ModeAuto, ActiveTransport: "iokit", Connected: true, DeviceOnline: false},
+			want: "AU05 已休眠，按任意键唤醒",
+		},
+		{
+			name: "hardware online",
+			st:   DeviceState{Mode: ModeAuto, ActiveTransport: "iokit", Connected: true, DeviceOnline: true},
+			want: "已连接实机",
+		},
+	}
+	for _, tc := range cases {
+		if got := computeConnectionHint(tc.st); got != tc.want {
+			t.Errorf("%s: computeConnectionHint() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

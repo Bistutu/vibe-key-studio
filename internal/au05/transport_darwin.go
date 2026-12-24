@@ -23,9 +23,22 @@ const (
 	kIOHIDAccessTypeDenied  uint32 = 1
 	kIOHIDAccessTypeUnknown uint32 = 2
 
-	kIOReturnSuccess      int32 = 0
-	kIOReturnNotPermitted int32 = -536870174 // 0xe00002e2
+	kIOReturnSuccess         int32 = 0
+	kIOReturnExclusiveAccess int32 = -536870203 // 0xe00002c5
+	kIOReturnNotPermitted    int32 = -536870174 // 0xe00002e2
 )
+
+// HIDDeviceInfo describes a discovered macOS IOKit HID interface (read-only diagnostics).
+type HIDDeviceInfo struct {
+	VendorID         uint16 `json:"vendorId"`
+	ProductID        uint16 `json:"productId"`
+	PrimaryUsagePage uint16 `json:"primaryUsagePage"`
+	PrimaryUsage     uint16 `json:"primaryUsage"`
+	Product          string `json:"product"`
+	Manufacturer     string `json:"manufacturer"`
+	MaxInputReport   int32  `json:"maxInputReport"`
+	MaxOutputReport  int32  `json:"maxOutputReport"`
+}
 
 type darwinHIDAPI struct {
 	initErr error
@@ -36,35 +49,35 @@ type darwinHIDAPI struct {
 	memcpy func(dst unsafe.Pointer, src uintptr, n uintptr) uintptr
 
 	// CoreFoundation
-	kCFRunLoopDefaultMode          uintptr
-	kCFTypeDictionaryKeyCallBacks  uintptr
-	kCFTypeDictionaryValueCallBacks uintptr
+	kCFRunLoopDefaultMode uintptr
 
 	cfStringCreateWithCString func(alloc uintptr, cStr *byte, encoding uint32) uintptr
-	cfNumberCreate            func(alloc uintptr, theType int64, valuePtr uintptr) uintptr
+	cfStringGetCString        func(theString uintptr, buffer *byte, bufferSize int64, encoding uint32) bool
 	cfNumberGetValue          func(number uintptr, theType int64, valuePtr uintptr) bool
-	cfDictionaryCreateMutable func(alloc uintptr, capacity int64, keyCB, valCB uintptr) uintptr
-	cfDictionarySetValue      func(dict, key, value uintptr)
+	cfGetTypeID               func(cf uintptr) uintptr
+	cfStringGetTypeID         func() uintptr
+	cfNumberGetTypeID         func() uintptr
 	cfRelease                 func(cf uintptr)
 	cfRunLoopGetCurrent       func() uintptr
-	cfRunLoopRun              func()
+	cfRunLoopRunInMode        func(mode uintptr, seconds float64, returnAfterSourceHandled bool) int32
 	cfRunLoopStop             func(rl uintptr)
 
-	// IOKit HID
-	ioHIDManagerCreate                         func(alloc uintptr, options uint32) uintptr
-	ioHIDManagerSetDeviceMatching              func(mgr, matching uintptr)
-	ioHIDManagerRegisterDeviceMatchingCallback func(mgr, cb, ctx uintptr)
-	ioHIDManagerRegisterDeviceRemovalCallback  func(mgr, cb, ctx uintptr)
-	ioHIDManagerScheduleWithRunLoop            func(mgr, rl, mode uintptr)
-	ioHIDManagerUnscheduleFromRunLoop          func(mgr, rl, mode uintptr)
-	ioHIDManagerOpen                           func(mgr uintptr, options uint32) int32
-	ioHIDManagerClose                          func(mgr uintptr, options uint32) int32
+	// IOKit Service enumeration (avoids IOHIDManagerOpen failing when Interface 2 is blocked)
+	ioServiceMatching            func(name *byte) uintptr
+	ioServiceGetMatchingServices func(mainPort uint32, matching uintptr, existing *uint32) int32
+	ioIteratorNext               func(iterator uint32) uint32
+	ioObjectRelease              func(object uint32) int32
 
-	ioHIDDeviceGetProperty                  func(dev, key uintptr) uintptr
-	ioHIDDeviceOpen                         func(dev uintptr, options uint32) int32
-	ioHIDDeviceClose                        func(dev uintptr, options uint32) int32
-	ioHIDDeviceRegisterInputReportCallback  func(dev, report uintptr, reportLen int64, cb, ctx uintptr)
-	ioHIDDeviceSetReport                    func(dev uintptr, reportType uint32, reportID int64, report uintptr, reportLen int64) int32
+	// IOKit HIDDevice (granular per-interface open & runloop scheduling)
+	ioHIDDeviceCreate                      func(alloc uintptr, service uint32) uintptr
+	ioHIDDeviceGetProperty                 func(dev, key uintptr) uintptr
+	ioHIDDeviceOpen                        func(dev uintptr, options uint32) int32
+	ioHIDDeviceClose                       func(dev uintptr, options uint32) int32
+	ioHIDDeviceScheduleWithRunLoop         func(dev, rl, mode uintptr)
+	ioHIDDeviceUnscheduleFromRunLoop       func(dev, rl, mode uintptr)
+	ioHIDDeviceRegisterRemovalCallback     func(dev, cb, ctx uintptr)
+	ioHIDDeviceRegisterInputReportCallback func(dev, report uintptr, reportLen int64, cb, ctx uintptr)
+	ioHIDDeviceSetReport                   func(dev uintptr, reportType uint32, reportID int64, report uintptr, reportLen int64) int32
 
 	ioHIDCheckAccess   func(reqType uint32) uint32
 	ioHIDRequestAccess func(reqType uint32) bool
@@ -107,53 +120,36 @@ func getDarwinHIDAPI() (*darwinHIDAPI, error) {
 			hidAPI = api
 			return
 		}
-		// Dereference global CFStringRef symbol to obtain the actual CFStringRef pointer.
 		var rlMode uintptr
 		api.memcpy(unsafe.Pointer(&rlMode), symRunLoopMode, unsafe.Sizeof(rlMode))
 		api.kCFRunLoopDefaultMode = rlMode
 
-		symKeyCB, err := purego.Dlsym(cf, "kCFTypeDictionaryKeyCallBacks")
-		if err != nil {
-			api.initErr = fmt.Errorf("dlsym kCFTypeDictionaryKeyCallBacks: %w", err)
-			hidAPI = api
-			return
-		}
-		api.kCFTypeDictionaryKeyCallBacks = symKeyCB
-
-		symValCB, err := purego.Dlsym(cf, "kCFTypeDictionaryValueCallBacks")
-		if err != nil {
-			api.initErr = fmt.Errorf("dlsym kCFTypeDictionaryValueCallBacks: %w", err)
-			hidAPI = api
-			return
-		}
-		api.kCFTypeDictionaryValueCallBacks = symValCB
-
 		purego.RegisterLibFunc(&api.cfStringCreateWithCString, cf, "CFStringCreateWithCString")
-		purego.RegisterLibFunc(&api.cfNumberCreate, cf, "CFNumberCreate")
+		purego.RegisterLibFunc(&api.cfStringGetCString, cf, "CFStringGetCString")
 		purego.RegisterLibFunc(&api.cfNumberGetValue, cf, "CFNumberGetValue")
-		purego.RegisterLibFunc(&api.cfDictionaryCreateMutable, cf, "CFDictionaryCreateMutable")
-		purego.RegisterLibFunc(&api.cfDictionarySetValue, cf, "CFDictionarySetValue")
+		purego.RegisterLibFunc(&api.cfGetTypeID, cf, "CFGetTypeID")
+		purego.RegisterLibFunc(&api.cfStringGetTypeID, cf, "CFStringGetTypeID")
+		purego.RegisterLibFunc(&api.cfNumberGetTypeID, cf, "CFNumberGetTypeID")
 		purego.RegisterLibFunc(&api.cfRelease, cf, "CFRelease")
 		purego.RegisterLibFunc(&api.cfRunLoopGetCurrent, cf, "CFRunLoopGetCurrent")
-		purego.RegisterLibFunc(&api.cfRunLoopRun, cf, "CFRunLoopRun")
+		purego.RegisterLibFunc(&api.cfRunLoopRunInMode, cf, "CFRunLoopRunInMode")
 		purego.RegisterLibFunc(&api.cfRunLoopStop, cf, "CFRunLoopStop")
 
-		purego.RegisterLibFunc(&api.ioHIDManagerCreate, iokit, "IOHIDManagerCreate")
-		purego.RegisterLibFunc(&api.ioHIDManagerSetDeviceMatching, iokit, "IOHIDManagerSetDeviceMatching")
-		purego.RegisterLibFunc(&api.ioHIDManagerRegisterDeviceMatchingCallback, iokit, "IOHIDManagerRegisterDeviceMatchingCallback")
-		purego.RegisterLibFunc(&api.ioHIDManagerRegisterDeviceRemovalCallback, iokit, "IOHIDManagerRegisterDeviceRemovalCallback")
-		purego.RegisterLibFunc(&api.ioHIDManagerScheduleWithRunLoop, iokit, "IOHIDManagerScheduleWithRunLoop")
-		purego.RegisterLibFunc(&api.ioHIDManagerUnscheduleFromRunLoop, iokit, "IOHIDManagerUnscheduleFromRunLoop")
-		purego.RegisterLibFunc(&api.ioHIDManagerOpen, iokit, "IOHIDManagerOpen")
-		purego.RegisterLibFunc(&api.ioHIDManagerClose, iokit, "IOHIDManagerClose")
+		purego.RegisterLibFunc(&api.ioServiceMatching, iokit, "IOServiceMatching")
+		purego.RegisterLibFunc(&api.ioServiceGetMatchingServices, iokit, "IOServiceGetMatchingServices")
+		purego.RegisterLibFunc(&api.ioIteratorNext, iokit, "IOIteratorNext")
+		purego.RegisterLibFunc(&api.ioObjectRelease, iokit, "IOObjectRelease")
 
+		purego.RegisterLibFunc(&api.ioHIDDeviceCreate, iokit, "IOHIDDeviceCreate")
 		purego.RegisterLibFunc(&api.ioHIDDeviceGetProperty, iokit, "IOHIDDeviceGetProperty")
 		purego.RegisterLibFunc(&api.ioHIDDeviceOpen, iokit, "IOHIDDeviceOpen")
 		purego.RegisterLibFunc(&api.ioHIDDeviceClose, iokit, "IOHIDDeviceClose")
+		purego.RegisterLibFunc(&api.ioHIDDeviceScheduleWithRunLoop, iokit, "IOHIDDeviceScheduleWithRunLoop")
+		purego.RegisterLibFunc(&api.ioHIDDeviceUnscheduleFromRunLoop, iokit, "IOHIDDeviceUnscheduleFromRunLoop")
+		purego.RegisterLibFunc(&api.ioHIDDeviceRegisterRemovalCallback, iokit, "IOHIDDeviceRegisterRemovalCallback")
 		purego.RegisterLibFunc(&api.ioHIDDeviceRegisterInputReportCallback, iokit, "IOHIDDeviceRegisterInputReportCallback")
 		purego.RegisterLibFunc(&api.ioHIDDeviceSetReport, iokit, "IOHIDDeviceSetReport")
 
-		// Optional on older macOS; available since macOS 10.15.
 		if _, err := purego.Dlsym(iokit, "IOHIDCheckAccess"); err == nil {
 			purego.RegisterLibFunc(&api.ioHIDCheckAccess, iokit, "IOHIDCheckAccess")
 		}
@@ -196,15 +192,11 @@ func cfString(api *darwinHIDAPI, s string) uintptr {
 	return api.cfStringCreateWithCString(0, &b[0], kCFStringEncodingUTF8)
 }
 
-func cfInt32(api *darwinHIDAPI, v int32) uintptr {
-	return api.cfNumberCreate(0, kCFNumberSInt32Type, uintptr(unsafe.Pointer(&v)))
-}
-
 func getDeviceInt32Prop(api *darwinHIDAPI, dev uintptr, keyName string) (int32, bool) {
 	k := cfString(api, keyName)
 	defer api.cfRelease(k)
 	val := api.ioHIDDeviceGetProperty(dev, k)
-	if val == 0 {
+	if val == 0 || api.cfGetTypeID(val) != api.cfNumberGetTypeID() {
 		return 0, false
 	}
 	var out int32
@@ -212,6 +204,78 @@ func getDeviceInt32Prop(api *darwinHIDAPI, dev uintptr, keyName string) (int32, 
 		return 0, false
 	}
 	return out, true
+}
+
+func getDeviceStringProp(api *darwinHIDAPI, dev uintptr, keyName string) string {
+	k := cfString(api, keyName)
+	defer api.cfRelease(k)
+	val := api.ioHIDDeviceGetProperty(dev, k)
+	if val == 0 || api.cfGetTypeID(val) != api.cfStringGetTypeID() {
+		return ""
+	}
+	buf := make([]byte, 256)
+	if !api.cfStringGetCString(val, &buf[0], int64(len(buf)), kCFStringEncodingUTF8) {
+		return ""
+	}
+	for i, c := range buf {
+		if c == 0 {
+			return string(buf[:i])
+		}
+	}
+	return string(buf)
+}
+
+// ListMatchingHIDDevices enumerates IOHIDDevice services matching filterVID (or all if 0)
+// without opening them — useful for read-only diagnostics in au05-probe.
+func ListMatchingHIDDevices(filterVID uint16) ([]HIDDeviceInfo, error) {
+	api, err := getDarwinHIDAPI()
+	if err != nil {
+		return nil, err
+	}
+	className := append([]byte("IOHIDDevice"), 0)
+	matching := api.ioServiceMatching(&className[0])
+	if matching == 0 {
+		return nil, errors.New("IOServiceMatching(IOHIDDevice) returned nil")
+	}
+	var iter uint32
+	ret := api.ioServiceGetMatchingServices(0, matching, &iter)
+	if ret != kIOReturnSuccess {
+		return nil, fmt.Errorf("IOServiceGetMatchingServices failed: 0x%08x", uint32(ret))
+	}
+	defer api.ioObjectRelease(iter)
+
+	var out []HIDDeviceInfo
+	for {
+		svc := api.ioIteratorNext(iter)
+		if svc == 0 {
+			break
+		}
+		dev := api.ioHIDDeviceCreate(0, svc)
+		api.ioObjectRelease(svc)
+		if dev == 0 {
+			continue
+		}
+		vid, _ := getDeviceInt32Prop(api, dev, "VendorID")
+		if filterVID == 0 || uint16(vid) == filterVID {
+			pid, _ := getDeviceInt32Prop(api, dev, "ProductID")
+			up, _ := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
+			u, _ := getDeviceInt32Prop(api, dev, "PrimaryUsage")
+			maxIn, _ := getDeviceInt32Prop(api, dev, "MaxInputReportSize")
+			maxOut, _ := getDeviceInt32Prop(api, dev, "MaxOutputReportSize")
+			out = append(out, HIDDeviceInfo{
+				VendorID:         uint16(vid),
+				ProductID:        uint16(pid),
+				PrimaryUsagePage: uint16(up),
+				PrimaryUsage:     uint16(u),
+				Product:          getDeviceStringProp(api, dev, "Product"),
+				Manufacturer:     getDeviceStringProp(api, dev, "Manufacturer"),
+				MaxInputReport:   maxIn,
+				MaxOutputReport:  maxOut,
+			})
+		}
+		api.cfRelease(dev)
+	}
+	return out, nil
 }
 
 // Global callback registry so purego.NewCallback thunks are allocated strictly ONCE
@@ -222,29 +286,22 @@ var (
 	hidRegistry         = map[uintptr]*IOKitTransport{}
 
 	hidCallbacksOnce sync.Once
-	cbDeviceMatched  uintptr
 	cbDeviceRemoved  uintptr
 	cbInputReport    uintptr
 )
 
 func ensureHIDCallbacks() {
 	hidCallbacksOnce.Do(func() {
-		cbDeviceMatched = purego.NewCallback(func(ctx uintptr, result int32, sender uintptr, device uintptr) {
+		// IOHIDCallback: void (*)(void *context, IOReturn result, void *sender)
+		cbDeviceRemoved = purego.NewCallback(func(ctx uintptr, result int32, sender uintptr) {
 			hidRegMu.RLock()
 			t := hidRegistry[ctx]
 			hidRegMu.RUnlock()
 			if t != nil {
-				t.handleMatched(device)
+				t.handleRemoved(sender)
 			}
 		})
-		cbDeviceRemoved = purego.NewCallback(func(ctx uintptr, result int32, sender uintptr, device uintptr) {
-			hidRegMu.RLock()
-			t := hidRegistry[ctx]
-			hidRegMu.RUnlock()
-			if t != nil {
-				t.handleRemoved(device)
-			}
-		})
+		// IOHIDReportCallback: void (*)(void *ctx, IOReturn res, void *sender, IOHIDReportType type, uint32 reportID, uint8 *report, CFIndex len)
 		cbInputReport = purego.NewCallback(func(ctx uintptr, result int32, sender uintptr, reportType uint32, reportID uint32, report uintptr, reportLen int64) {
 			hidRegMu.RLock()
 			t := hidRegistry[ctx]
@@ -257,15 +314,18 @@ func ensureHIDCallbacks() {
 }
 
 // IOKitTransport implements DeviceTransport on macOS using purego + IOKit.framework (CGO_ENABLED=0).
-// It exclusively opens AU05's Vendor Interface 3 (VID 0xFFF1, PID 0x00DD, Usage Page 0xFFFC).
+// Per MrCroxx/olanzi's macOS findings, it avoids IOHIDManagerOpen (which fails the whole open if
+// Interface 2 keyboard lacks Input Monitoring) and instead enumerates IOHIDDevice services via
+// IOServiceGetMatchingServices, creating and opening ONLY AU05 Vendor Interface 3
+// (VID 0xFFF1, PID 0x00DD, PrimaryUsagePage 0xFFFC) with explicit IOHIDDeviceScheduleWithRunLoop.
 type IOKitTransport struct {
 	mu        sync.Mutex
 	api       *darwinHIDAPI
 	ctxID     uintptr
-	mgr       uintptr
 	runLoop   uintptr
 	device    uintptr
 	reportBuf uintptr // libc-allocated raw buffer pinned outside Go GC
+	lastErr   string
 	closed    bool
 	started   bool
 	doneCh    chan struct{}
@@ -298,6 +358,7 @@ func (t *IOKitTransport) Start(onReport func(report []byte), onConn func(connect
 	t.onConn = onConn
 	t.closed = false
 	t.started = true
+	t.lastErr = ""
 	t.doneCh = make(chan struct{})
 	t.reportBuf = api.malloc(256)
 
@@ -308,148 +369,172 @@ func (t *IOKitTransport) Start(onReport func(report []byte), onConn func(connect
 	hidRegMu.Unlock()
 	t.mu.Unlock()
 
-	readyCh := make(chan error, 1)
+	readyCh := make(chan struct{}, 1)
 	go t.runLoopWorker(readyCh)
-
-	if err := <-readyCh; err != nil {
-		_ = t.Close()
-		return err
-	}
+	<-readyCh
 	return nil
 }
 
-func (t *IOKitTransport) runLoopWorker(readyCh chan<- error) {
-	// IOHIDManager callbacks must execute on a pinned OS thread running its CFRunLoop.
+func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
+	// IOHIDDevice callbacks must execute on a pinned OS thread running its CFRunLoop.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(t.doneCh)
 
 	api := t.api
-	mgr := api.ioHIDManagerCreate(0, kIOHIDOptionsTypeNone)
-	if mgr == 0 {
-		readyCh <- errors.New("IOHIDManagerCreate returned nil")
-		return
-	}
-
-	// Match AU05 by VID/PID and filter PrimaryUsagePage == 0xFFFC in handleMatched
-	// (IOKit matching dicts use DeviceUsagePage rather than PrimaryUsagePage, and
-	// matching VID/PID avoids missing vendor interfaces across macOS versions).
-	dict := api.cfDictionaryCreateMutable(0, 2, api.kCFTypeDictionaryKeyCallBacks, api.kCFTypeDictionaryValueCallBacks)
-	kVID := cfString(api, "VendorID")
-	vVID := cfInt32(api, int32(VendorID))
-	kPID := cfString(api, "ProductID")
-	vPID := cfInt32(api, int32(ProductID))
-
-	api.cfDictionarySetValue(dict, kVID, vVID)
-	api.cfDictionarySetValue(dict, kPID, vPID)
-	api.ioHIDManagerSetDeviceMatching(mgr, dict)
-
-	api.cfRelease(kVID)
-	api.cfRelease(vVID)
-	api.cfRelease(kPID)
-	api.cfRelease(vPID)
-	api.cfRelease(dict)
+	rl := api.cfRunLoopGetCurrent()
 
 	t.mu.Lock()
-	ctxID := t.ctxID
-	t.mgr = mgr
-	t.runLoop = api.cfRunLoopGetCurrent()
-	rl := t.runLoop
+	t.runLoop = rl
 	t.mu.Unlock()
 
-	api.ioHIDManagerRegisterDeviceMatchingCallback(mgr, cbDeviceMatched, ctxID)
-	api.ioHIDManagerRegisterDeviceRemovalCallback(mgr, cbDeviceRemoved, ctxID)
-	api.ioHIDManagerScheduleWithRunLoop(mgr, rl, api.kCFRunLoopDefaultMode)
+	// Perform an immediate initial scan before signaling Start() ready.
+	t.scanAndOpenVendorDevice(rl)
+	readyCh <- struct{}{}
 
-	ret := api.ioHIDManagerOpen(mgr, kIOHIDOptionsTypeNone)
-	if ret != kIOReturnSuccess {
-		api.ioHIDManagerUnscheduleFromRunLoop(mgr, rl, api.kCFRunLoopDefaultMode)
-		api.cfRelease(mgr)
+	idleTicks := 0
+	for {
 		t.mu.Lock()
-		t.mgr = 0
-		t.runLoop = 0
+		closed := t.closed
+		connected := t.device != 0
 		t.mu.Unlock()
-		if ret == kIOReturnNotPermitted {
-			readyCh <- fmt.Errorf("IOHIDManagerOpen permission denied (0x%08x): grant Input Monitoring in System Settings", uint32(ret))
-		} else {
-			readyCh <- fmt.Errorf("IOHIDManagerOpen failed: 0x%08x", uint32(ret))
+		if closed {
+			break
 		}
-		return
-	}
 
-	readyCh <- nil
-	api.cfRunLoopRun()
+		if !connected {
+			idleTicks++
+			// Rescan for hot-plugged AU05 every ~1.25s (5 × 250ms).
+			if idleTicks >= 5 {
+				idleTicks = 0
+				t.scanAndOpenVendorDevice(rl)
+			}
+		} else {
+			idleTicks = 0
+		}
+
+		// Pump CFRunLoop for up to 250ms; HID input/removal callbacks dispatch immediately.
+		api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, 0.25, false)
+	}
 
 	// Tear down cleanly on the same CFRunLoop thread.
 	t.mu.Lock()
 	dev := t.device
 	t.device = 0
-	t.mgr = 0
 	t.runLoop = 0
+	buf := t.reportBuf
 	t.mu.Unlock()
 
 	if dev != 0 {
-		api.ioHIDDeviceRegisterInputReportCallback(dev, t.reportBuf, 0, 0, 0)
+		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, 0, 0, 0)
+		api.ioHIDDeviceRegisterRemovalCallback(dev, 0, 0)
+		api.ioHIDDeviceUnscheduleFromRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
 		api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
+		api.cfRelease(dev)
 	}
-	api.ioHIDManagerUnscheduleFromRunLoop(mgr, rl, api.kCFRunLoopDefaultMode)
-	api.ioHIDManagerClose(mgr, kIOHIDOptionsTypeNone)
-	api.cfRelease(mgr)
 }
 
-func (t *IOKitTransport) handleMatched(device uintptr) {
-	t.mu.Lock()
-	if t.closed || t.device != 0 {
-		t.mu.Unlock()
-		return
-	}
+func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
 	api := t.api
-	// Double-check PrimaryUsagePage == 0xFFFC so we never touch Interface 2 (keyboard/mouse).
-	if up, ok := getDeviceInt32Prop(api, device, "PrimaryUsagePage"); ok && uint16(up) != VendorUsagePage {
-		t.mu.Unlock()
+	className := append([]byte("IOHIDDevice"), 0)
+	matching := api.ioServiceMatching(&className[0])
+	if matching == 0 {
 		return
 	}
-	ret := api.ioHIDDeviceOpen(device, kIOHIDOptionsTypeNone)
-	if ret != kIOReturnSuccess {
-		cb := t.onConn
-		t.mu.Unlock()
-		if cb != nil {
+	var iter uint32
+	if api.ioServiceGetMatchingServices(0, matching, &iter) != kIOReturnSuccess {
+		return
+	}
+	defer api.ioObjectRelease(iter)
+
+	for {
+		svc := api.ioIteratorNext(iter)
+		if svc == 0 {
+			break
+		}
+		dev := api.ioHIDDeviceCreate(0, svc)
+		api.ioObjectRelease(svc)
+		if dev == 0 {
+			continue
+		}
+
+		vid, okV := getDeviceInt32Prop(api, dev, "VendorID")
+		pid, okP := getDeviceInt32Prop(api, dev, "ProductID")
+		up, okU := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
+		if !okV || !okP || !okU || uint16(vid) != VendorID || uint16(pid) != ProductID || uint16(up) != VendorUsagePage {
+			api.cfRelease(dev)
+			continue
+		}
+
+		ret := api.ioHIDDeviceOpen(dev, kIOHIDOptionsTypeNone)
+		if ret != kIOReturnSuccess {
+			api.cfRelease(dev)
 			var err error
-			if ret == kIOReturnNotPermitted {
+			switch ret {
+			case kIOReturnNotPermitted:
 				err = fmt.Errorf("IOHIDDeviceOpen permission denied (0x%08x): grant Input Monitoring", uint32(ret))
-			} else {
+			case kIOReturnExclusiveAccess:
+				err = fmt.Errorf("IOHIDDeviceOpen exclusive access conflict (0x%08x): quit Ulanzi Studio or another AU05 driver", uint32(ret))
+			default:
 				err = fmt.Errorf("IOHIDDeviceOpen failed: 0x%08x", uint32(ret))
 			}
-			cb(false, err)
+			t.mu.Lock()
+			changed := t.lastErr != err.Error()
+			t.lastErr = err.Error()
+			cb := t.onConn
+			t.mu.Unlock()
+			if changed && cb != nil {
+				cb(false, err)
+			}
+			return
+		}
+
+		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
+			api.cfRelease(dev)
+			return
+		}
+		t.device = dev
+		t.lastErr = ""
+		buf := t.reportBuf
+		ctxID := t.ctxID
+		cb := t.onConn
+		t.mu.Unlock()
+
+		api.ioHIDDeviceScheduleWithRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
+		api.ioHIDDeviceRegisterRemovalCallback(dev, cbDeviceRemoved, ctxID)
+		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, ReportSize, cbInputReport, ctxID)
+
+		if cb != nil {
+			cb(true, nil)
 		}
 		return
-	}
-	t.device = device
-	buf := t.reportBuf
-	ctxID := t.ctxID
-	cb := t.onConn
-	t.mu.Unlock()
-
-	api.ioHIDDeviceRegisterInputReportCallback(device, buf, ReportSize, cbInputReport, ctxID)
-	if cb != nil {
-		cb(true, nil)
 	}
 }
 
 func (t *IOKitTransport) handleRemoved(device uintptr) {
 	t.mu.Lock()
-	if t.device != device {
+	if t.device != device || device == 0 {
 		t.mu.Unlock()
 		return
 	}
 	api := t.api
 	buf := t.reportBuf
+	rl := t.runLoop
 	t.device = 0
 	cb := t.onConn
 	t.mu.Unlock()
 
 	api.ioHIDDeviceRegisterInputReportCallback(device, buf, 0, 0, 0)
+	api.ioHIDDeviceRegisterRemovalCallback(device, 0, 0)
+	if rl != 0 {
+		api.ioHIDDeviceUnscheduleFromRunLoop(device, rl, api.kCFRunLoopDefaultMode)
+	}
 	api.ioHIDDeviceClose(device, kIOHIDOptionsTypeNone)
+	api.cfRelease(device)
+
 	if cb != nil {
 		cb(false, nil)
 	}
@@ -492,6 +577,8 @@ func (t *IOKitTransport) SendReport(report [ReportSize]byte) error {
 	if dev == 0 || api == nil {
 		return errors.New("au05 iokit device not connected")
 	}
+	// Per MrCroxx/olanzi (vibekey.py): pass Report ID 0x55 AND the 64-byte wire buffer
+	// starting with 0x55 ([0x55] + ciphertext[:63]).
 	ret := api.ioHIDDeviceSetReport(
 		dev,
 		kIOHIDReportTypeOutput,

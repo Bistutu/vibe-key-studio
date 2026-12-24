@@ -275,11 +275,11 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	ctx := context.Background()
 	eng, _, mock := setupTestEngine(t)
 
-	// Revoke Accessibility permission.
+	// Revoke Accessibility permission while a non-AI app (Finder) is frontmost.
 	mock.Permissions.Accessibility = false
-	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"}
 
-	// PTT start fails gracefully without leaving PTT stuck active.
+	// PTT start STILL activates Antigravity first (needs no AX), then fails gracefully with AX hint without sticking.
 	pttEntry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
 	if pttEntry == nil || pttEntry.OK || !strings.Contains(pttEntry.Message, "Accessibility") {
 		t.Fatalf("expected Accessibility guidance for PTT, got %+v", pttEntry)
@@ -287,8 +287,10 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	if eng.PTTActive() {
 		t.Fatalf("PTT must not remain active when HoldKeyDown fails")
 	}
+	assertMethodOrder(t, mock.RecordedCalls(), "ActivateApp", "FocusInputBox", "HoldKeyDown")
 
-	// Keystroke on Key 2 also fails gracefully with actionable Accessibility hint.
+	// Keystroke on Key 2 also activates Antigravity first, then fails gracefully with actionable Accessibility hint.
+	mock.ResetCalls()
 	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
 	if entry == nil || entry.OK {
 		t.Fatalf("expected failure without Accessibility, got %+v", entry)
@@ -296,6 +298,7 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	if !strings.Contains(entry.Message, "Accessibility") {
 		t.Fatalf("expected Accessibility guidance message, got %q", entry.Message)
 	}
+	assertMethodOrder(t, mock.RecordedCalls(), "ActivateApp", "SendShortcut")
 
 	// Focus still succeeds without Accessibility.
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureShortPress})

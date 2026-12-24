@@ -39,6 +39,7 @@ type DeviceSnapshot struct {
 	SerialNumber    string           `json:"serialNumber"`
 	BatteryLevel    int              `json:"batteryLevel"`
 	Charging        bool             `json:"charging"`
+	ConnectionHint  string           `json:"connectionHint,omitempty"`
 	Settings        HardwareSettings `json:"settings"`
 	PressedControls []int            `json:"pressedControls"`
 }
@@ -114,6 +115,7 @@ type StudioState struct {
 	GoVersion         string                 `json:"goVersion"`
 	Platform          string                 `json:"platform"`
 	Arch              string                 `json:"arch"`
+	Theme             string                 `json:"theme"`
 	RoutingMode       config.RoutingMode     `json:"routingMode"`
 	ActiveTargetID    string                 `json:"activeTargetId"`
 	FrontmostBundleID string                 `json:"frontmostBundleId"`
@@ -636,8 +638,8 @@ func (s *StudioService) GetSnapshot() StudioState {
 	}
 
 	battery := dev.BatteryPercent
-	if battery < 0 {
-		battery = 0
+	if !dev.Connected {
+		battery = -1
 	}
 	fw := dev.FirmwareVersion
 	if fw == "" {
@@ -658,6 +660,7 @@ func (s *StudioService) GetSnapshot() StudioState {
 		GoVersion:         runtime.Version(),
 		Platform:          runtime.GOOS,
 		Arch:              runtime.GOARCH,
+		Theme:             config.NormalizeTheme(cfgCopy.Theme),
 		RoutingMode:       s.targetMgr.RoutingMode(),
 		ActiveTargetID:    s.targetMgr.ActiveTargetID(),
 		FrontmostBundleID: front.BundleID,
@@ -680,6 +683,7 @@ func (s *StudioService) GetSnapshot() StudioState {
 			SerialNumber:    sn,
 			BatteryLevel:    battery,
 			Charging:        dev.Charging,
+			ConnectionHint:  dev.ConnectionHint,
 			Settings:        hwSettings,
 			PressedControls: pressed,
 		},
@@ -825,6 +829,17 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 	}
 	s.mu.Lock()
 	s.cfg.Layers = layers
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SetTheme updates and persists the studio theme ("system" | "light" | "dark").
+func (s *StudioService) SetTheme(theme string) (StudioState, error) {
+	normalized := config.NormalizeTheme(theme)
+	s.mu.Lock()
+	s.cfg.Theme = normalized
 	s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()

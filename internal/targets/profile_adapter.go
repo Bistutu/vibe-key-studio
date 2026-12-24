@@ -109,6 +109,24 @@ func (a *ProfileAdapter) FocusInputShortcut() []string {
 
 // DetectRunning checks whether the target app/process (or its local server) is running.
 func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
+	// If RequireProcess is set (e.g. CLI tools hosted inside iTerm2/Terminal like claude-code),
+	// ONLY report running when that actual CLI process (or its local API) is alive — NEVER
+	// just because a generic terminal emulator bundle is open.
+	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" {
+		if a.exec != nil {
+			running, err := a.exec.IsAppRunning(ctx, nil, []string{reqProc})
+			if err == nil && running {
+				return true, nil
+			}
+		}
+		if a.spec.Status.PollURL != "" {
+			if ok := a.probeHTTPAlive(ctx, a.spec.Status.PollURL); ok {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
 	if a.exec != nil && (len(a.spec.Match.BundleIDs) > 0 || len(a.spec.Match.ProcessNames) > 0) {
 		running, err := a.exec.IsAppRunning(ctx, a.spec.Match.BundleIDs, a.spec.Match.ProcessNames)
 		if err == nil && running {
@@ -171,6 +189,15 @@ func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) 
 func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, params map[string]any) error {
 	if a.exec == nil {
 		return errors.New("macos executor is nil")
+	}
+
+	// For CLI-hosted targets (RequireProcess != ""), do not blindly pop open a blank terminal
+	// window when the CLI process isn't running (unless explicitly asked to focus).
+	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" && action != ActionFocus {
+		running, _ := a.DetectRunning(ctx)
+		if !running {
+			return fmt.Errorf("target %q (%s) is not running", a.spec.Name, reqProc)
+		}
 	}
 
 	// Resolve smart actions against current status passed via params (or live probe fallback).
@@ -313,6 +340,15 @@ func (a *ProfileAdapter) activate(ctx context.Context) error {
 	var bundleID, appName string
 	if len(a.spec.Match.BundleIDs) > 0 {
 		bundleID = a.spec.Match.BundleIDs[0]
+		// For multi-host targets (e.g. terminal emulators), prefer a host that is already running.
+		if len(a.spec.Match.BundleIDs) > 1 && a.exec != nil {
+			for _, bid := range a.spec.Match.BundleIDs {
+				if ok, err := a.exec.IsAppRunning(ctx, []string{bid}, nil); err == nil && ok {
+					bundleID = bid
+					break
+				}
+			}
+		}
 	}
 	if len(a.spec.Match.ProcessNames) > 0 {
 		appName = a.spec.Match.ProcessNames[0]
@@ -720,7 +756,8 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 					"dev.warp.Warp-Stable",
 					"org.tabby",
 				},
-				ProcessNames: []string{"claude"},
+				ProcessNames:   []string{"claude"},
+				RequireProcess: "claude",
 			},
 			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 50},
 			Actions: map[string]config.ActionSpec{
@@ -857,7 +894,8 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Icon:        "cpu",
 			AccentColor: "#10B981",
 			Match: config.MatchRule{
-				ProcessNames: []string{"opencode"},
+				ProcessNames:   []string{"opencode"},
+				RequireProcess: "opencode",
 			},
 			Activation: config.ActivationConfig{ActivateBeforeAction: false},
 			Actions: map[string]config.ActionSpec{

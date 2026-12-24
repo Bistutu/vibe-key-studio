@@ -335,3 +335,41 @@ func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
 			sawFocus, sawIME, sawDown, sawUp, sawSend, mockExec.RecordedCalls())
 	}
 }
+
+func TestStudioService_ThemePersistenceAndDisconnectedBattery(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// Default theme should be "system"
+	if got := svc.GetSnapshot().Theme; got != config.ThemeSystem {
+		t.Fatalf("expected default theme %q, got %q", config.ThemeSystem, got)
+	}
+
+	// Switch to light via HTTP bridge
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"light"}`))
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/theme failed: %d", rec.Code)
+	}
+	var st StudioState
+	if err := json.NewDecoder(rec.Body).Decode(&st); err != nil {
+		t.Fatalf("decode theme state: %v", err)
+	}
+	if st.Theme != config.ThemeLight {
+		t.Fatalf("expected theme=light, got %q", st.Theme)
+	}
+
+	// Disconnect device -> BatteryLevel must be -1 (never misleading 0%)
+	disc, err := svc.SafeDisconnectDevice()
+	if err != nil {
+		t.Fatalf("SafeDisconnectDevice: %v", err)
+	}
+	if disc.Device.Connected {
+		t.Fatalf("expected Connected=false after SafeDisconnectDevice")
+	}
+	if disc.Device.BatteryLevel != -1 {
+		t.Fatalf("expected disconnected BatteryLevel=-1, got %d", disc.Device.BatteryLevel)
+	}
+}

@@ -43,6 +43,18 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"reply": svc.Ping(req.Message)})
 	})
 
+	mux.HandleFunc("/api/theme", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Theme string `json:"theme"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.SetTheme(req.Theme)
+		writeStateOrErr(w, st, err)
+	})
+
 	mux.HandleFunc("/api/routing-mode", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Mode string `json:"mode"`

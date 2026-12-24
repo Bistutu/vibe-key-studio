@@ -20,6 +20,7 @@ import {
   type RoutingMode,
   type StudioState,
   type TargetSummary,
+  type ThemeMode,
   type TransportMode,
 } from "../types/studio";
 import { createInitialMockState } from "./mockData";
@@ -29,6 +30,7 @@ export type BridgeMode = "mygo" | "http" | "mock";
 export interface StudioBridge {
   readonly mode: BridgeMode;
   getState(): Promise<StudioState>;
+  setTheme(theme: ThemeMode): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
@@ -85,6 +87,10 @@ class MyGoBridge implements StudioBridge {
 
   async getState(): Promise<StudioState> {
     return (await StudioService.getSnapshot()) as unknown as StudioState;
+  }
+
+  async setTheme(theme: ThemeMode): Promise<StudioState> {
+    return (await StudioService.setTheme(theme)) as unknown as StudioState;
   }
 
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
@@ -195,6 +201,9 @@ class HttpBridge implements StudioBridge {
 
   getState(): Promise<StudioState> {
     return this.request<StudioState>("/api/state");
+  }
+  setTheme(theme: ThemeMode): Promise<StudioState> {
+    return this.request<StudioState>("/api/theme", { theme });
   }
   setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return this.request<StudioState>("/api/routing-mode", { mode });
@@ -335,6 +344,11 @@ class MockBridge implements StudioBridge {
 
   async getState(): Promise<StudioState> {
     return cloneState(this.state);
+  }
+
+  async setTheme(theme: ThemeMode): Promise<StudioState> {
+    this.state.theme = theme;
+    return this.emit();
   }
 
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {

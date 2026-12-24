@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,6 +43,7 @@ type DeviceState struct {
 	PressedControls        []ControlID   `json:"pressedControls"`
 	InputMonitoringGranted bool          `json:"inputMonitoringGranted"`
 	InputMonitoringStatus  string        `json:"inputMonitoringStatus"`
+	ConnectionHint         string        `json:"connectionHint"`
 	LastError              string        `json:"lastError,omitempty"`
 	UpdatedAt              time.Time     `json:"updatedAt"`
 }
@@ -526,6 +528,8 @@ func (m *Manager) teardownTransport(sendOffline bool) {
 	m.state.Connected = false
 	m.state.DeviceOnline = false
 	m.state.SoftwareOnline = false
+	m.state.BatteryPercent = -1
+	m.state.Charging = false
 	m.state.PressedControls = []ControlID{}
 	m.state.UpdatedAt = time.Now()
 	// Unblock any pending queries.
@@ -547,6 +551,8 @@ func (m *Manager) handleConnChange(connected bool, err error) {
 	if !connected {
 		m.state.DeviceOnline = false
 		m.state.SoftwareOnline = false
+		m.state.BatteryPercent = -1
+		m.state.Charging = false
 		m.state.PressedControls = []ControlID{}
 	}
 	m.state.UpdatedAt = time.Now()
@@ -636,7 +642,22 @@ func (m *Manager) handleRawReport(raw []byte) {
 			if frame.KeyEvent != nil {
 				m.mu.Lock()
 				simulated := m.virtual != nil
+				wokeUp := !m.state.DeviceOnline
+				if wokeUp {
+					m.state.DeviceOnline = true
+					m.state.UpdatedAt = time.Now()
+				}
 				m.mu.Unlock()
+				if wokeUp {
+					// Physical key press woke a sleeping AU05 body — refresh battery/status immediately.
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+						defer cancel()
+						_, _ = m.queryOp(ctx, OpBattery)
+						_, _ = m.queryOp(ctx, OpCharging)
+						m.emitState()
+					}()
+				}
 				m.recognizer.HandleRaw(frame.KeyEvent.Control, frame.KeyEvent.Pressed, frame.KeyEvent.LogicalAction, simulated)
 			}
 		case NoticeHeartbeat:
@@ -671,10 +692,20 @@ func (m *Manager) applyReplyState(f ParsedFrame) {
 	case OpDeviceOnline:
 		if on, ok := ParseDeviceOnline(pt); ok {
 			m.state.DeviceOnline = on
+			if !on {
+				// Avoid showing stale/0% battery while the physical AU05 body is asleep.
+				m.state.BatteryPercent = -1
+				m.state.Charging = false
+			}
 		}
 	case OpBattery:
 		if pct, ok := ParseBatteryReply(pt); ok {
-			m.state.BatteryPercent = pct
+			// Guard against dongle replying 0 when AU05 body is asleep/offline.
+			if m.state.DeviceOnline || pct > 0 {
+				m.state.BatteryPercent = pct
+			} else {
+				m.state.BatteryPercent = -1
+			}
 		}
 	case OpCharging:
 		if ch, ok := ParseChargingReply(pt); ok {
@@ -793,6 +824,7 @@ func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {
 
 func (m *Manager) snapshotLocked() DeviceState {
 	cp := m.state
+	cp.ConnectionHint = computeConnectionHint(cp)
 	cp.PressedControls = append([]ControlID(nil), m.state.PressedControls...)
 	if len(m.state.NoiseReductionRaw) > 0 {
 		cp.NoiseReductionRaw = append([]uint8(nil), m.state.NoiseReductionRaw...)
@@ -801,6 +833,29 @@ func (m *Manager) snapshotLocked() DeviceState {
 		cp.LEDRaw = append([]uint8(nil), m.state.LEDRaw...)
 	}
 	return cp
+}
+
+func computeConnectionHint(st DeviceState) string {
+	if st.Mode == ModeVirtual || st.ActiveTransport == "virtual" {
+		if st.Connected {
+			return "虚拟模拟器已就绪"
+		}
+		return "虚拟模拟器已暂停"
+	}
+	lowerErr := strings.ToLower(st.LastError)
+	if strings.Contains(lowerErr, "permission denied") || strings.Contains(lowerErr, "0xe00002e2") {
+		return "需要输入监控权限"
+	}
+	if strings.Contains(lowerErr, "exclusive access") || strings.Contains(lowerErr, "0xe00002c5") {
+		return "AU05 被其他应用占用（请退出 Ulanzi Studio）"
+	}
+	if !st.Connected {
+		return "未检测到 AU05 接收器（可切换模拟器）"
+	}
+	if !st.DeviceOnline {
+		return "AU05 已休眠，按任意键唤醒"
+	}
+	return "已连接实机"
 }
 
 func (m *Manager) emitState() {

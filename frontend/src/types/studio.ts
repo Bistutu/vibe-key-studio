@@ -6,6 +6,8 @@ export type AgentStatus =
   | "done"
   | "error";
 
+export type ThemeMode = "system" | "light" | "dark";
+
 export type RoutingMode = "auto_follow" | "locked";
 
 export type KeyMode = "tap_hold" | "push_to_talk";
@@ -170,8 +172,9 @@ export interface DeviceInfo {
   firmwareVersion: string;
   hardwareVersion: string;
   serialNumber: string;
-  batteryLevel: number;
+  batteryLevel: number; // -1 when unknown/disconnected
   charging: boolean;
+  connectionHint?: string;
   settings: HardwareSettings;
   pressedControls: ControlIndex[];
 }
@@ -197,6 +200,7 @@ export interface StudioState {
   goVersion: string;
   platform: string;
   arch: string;
+  theme: ThemeMode;
   routingMode: RoutingMode;
   activeTargetId: string;
   frontmostBundleId: string;
@@ -265,38 +269,38 @@ export const STATUS_META: Record<
 > = {
   running: {
     label: "运行中",
-    dotClass: "bg-sky-400 animate-pulse",
-    badgeClass: "border-sky-500/35 bg-sky-500/15 text-sky-200",
+    dotClass: "bg-sky-500 animate-pulse",
+    badgeClass: "border-sky-500/35 bg-sky-500/12 text-sky-600 dark:text-sky-300",
     glowColor: "#38bdf8",
   },
   waiting_approval: {
     label: "等待审批",
-    dotClass: "bg-amber-400 animate-ping",
-    badgeClass: "border-amber-500/45 bg-amber-500/15 text-amber-200",
+    dotClass: "bg-amber-500 animate-ping",
+    badgeClass: "border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300",
     glowColor: "#fbbf24",
   },
   done: {
     label: "已完成",
-    dotClass: "bg-emerald-400",
-    badgeClass: "border-emerald-500/35 bg-emerald-500/15 text-emerald-200",
+    dotClass: "bg-emerald-500",
+    badgeClass: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
     glowColor: "#34d399",
   },
   idle: {
     label: "空闲待命",
     dotClass: "bg-zinc-400",
-    badgeClass: "border-zinc-700 bg-zinc-800/70 text-zinc-300",
+    badgeClass: "border-zinc-500/25 bg-zinc-500/10 text-[var(--text-secondary)]",
     glowColor: "#71717a",
   },
   error: {
     label: "运行异常",
-    dotClass: "bg-rose-400",
-    badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-200",
+    dotClass: "bg-rose-500",
+    badgeClass: "border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-300",
     glowColor: "#fb7185",
   },
   offline: {
     label: "未运行",
-    dotClass: "bg-zinc-600",
-    badgeClass: "border-zinc-800 bg-zinc-900/80 text-zinc-500",
-    glowColor: "#3f3f46",
+    dotClass: "bg-zinc-400/70",
+    badgeClass: "border-zinc-500/20 bg-zinc-500/8 text-[var(--text-muted)]",
+    glowColor: "#52525b",
   },
 };

@@ -25,6 +25,7 @@ const (
 	kCGEventLeftMouseUp       uint32 = 2
 	kCGEventMouseMoved        uint32 = 5
 	kCGEventFlagsChanged      uint32 = 12
+	kCGKeyboardEventKeycode   uint32 = 9
 	kCGMouseButtonLeft        uint32 = 0
 	kCGScrollEventUnitLine    uint32 = 1
 	kIOHIDRequestTypeListen   uint32 = 1
@@ -35,6 +36,11 @@ const (
 	kAXValueTypeCGPoint       uint32  = 1
 	kAXValueTypeCGSize        uint32  = 2
 	dictationSymbolicHotkeyKey        = "164"
+
+	activatePollInterval   = 25 * time.Millisecond
+	activatePollTimeout    = 650 * time.Millisecond
+	activateFallbackAfter  = 225 * time.Millisecond
+	activateSettleDelay    = 60 * time.Millisecond
 
 	axWalkMaxDepth  = 14
 	axWalkMaxNodes  = 400
@@ -87,6 +93,7 @@ type darwinAPIs struct {
 	cgEventCreateKeyboardEvent    func(source uintptr, virtualKey uint16, keyDown uint8) uintptr
 	cgEventSetType                func(event uintptr, eventType uint32)
 	cgEventSetFlags               func(event uintptr, flags uint64)
+	cgEventSetIntegerValueField   func(event uintptr, field uint32, value int64)
 	cgEventPost                   func(tap uint32, event uintptr)
 	cgEventCreateScrollWheelEvent func(source uintptr, units uint32, wheelCount uint32, wheel1 int32, wheel2 int32, wheel3 int32) uintptr
 	cgEventCreateMouseEvent       func(source uintptr, mouseType uint32, x, y float64, mouseButton uint32) uintptr
@@ -185,6 +192,7 @@ func (d *darwinAPIs) load() error {
 		purego.RegisterLibFunc(&d.cgEventCreateKeyboardEvent, cgLib, "CGEventCreateKeyboardEvent")
 		purego.RegisterLibFunc(&d.cgEventSetType, cgLib, "CGEventSetType")
 		purego.RegisterLibFunc(&d.cgEventSetFlags, cgLib, "CGEventSetFlags")
+		purego.RegisterLibFunc(&d.cgEventSetIntegerValueField, cgLib, "CGEventSetIntegerValueField")
 		purego.RegisterLibFunc(&d.cgEventPost, cgLib, "CGEventPost")
 		purego.RegisterLibFunc(&d.cgEventCreateMouseEvent, cgLib, "CGEventCreateMouseEvent")
 		purego.RegisterLibFunc(&d.cgEventGetLocation, cgLib, "CGEventGetLocation")
@@ -439,21 +447,78 @@ func (e *DarwinExecutor) IsAppRunning(ctx context.Context, bundleIDs []string, p
 	return false, nil
 }
 
-func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appName string) error {
-	if b := strings.TrimSpace(bundleID); b != "" {
-		if err := exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run(); err == nil {
-			return nil
-		} else if strings.TrimSpace(appName) == "" {
-			return fmt.Errorf("open -b %q: %w", b, err)
-		}
+func matchesTargetFrontmost(front FrontmostApp, bundleID string, appName string) bool {
+	if b := strings.TrimSpace(bundleID); b != "" && strings.EqualFold(strings.TrimSpace(front.BundleID), b) {
+		return true
 	}
-	if a := strings.TrimSpace(appName); a != "" {
-		if err := exec.CommandContext(ctx, "/usr/bin/open", "-a", a).Run(); err != nil {
-			return fmt.Errorf("open -a %q: %w", a, err)
-		}
+	if a := strings.TrimSpace(appName); a != "" && strings.EqualFold(strings.TrimSpace(front.Name), a) {
+		return true
+	}
+	return false
+}
+
+func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appName string) error {
+	b := strings.TrimSpace(bundleID)
+	a := strings.TrimSpace(appName)
+	if b == "" && a == "" {
+		return errors.New("ActivateApp requires bundleID or appName")
+	}
+
+	// Fast path: target is already frontmost.
+	if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
 		return nil
 	}
-	return errors.New("ActivateApp requires bundleID or appName")
+
+	var openErr error
+	if b != "" {
+		openErr = exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run()
+		if openErr != nil && a != "" {
+			openErr = exec.CommandContext(ctx, "/usr/bin/open", "-a", a).Run()
+		}
+	} else {
+		openErr = exec.CommandContext(ctx, "/usr/bin/open", "-a", a).Run()
+	}
+
+	// Actively poll FrontmostApp until the target genuinely becomes frontmost (up to 650ms).
+	// If `open -b` hasn't raised a hidden/minimized window by 225ms, fall back to AppleScript activate.
+	start := time.Now()
+	deadline := start.Add(activatePollTimeout)
+	triedAppleScript := false
+
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(activateSettleDelay):
+			}
+			return nil
+		}
+		if !triedAppleScript && time.Since(start) >= activateFallbackAfter {
+			triedAppleScript = true
+			if b != "" {
+				_, _ = e.RunAppleScript(ctx, fmt.Sprintf(`tell application id %q to activate`, b))
+			} else if a != "" {
+				_, _ = e.RunAppleScript(ctx, fmt.Sprintf(`tell application %q to activate`, a))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(activatePollInterval):
+		}
+	}
+
+	if openErr != nil {
+		if b != "" {
+			return fmt.Errorf("activate %q: %w", b, openErr)
+		}
+		return fmt.Errorf("activate %q: %w", a, openErr)
+	}
+	return nil
 }
 
 func (e *DarwinExecutor) postKeyEvent(keyCode uint16, flags uint64, down bool) error {
@@ -466,8 +531,11 @@ func (e *DarwinExecutor) postKeyEvent(keyCode uint16, flags uint64, down bool) e
 		return errors.New("CGEventCreateKeyboardEvent returned NULL")
 	}
 	defer darwinLib.cfRelease(ev)
+	if darwinLib.cgEventSetIntegerValueField != nil {
+		darwinLib.cgEventSetIntegerValueField(ev, kCGKeyboardEventKeycode, int64(keyCode))
+	}
 	if flags != 0 {
-		darwinLib.cgEventSetFlags(ev, flags)
+		darwinLib.cgEventSetFlags(ev, flags|FlagNonCoalesced)
 	}
 	darwinLib.cgEventPost(kCGHIDEventTap, ev)
 	return nil
@@ -484,10 +552,13 @@ func (e *DarwinExecutor) postFlagsChanged(keyCode uint16, flags uint64, down boo
 	}
 	defer darwinLib.cfRelease(ev)
 	darwinLib.cgEventSetType(ev, kCGEventFlagsChanged)
+	if darwinLib.cgEventSetIntegerValueField != nil {
+		darwinLib.cgEventSetIntegerValueField(ev, kCGKeyboardEventKeycode, int64(keyCode))
+	}
 	if down {
-		darwinLib.cgEventSetFlags(ev, flags)
+		darwinLib.cgEventSetFlags(ev, flags|FlagNonCoalesced)
 	} else {
-		darwinLib.cgEventSetFlags(ev, 0)
+		darwinLib.cgEventSetFlags(ev, FlagNonCoalesced)
 	}
 	darwinLib.cgEventPost(kCGHIDEventTap, ev)
 	return nil
@@ -863,7 +934,38 @@ func retainCF(cf uintptr) uintptr {
 	return cfRetainFn(cf)
 }
 
+// ListInputSourceIDs returns all enabled macOS TIS input source IDs (read-only diagnostic).
+func ListInputSourceIDs() ([]string, error) {
+	if err := darwinLib.load(); err != nil {
+		return nil, err
+	}
+	if darwinLib.tisCreateInputSourceList == nil || darwinLib.kTISPropertyInputSourceID == 0 {
+		return nil, errors.New("Carbon TIS APIs unavailable")
+	}
+	list := darwinLib.tisCreateInputSourceList(0, 1)
+	if list == 0 {
+		return nil, nil
+	}
+	defer darwinLib.cfRelease(list)
+
+	count := darwinLib.cfArrayGetCount(list)
+	out := make([]string, 0, count)
+	for i := int64(0); i < count; i++ {
+		src := darwinLib.cfArrayGetValueAtIndex(list, i)
+		if src == 0 {
+			continue
+		}
+		idRef := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceID)
+		if idStr, ok := darwinLib.goStr(idRef); ok && idStr != "" {
+			out = append(out, idStr)
+		}
+	}
+	return out, nil
+}
+
 // SelectInputSource switches macOS active input source to sourceID (e.g. "com.bytedance.inputmethod.doubaoime").
+// For InputMethodKit bundles whose parent ID isn't directly selectable (e.g. Doubao's selectable mode
+// is "com.bytedance.inputmethod.doubaoime.pinyin"), falls back to matching child modes prefixed by sourceID+".".
 func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string) error {
 	want := strings.TrimSpace(sourceID)
 	if want == "" {
@@ -885,6 +987,13 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 	}
 	defer darwinLib.cfRelease(list)
 
+	wantLower := strings.ToLower(want)
+	prefixLower := wantLower + "."
+
+	var exactMatch uintptr
+	var childMatch uintptr
+	var childID string
+
 	count := darwinLib.cfArrayGetCount(list)
 	for i := int64(0); i < count; i++ {
 		src := darwinLib.cfArrayGetValueAtIndex(list, i)
@@ -892,12 +1001,31 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 			continue
 		}
 		idRef := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceID)
-		if idStr, ok := darwinLib.goStr(idRef); ok && strings.EqualFold(idStr, want) {
-			if status := darwinLib.tisSelectInputSource(src); status != 0 {
-				return fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", want, status)
-			}
-			return nil
+		idStr, ok := darwinLib.goStr(idRef)
+		if !ok || idStr == "" {
+			continue
 		}
+		lower := strings.ToLower(idStr)
+		if lower == wantLower {
+			exactMatch = src
+		} else if childMatch == 0 && strings.HasPrefix(lower, prefixLower) {
+			childMatch = src
+			childID = idStr
+		}
+	}
+
+	if exactMatch != 0 {
+		if status := darwinLib.tisSelectInputSource(exactMatch); status == 0 {
+			return nil
+		} else if childMatch == 0 {
+			return fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", want, status)
+		}
+	}
+	if childMatch != 0 {
+		if status := darwinLib.tisSelectInputSource(childMatch); status != 0 {
+			return fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", childID, status)
+		}
+		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
 }

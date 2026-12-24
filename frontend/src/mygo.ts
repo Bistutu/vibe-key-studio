@@ -73,6 +73,7 @@ export interface DeviceSnapshot {
   serialNumber: string;
   batteryLevel: number;
   charging: boolean;
+  connectionHint?: string;
   settings: HardwareSettings;
   pressedControls: number[];
 }
@@ -164,6 +165,7 @@ export interface StudioState {
   goVersion: string;
   platform: string;
   arch: string;
+  theme: string;
   routingMode: RoutingMode;
   activeTargetId: string;
   frontmostBundleId: string;
@@ -239,6 +241,8 @@ export const StudioService = {
   setLockedTarget: bind<[string], StudioState>("StudioService.SetLockedTarget", (targetID: string) => [targetID]),
   /** SetRoutingMode switches between "auto_follow" and "locked". */
   setRoutingMode: bind<[string], StudioState>("StudioService.SetRoutingMode", (mode: string) => [mode]),
+  /** SetTheme updates and persists the studio theme ("system" | "light" | "dark"). */
+  setTheme: bind<[string], StudioState>("StudioService.SetTheme", (theme: string) => [theme]),
   /** SetTransportMode switches AU05 between "auto", "hardware", and "virtual". */
   setTransportMode: bind<[string], StudioState>("StudioService.SetTransportMode", (mode: string) => [mode]),
   /** SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine. */

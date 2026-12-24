@@ -20,11 +20,12 @@ var (
 
 // CoreGraphics CGEventFlags modifier masks and device-specific left/right masks (IOLLEvent.h).
 const (
-	FlagShift       uint64 = 0x00020000 // kCGEventFlagMaskShift
-	FlagControl     uint64 = 0x00040000 // kCGEventFlagMaskControl
-	FlagAlternate   uint64 = 0x00080000 // kCGEventFlagMaskAlternate (Option)
-	FlagCommand     uint64 = 0x00100000 // kCGEventFlagMaskCommand
-	FlagSecondaryFn uint64 = 0x00800000 // kCGEventFlagMaskSecondaryFn
+	FlagNonCoalesced uint64 = 0x00000100 // kCGEventFlagMaskNonCoalesced
+	FlagShift        uint64 = 0x00020000 // kCGEventFlagMaskShift
+	FlagControl      uint64 = 0x00040000 // kCGEventFlagMaskControl
+	FlagAlternate    uint64 = 0x00080000 // kCGEventFlagMaskAlternate (Option)
+	FlagCommand      uint64 = 0x00100000 // kCGEventFlagMaskCommand
+	FlagSecondaryFn  uint64 = 0x00800000 // kCGEventFlagMaskSecondaryFn
 
 	DeviceMaskLeftCtrl   uint64 = 0x00000001 // NX_DEVICELCTLKEYMASK
 	DeviceMaskLeftShift  uint64 = 0x00000002 // NX_DEVICELSHIFTKEYMASK

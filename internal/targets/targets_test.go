@@ -40,11 +40,17 @@ func TestBuiltinPresetShortcutsValid(t *testing.T) {
 			}
 		}
 		// Execute focus & stop against mock executor to confirm no runtime error.
+		if a.MatchRule().RequireProcess != "" {
+			execMock.RunningApps[a.MatchRule().RequireProcess] = true
+		}
 		if err := a.ExecuteAction(ctx, ActionFocus, nil); err != nil {
 			t.Errorf("builtin %s focus failed: %v", a.ID(), err)
 		}
 		if err := a.ExecuteAction(ctx, ActionStop, nil); err != nil {
 			t.Errorf("builtin %s stop failed: %v", a.ID(), err)
+		}
+		if a.MatchRule().RequireProcess != "" {
+			delete(execMock.RunningApps, a.MatchRule().RequireProcess)
 		}
 	}
 }
@@ -533,5 +539,81 @@ func TestFocusInputHintsAndExecution(t *testing.T) {
 	}
 	if !foundFocusCall {
 		t.Fatalf("expected FocusInputBox call on MockExecutor, got %+v", mock.RecordedCalls())
+	}
+}
+
+func TestClaudeCodeNoFalseHijackWithBareITerm2(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	// Bare iTerm2 is running and frontmost, WITHOUT claude process running!
+	mock.RunningApps["com.googlecode.iterm2"] = true
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}
+
+	mgr := NewTargetManager(nil, mock)
+	// Register a mock Antigravity target (like engine does) plus all built-in presets.
+	mgr.Register(NewProfileAdapter(config.ProfileSpec{
+		Version: 1,
+		ID:      "antigravity",
+		Name:    "Antigravity",
+		Match:   config.MatchRule{BundleIDs: []string{"com.google.antigravity"}, ProcessNames: []string{"Antigravity"}},
+		Actions: map[string]config.ActionSpec{"focus": {Type: "activate"}},
+	}, "builtin", AdapterCaps{}, mock))
+	mgr.RegisterBuiltinPresets()
+
+	ctx := context.Background()
+	mgr.PollOnce(ctx)
+
+	// 1. claude-code must NOT report running when only iTerm2 is open.
+	var claudeInfo *TargetInfo
+	for _, info := range mgr.ListTargets(ctx) {
+		if info.ID == "claude-code" {
+			cp := info
+			claudeInfo = &cp
+		}
+	}
+	if claudeInfo == nil {
+		t.Fatalf("claude-code target missing")
+	}
+	if claudeInfo.Running {
+		t.Fatalf("expected claude-code Running=false when only iTerm2 is open without claude process")
+	}
+
+	// 2. Initial target & HandleFrontmostApp(iTerm2) must NOT switch to claude-code; stays antigravity!
+	if got := mgr.ActiveTargetID(); got != "antigravity" {
+		t.Fatalf("expected initial target antigravity, got %q", got)
+	}
+	if got := mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}); got != "antigravity" {
+		t.Fatalf("expected bare iTerm2 NOT to hijack to claude-code, got %q", got)
+	}
+
+	// 3. Running ActionSend on claude-code while claude isn't running must NOT pop open iTerm2!
+	claudeAdapter, _ := mgr.Get("claude-code")
+	mock.ResetCalls()
+	if err := claudeAdapter.ExecuteAction(ctx, ActionSend, nil); err == nil {
+		t.Fatalf("expected error executing non-focus action on claude-code when claude is not running")
+	}
+	for _, call := range mock.RecordedCalls() {
+		if call.Method == "ActivateApp" {
+			t.Fatalf("bare claude-code action must not pop open iTerm2; got ActivateApp(%v)", call.Args)
+		}
+	}
+
+	// 4. Smart initial target prefers actually-running GUI AI app (e.g. t3-code when antigravity isn't running).
+	mock.RunningApps["com.t3tools.t3code"] = true
+	mgr.PollOnce(ctx)
+	if got := mgr.ActiveTargetID(); got != "t3-code" {
+		t.Fatalf("expected smart initial target to pick running GUI app t3-code, got %q", got)
+	}
+
+	// 5. Clicking Vibe Key Studio itself keeps the sticky target unchanged!
+	if got := mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"}); got != "t3-code" {
+		t.Fatalf("expected Vibe Key Studio frontmost to keep sticky t3-code, got %q", got)
+	}
+
+	// 6. Once claude process IS actually running, frontmost iTerm2 DOES auto-follow to claude-code!
+	mock.RunningApps["claude"] = true
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}
+	mgr.PollOnce(ctx)
+	if got := mgr.ActiveTargetID(); got != "claude-code" {
+		t.Fatalf("expected auto-follow to claude-code when claude process IS running in iTerm2, got %q", got)
 	}
 }

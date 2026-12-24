@@ -40,6 +40,17 @@ func main() {
 	access := au05.CheckHIDAccess()
 	fmt.Printf("macOS Input Monitoring access: granted=%v status=%s\n", access.Granted, access.Status)
 
+	devs, err := au05.ListMatchingHIDDevices(au05.VendorID)
+	if err != nil {
+		fmt.Printf("IOKit HID enumeration note: %v\n", err)
+	} else {
+		fmt.Printf("Detected Ulanzi HID interfaces (VID=0x%04X): %d\n", au05.VendorID, len(devs))
+		for i, d := range devs {
+			fmt.Printf("  [%d] VID=0x%04X PID=0x%04X UsagePage=0x%04X Usage=0x%04X Product=%q MaxIn=%d MaxOut=%d\n",
+				i, d.VendorID, d.ProductID, d.PrimaryUsagePage, d.PrimaryUsage, d.Product, d.MaxInputReport, d.MaxOutputReport)
+		}
+	}
+
 	tr := au05.NewIOKitTransport()
 
 	var (

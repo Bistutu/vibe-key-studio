@@ -258,6 +258,7 @@ export function createInitialMockState(): StudioState {
     goVersion: "go1.27.5 (standalone mock)",
     platform: "darwin",
     arch: "arm64",
+    theme: "system",
     routingMode: "auto_follow",
     activeTargetId: "antigravity",
     frontmostBundleId: "com.google.antigravity",
@@ -293,6 +294,7 @@ export function createInitialMockState(): StudioState {
       serialNumber: "AU05-SIM-2026",
       batteryLevel: 86,
       charging: false,
+      connectionHint: "虚拟模拟器已就绪",
       settings: {
         standbySec: 300,
         sleepSec: 3600,

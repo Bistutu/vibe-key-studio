@@ -58,40 +58,40 @@ function handleSave(profile: CustomProfileInput) {
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- Toolbar -->
-    <section class="flex flex-wrap items-center justify-between gap-3">
+  <div class="space-y-4">
+    <!-- Compact Toolbar -->
+    <section class="flex flex-wrap items-center justify-between gap-2.5">
       <div class="flex flex-wrap items-center gap-2">
         <input
           v-model="search"
           type="search"
-          placeholder="搜索 AI 应用或 Bundle ID..."
-          class="w-64 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-400 focus:outline-none"
+          placeholder="搜索应用或 Bundle ID..."
+          class="studio-input w-52 rounded-xl px-3 py-1.5 text-xs placeholder:text-[var(--text-muted)]"
         />
-        <div class="flex rounded-xl border border-white/10 bg-zinc-900/70 p-0.5 text-xs">
+        <div class="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
           <button
             type="button"
             class="rounded-lg px-2.5 py-1 transition"
-            :class="filterMode === 'all' ? 'bg-white/10 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'"
+            :class="filterMode === 'all' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
             @click="filterMode = 'all'"
           >
-            全部 ({{ state.targets.length }})
+            全部 {{ state.targets.length }}
           </button>
           <button
             type="button"
             class="rounded-lg px-2.5 py-1 transition"
-            :class="filterMode === 'running' ? 'bg-white/10 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'"
+            :class="filterMode === 'running' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
             @click="filterMode = 'running'"
           >
-            运行中 ({{ state.targets.filter((t) => t.running).length }})
+            运行中 {{ state.targets.filter((t) => t.running).length }}
           </button>
           <button
             type="button"
             class="rounded-lg px-2.5 py-1 transition"
-            :class="filterMode === 'custom' ? 'bg-white/10 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'"
+            :class="filterMode === 'custom' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
             @click="filterMode = 'custom'"
           >
-            自定义 ({{ state.targets.filter((t) => t.kind === 'custom').length }})
+            自定义 {{ state.targets.filter((t) => t.kind === 'custom').length }}
           </button>
         </div>
       </div>
@@ -99,54 +99,53 @@ function handleSave(profile: CustomProfileInput) {
       <button
         type="button"
         data-testid="add-custom-app-btn"
-        class="rounded-xl bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400 transition"
+        class="whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] transition"
         @click="openCreateModal"
       >
         + 添加自定义应用
       </button>
     </section>
 
-    <!-- Target Cards Grid -->
-    <section class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" data-testid="targets-grid">
+    <!-- Responsive Clean Grid -->
+    <section class="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3" data-testid="targets-grid">
       <article
         v-for="target in filteredTargets"
         :key="target.id"
         :data-testid="`target-card-${target.id}`"
-        class="flex flex-col justify-between rounded-2xl border p-4 transition-all"
+        class="studio-card flex flex-col justify-between rounded-2xl p-4 transition-all"
         :class="
           state.activeTargetId === target.id
-            ? 'border-indigo-400/60 bg-indigo-500/8 shadow-[0_0_24px_rgba(99,102,241,0.12)]'
-            : 'border-white/8 bg-zinc-900/55 hover:border-white/15'
+            ? '!border-[var(--accent-border)] ring-1 ring-[var(--accent-border)]'
+            : ''
         "
       >
         <div>
-          <!-- Card Header -->
           <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2.5 min-w-0">
+            <div class="flex min-w-0 items-center gap-2.5">
               <span
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white shadow-inner"
+                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
                 :style="{ backgroundColor: target.accentColor }"
               >
                 {{ target.name.slice(0, 2).toUpperCase() }}
               </span>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
-                  <h3 class="truncate text-sm font-semibold text-zinc-100">{{ target.name }}</h3>
+                  <h3 class="truncate text-sm font-semibold text-[var(--text-primary)]">{{ target.name }}</h3>
                   <span
                     v-if="target.kind === 'custom'"
-                    class="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-medium text-violet-200"
+                    class="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]"
                   >
                     自定义
                   </span>
                 </div>
-                <div class="truncate font-mono text-[11px] text-zinc-500">
+                <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
                   {{ target.bundleIds[0] || target.processNames[0] || target.id }}
                 </div>
               </div>
             </div>
 
             <span
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
               :class="STATUS_META[target.status].badgeClass"
             >
               <span class="h-1.5 w-1.5 rounded-full" :class="STATUS_META[target.status].dotClass" />
@@ -154,53 +153,20 @@ function handleSave(profile: CustomProfileInput) {
             </span>
           </div>
 
-          <!-- Status detail & badges -->
-          <p class="mt-3 line-clamp-2 min-h-[2.25rem] text-xs text-zinc-400">
-            {{ target.statusDetail || (target.running ? "运行中，等待按键触发" : "应用当前未运行") }}
+          <p class="mt-2.5 line-clamp-2 min-h-[2rem] text-xs text-[var(--text-secondary)]">
+            {{ target.statusDetail || (target.running ? "运行中，等待按键触发" : "未运行") }}
           </p>
-
-          <div class="mt-2 flex flex-wrap gap-1.5">
-            <span
-              class="rounded-md border px-1.5 py-0.5 text-[10px]"
-              :class="
-                target.running
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-white/8 bg-zinc-900 text-zinc-500'
-              "
-            >
-              {{ target.running ? "已运行" : "未运行" }}
-            </span>
-            <span
-              v-if="target.capabilities.hooks"
-              class="rounded-md border border-white/8 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400"
-            >
-              Hooks
-            </span>
-            <span
-              v-if="target.capabilities.localApi"
-              class="rounded-md border border-white/8 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400"
-            >
-              Local API
-            </span>
-            <span
-              v-if="target.capabilities.builtinDictation"
-              class="rounded-md border border-white/8 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-400"
-            >
-              原生语音
-            </span>
-          </div>
         </div>
 
-        <!-- Actions Footer -->
-        <div class="mt-4 flex flex-wrap items-center gap-1.5 border-t border-white/8 pt-3">
+        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-3">
           <button
             type="button"
             :data-testid="`target-lock-${target.id}`"
-            class="rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition"
+            class="rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
             :class="
               state.activeTargetId === target.id && state.routingMode === 'locked'
-                ? 'bg-indigo-500 text-white'
-                : 'border border-white/10 bg-zinc-900 text-zinc-200 hover:border-indigo-400/50'
+                ? 'bg-[var(--accent)] text-white'
+                : 'studio-btn-secondary'
             "
             @click="emit('lockTarget', target.id)"
           >
@@ -208,23 +174,23 @@ function handleSave(profile: CustomProfileInput) {
           </button>
           <button
             type="button"
-            class="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 transition"
+            class="studio-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
             @click="emit('focusTarget', target.id)"
           >
-            立即聚焦
+            聚焦
           </button>
           <button
             type="button"
-            class="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 transition"
+            class="studio-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
             @click="emit('testAction', target.id, 'voice_toggle')"
           >
-            测试动作
+            测试
           </button>
 
           <div v-if="target.kind === 'custom'" class="ml-auto flex items-center gap-1">
             <button
               type="button"
-              class="rounded-lg px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+              class="rounded-lg px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
               @click="openEditModal(target)"
             >
               编辑
@@ -232,7 +198,7 @@ function handleSave(profile: CustomProfileInput) {
             <button
               type="button"
               :data-testid="`target-delete-${target.id}`"
-              class="rounded-lg px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
+              class="rounded-lg px-2 py-1 text-[11px] text-rose-500 hover:bg-rose-500/10"
               @click="emit('deleteProfile', target.id)"
             >
               删除
