@@ -188,7 +188,7 @@ type StudioService struct {
 // NewStudioService constructs a fully wired StudioService (call Start to activate servers/HID/polling).
 func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 	if opts.Version == "" {
-		opts.Version = "0.1.0"
+		opts.Version = Version
 	}
 
 	configDir := opts.ConfigDir

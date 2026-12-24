@@ -1,89 +1,202 @@
+<div align="center">
+
+<img src="./assets/icon.svg" alt="Vibe Key Studio" width="92" />
+
 # Vibe Key Studio
 
-**Vibe Key Studio** is a pure-Go (`CGO_ENABLED=0`) macOS desktop application built with [`egoist/mygo`](https://github.com/egoist/mygo) and Vue 3 + Tailwind CSS to control AI coding assistants using the **Ulanzi AU05 Vibe Key** (3 low-profile mechanical keys + rotary encoder knob + status LED + 2.4G USB-C dongle).
+**用 Ulanzi AU05 Vibe Key 硬件旋钮与三键，丝滑掌控你的所有 AI 编程助手。**
 
-It runs as a lightweight macOS menu-bar accessory + studio window with zero Ulanzi Studio dependency, speaking the AU05 TEA-encrypted Vendor HID protocol directly over macOS `IOKit.framework` via `github.com/ebitengine/purego`.
+纯 Go（`CGO_ENABLED=0`）原生 macOS 菜单栏控制中心，直连 AU05 硬件 HID 协议，无需安装 Ulanzi Studio。
 
----
+[![CI](https://github.com/Bistutu/vibe-key-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Bistutu/vibe-key-studio/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Bistutu/vibe-key-studio?include_prereleases&label=Release)](https://github.com/Bistutu/vibe-key-studio/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
+[![Go Pure](https://img.shields.io/badge/Go-CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white)](./go.mod)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111827?logo=apple&logoColor=white)](https://github.com/Bistutu/vibe-key-studio/releases)
 
-## Key Features
+[功能特性](#功能特性) · [安装下载](#下载与安装) · [豆包按住说话](#豆包语音按住说话-ptt) · [支持的 AI 应用](#支持的-ai-应用与自定义扩展) · [本地开发](#本地开发与构建) · [English](./README_EN.md)
 
-- **Direct Pure-Go AU05 HID Driver (`internal/au05`)**:
-  - Targets Ulanzi AU05 (`VID 0xFFF1`, `PID 0x00DD`, Vendor Interface 3 `Usage Page 0xFFFC`, Report `0x55`) via `purego` + `IOKit` / `CoreFoundation` (`CGO_ENABLED=0`).
-  - Full 32-round TEA/ECB framing, Software Online (`01 01 10 00 03`) handoff, 1 Hz Studio heartbeat (`06 01 23 00 01`), synchronous Software Offline (`01 01 10 00 00`) on exit/disconnect, telemetry queries, safe read-before-write device settings, and a built-in **Virtual Simulator** (`VirtualTransport`) when hardware is unplugged.
-  - Built-in gesture recognizer: Short Press, Long Press (≥450ms), and rotary CW/CCW pulses.
-- **Doubao Voice Input Push-to-Talk (按住说话) & 3-Tier Auto-Focus Input Box**:
-  - Layer 1 Key 1 defaults to `push_to_talk` mode triggering **Right Option (`right_opt`)** via pure-Go `CoreGraphics` `kCGEventFlagsChanged` (fully configurable: Left Option, Right Command, Fn/Globe, or custom combo).
-  - **3-Tier Auto-Focus**: Tier 0 (`0ms` fast path when cursor is already in a text box or terminal) → Tier 1 (app-native chat focus shortcut for Cursor/Windsurf/Zed) → Tier 2 (pure-Go `AXUIElement` with `AXManualAccessibility=true` locating the bottom-most wide editable `AXTextArea` in Electron apps like Antigravity, Codex/ChatGPT, T3 Code, with cursor-restoring center-click fallback).
-  - Optional automatic Doubao IME switching (`com.bytedance.inputmethod.doubaoime` via `Carbon` `TISSelectInputSource`), optional auto-send (`Return`) on release, and safety release watchdog (auto-releases on timeout, layer switch, disconnect, or quit so modifiers never stick).
-- **Context-Smart 3-Layer Control Engine (`internal/engine`)**:
-  - **Layer 1 (活跃 Agent)**: Key 1 Push-to-Talk (Doubao Voice Input, default Right Option); Key 2 Smart Confirm (`approve` when `waiting_approval`, else `send`) / Focus; Key 3 Smart Cancel (`reject` when `waiting_approval`, `stop` when `running`, else `new_chat`) / New Chat; Knob Scroll / Focus / Next Layer.
-  - **Layer 2 (应用与会话切换)**: One-tap focus & lock for Antigravity / Codex, Quick Switcher (`⌘K`), Auto-Follow toggle, Knob target cycling.
-  - **Layer 3 (工作区效率)**: Sidebar (`⌘B`), Terminal (`⌘J`), Command Palette (`⌘⇧P`), Diff & Mode toggles.
-- **Unified AI Target Adapters & Custom Extensibility (`internal/targets`, `internal/config`)**:
-  - **Built-in rich & preset targets**: **Antigravity** (`com.google.antigravity`), **Codex** (`com.openai.codex` / `ChatGPT.app`), **Claude Desktop** (`com.anthropic.claudefordesktop`), **T3 Code** (`com.t3tools.t3code`, including read-only SQLite state probe), **Claude Code (CLI)**, **Cursor**, **Windsurf**, **Zed**, and **OpenCode**.
-  - **Auto-Follow Active App** (sticky to last-matched AI app) + **Locked Target** mode.
-  - **Custom App Profiles**: Add any app (ChatGPT, Gemini, Qoder, DeepSeek Harness, etc.) right from the UI (`~/.config/vibe-key-studio/profiles/*.json`) with `activate`, `shortcut`, `scroll`, `applescript`, `cli`, `http`, `url`, `dictation`, or `sequence` actions.
-- **Real-Time Status Hooks (`127.0.0.1:17865`)**:
-  - Built-in loopback webhook receiver (`POST /v1/hook/{targetId}` returning fail-open `200 {}`).
-  - Idempotent 1-click Hook Installers (with automatic timestamped `.bak` backups) for Antigravity (`~/.gemini/config/hooks.json`), Codex (`~/.codex/hooks.json`), Claude Code (`~/.claude/settings.json`), and Cursor (`~/.cursor/hooks.json`).
-- **macOS Native Automation (`internal/macos`)**:
-  - Pure-Go `CoreGraphics` (`CGEvent`) keystrokes & smooth scrolling, `ApplicationServices` Accessibility checks, `lsappinfo` frontmost detection, and graceful permission degradation when Accessibility isn't granted yet.
+</div>
 
 ---
 
-## Development & Build
+## 界面预览
 
-### Prerequisites
-- Go `1.27.3+` (`go.mod` specifies `toolchain go1.27.5`)
-- Node.js `22+` and `npm`
-- macOS 13+ (Apple Silicon or Intel)
+支持 **浅色 / 深色 / 跟随系统** 三态主题，极简 Apple / Raycast 风格，默认 `1120×740` 窗口无横向截断：
 
-### Common Commands
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/deck-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/images/deck-light.png" />
+    <img src="./docs/images/deck-light.png" alt="Vibe Key Studio Deck 总览" width="900" />
+  </picture>
+</p>
+
+<details>
+<summary>展开查看浅色模式、深色模式与 AI 目标管理截图</summary>
+
+<table>
+  <tr>
+    <td><img src="./docs/images/deck-light.png" alt="浅色模式 Deck 总览" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="深色模式 Deck 总览" /></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="./docs/images/targets-light.png" alt="AI 目标与自定义应用扩展" width="760" /></td>
+  </tr>
+</table>
+
+</details>
+
+---
+
+## 功能特性
+
+- **纯 Go 直连 AU05 硬件 HID（零 Ulanzi Studio 依赖）**
+  - 通过 `purego` 直接调用 macOS `IOKit.framework` 精准打开 AU05 Vendor Interface 3（`VID 0xFFF1` / `PID 0x00DD` / `Usage Page 0xFFFC` / Report `0x55`），不与系统键盘驱动抢占 Interface 2。
+  - 完整实现 32 轮 TEA/ECB 加解密、`Software Online` 接管、1 Hz 心跳保活、退出/安全断开时同步归还 `Software Offline` 离线预设，以及内置 **虚拟模拟器**（未插接收器也能完整调试与测试）。
+- **豆包语音输入法「按住说话 (PTT)」+ 3 层自动聚焦输入框**
+  - Layer 1 Key 1 默认即为 **按住说话（Push-to-Talk）**，默认触发 **右 Option (`right_opt`)**，自由可配为左 Option、右 Command、Fn/Globe 或任意自定义组合键。
+  - 自动 3 层聚焦聊天输入框：已在输入框/终端 `0ms` 直通 → 应用原生聚焦快捷键 → Electron `AXUIElement`（`AXManualAccessibility`）智能定位底部编辑框；支持可选自动切到豆包输入法与松开自动回车发送，内置防卡键安全看门狗。
+- **9 款主流 AI 编程助手开箱即用 + 零代码自定义扩展**
+  - 内置 **Antigravity**、**Codex**、**Claude Desktop**、**T3 Code**、**Claude Code (CLI)**、**Cursor**、**Windsurf**、**Zed**、**OpenCode**。
+  - 支持 **自动跟随前景 AI 应用**（切到 Finder / 浏览器 / Studio 自身时自动粘滞上次 AI 目标）或 **手动锁定 / 旋钮切换目标**。
+  - 可在 UI 中一键添加任意应用（如 ChatGPT、Gemini、Qoder、DeepSeek Harness 等），无需写代码。
+- **本地 Hooks 实时状态同步 & 情境感知按键**
+  - 内置仅监听本机回环 `127.0.0.1:17865` 的 Hook 接收器（fail-open 返回 `200 {}`，永不阻塞 Agent），提供 Antigravity、Codex、Claude Code、Cursor 一键安装（修改前自动创建 `.bak` 备份，幂等合并、绝不覆盖原有配置）。
+  - 按键根据实时 Agent 状态自动切换行为：**确认键**在 `waiting_approval` 时执行**批准**、其余状态执行**发送**；**取消键**在审批时**拒绝**、生成中**打断**、空闲时**新建对话**。
+- **极简浅色 / 深色 / 跟随系统主题 & 菜单栏常驻**
+  - 随 macOS 菜单栏常驻，关闭窗口自动隐藏至托盘，内置系统权限健康检测与引导横幅。
+
+---
+
+## 下载与安装
+
+### 1. 从 GitHub Releases 下载
+
+前往 [Releases 页面](https://github.com/Bistutu/vibe-key-studio/releases) 下载对应芯片架构的安装包：
+
+| Mac 芯片架构 | 推荐安装包 | 备选压缩包 |
+| :--- | :--- | :--- |
+| **Apple Silicon (M1 / M2 / M3 / M4)** | `Vibe-Key-Studio-<version>-darwin-arm64.dmg` | `Vibe-Key-Studio-<version>-darwin-arm64.zip` |
+| **Intel Mac (x86_64)** | `Vibe-Key-Studio-<version>-darwin-amd64.dmg` | `Vibe-Key-Studio-<version>-darwin-amd64.zip` |
+
+将 **Vibe Key Studio.app** 拖入 `/Applications`（应用程序）即可。
+
+### 2. macOS 首次打开提示处理（Ad-hoc 签名说明）
+
+开源社区版默认使用 ad-hoc 签名（未经过 Apple 公证）。若首次双击提示「已损坏」或「无法验证开发者」，请运行一次以下命令移除隔离属性后再打开：
 
 ```bash
-# Install frontend dependencies
-npm --prefix frontend install
-
-# Regenerate typed TypeScript bindings (frontend/src/mygo.ts)
-CGO_ENABLED=0 go tool mygo generate
-
-# Build frontend production bundle (typecheck + Vite + Tailwind v4)
-npm --prefix frontend run build
-
-# Run Go vet & all unit/integration tests (CGO_ENABLED=0)
-CGO_ENABLED=0 go vet ./...
-CGO_ENABLED=0 go test -count=1 ./...
-
-# Launch live development app
-CGO_ENABLED=0 go tool mygo dev
-
-# Build self-contained macOS .app bundle (outputs under build/darwin-arm64/Vibe Key Studio.app)
-CGO_ENABLED=0 go tool mygo build -skip-dmg
-# Or build both .app and .dmg installer (requires hdiutil disk image mounting)
-CGO_ENABLED=0 go tool mygo build
+xattr -cr "/Applications/Vibe Key Studio.app"
 ```
 
-### Headless HTTP/SSE Bridge Mode (for E2E / Automation)
+### 3. 授予 macOS 系统权限
 
-```bash
-VIBE_KEY_MOCK_MACOS=1 VIBE_KEY_CONFIG_DIR=/tmp/vk-test VIBE_KEY_TRANSPORT=virtual \
-  CGO_ENABLED=0 go run . --headless-bridge 127.0.0.1:17866
+- **辅助功能（Accessibility，推荐开启）**：用于发送快捷键、豆包右 Option 按住/松开事件、旋钮平滑滚动以及 `AXUIElement` 自动聚焦聊天输入框。打开应用后可直接点击顶部横幅「立即授权」或「打开系统设置」。
+- **输入监控（Input Monitoring，按需）**：Vibe Key Studio 仅打开 Vendor HID Interface 3，如系统提示输入监控权限，在「状态与权限」页点击跳转授予即可。
+
+> **隐私说明**：未授予辅助功能权限时，AU05 硬件连接、Hooks 实时状态监控、窗口聚焦与自定义 CLI/HTTP 动作仍可正常工作。详见 [SECURITY.md](./SECURITY.md)。
+
+---
+
+## 豆包语音按住说话 (PTT)
+
+1. 在 **豆包输入法** 设置中将语音快捷键保持为 **右 Option**（或任意你喜欢的快捷键）。
+2. 在 Vibe Key Studio **Deck 总览** 选中 **K1 按住说话 (豆包)**，可按需调整：
+   - **触发热键**：默认 `右 Option (right_opt)`，支持 `左 Option`、`右 Command`、`Fn / Globe` 或自定义组合键。
+   - **自动聚焦聊天输入框**：默认开启（Tier 0 已在输入框 `0ms` 直通 → Tier 1 应用快捷键 → Tier 2 Electron `AXUIElement` 定位底部输入区）。
+   - **松开后自动回车发送**：可选开启并调节延迟（默认 `260ms`）。
+   - **按下时自动切到豆包输入法**：可选开启（通过 Carbon `TISSelectInputSource` 自动激活 `com.bytedance.inputmethod.doubaoime` 及其拼音子模式）。
+3. 按住 AU05 Key 1 说话，松开即自动上屏；切换层、断连、超时（默认 60s）或退出应用均会自动释放修饰键，杜绝卡键。
+
+---
+
+## 支持的 AI 应用与自定义扩展
+
+| 应用 | Bundle ID / 识别方式 | 状态信号来源 | 特色能力 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity** | `com.google.antigravity` | Global Hooks (`~/.gemini/config/hooks.json`) + Transcript JSONL | 原生语音 `⌃M`、审批 `⌥↩`、打断 `⌘.`/`Esc`、AX 自动聚焦 |
+| **Codex** | `com.openai.codex` (`ChatGPT.app`) | Global Hooks (`~/.codex/hooks.json`) + Rollout JSONL + 可选 Bridge | 兼容内置 `codex-cli`、审批/发送/打断、AX 自动聚焦 |
+| **Claude Desktop** | `com.anthropic.claudefordesktop` | Code Tab 共享 `~/.claude/settings.json` Hooks | 覆盖 Chat / Code Tab / Cowork |
+| **T3 Code** | `com.t3tools.t3code` | 只读 SQLite (`~/.t3/userdata/statev2.sqlite`) + `:3773` | 内置听写 `⌘⇧D`、线程切换 `⌘⇧[`/`⌘⇧]`、Diff `⌘D` |
+| **Claude Code (CLI)** | `claude` 进程 + 终端宿主 | 原生异步 HTTP Hooks (`~/.claude/settings.json`) | 仅在 `claude` 实际运行时激活，绝不误劫持空闲 iTerm2 |
+| **Cursor** | `com.todesktop.230313mzl4w4u92` | `~/.cursor/hooks.json` | Composer `⌘I`、聚焦对话 `⌘L`、一键接收 `⌘↩`/拒绝 `⌘⌫` |
+| **Windsurf** | `com.codeium.windsurf` | `~/.codeium/windsurf/hooks.json` | Cascade `⌘L`、提交 `⌘↩`、拒绝 `⌘⌫` |
+| **Zed** | `dev.zed.Zed` | 进程 / 前景识别 | Agent Panel `⌃⇧A`、Diff Review `⌃⇧R` |
+| **OpenCode** | `opencode` 进程 / `:4096` | 本地 HTTP API (`127.0.0.1:4096`) | 终端 & 后台服务双模式 |
+| **自定义应用** | 任意 Bundle ID / 进程名 | 本地 Webhook `/v1/hook/<id>` / HTTP 轮询 | UI 零代码创建，支持快捷键 / AppleScript / CLI / HTTP / 组合动作 |
+
+---
+
+## 默认 3 层键位布局
+
+| 层级 | Key 1（上） | Key 2（中） | Key 3（下） | 旋钮（旋转 / 按下 / 长按） |
+| :--- | :--- | :--- | :--- | :--- |
+| **Layer 1 · 助手** | **按住说话（豆包 PTT）** | 智能确认（审批批准 / 否则发送） · 长按聚焦 | 智能取消（审批拒绝 / 生成打断 / 空闲新建） · 长按新建 | 上下滚动 / 聚焦目标 / 切换下一层 |
+| **Layer 2 · 切换** | 聚焦 Antigravity · 长按锁定 | 聚焦 Codex · 长按锁定 | 快捷会话切换 `⌘K` · 长按切换自动跟随 | 切换上/下目标 / 确认 / 切换下一层 |
+| **Layer 3 · 工作区** | 切换侧边栏 `⌘B` · 长按 Diff | 切换终端 `⌘J` · 长按切换模式 | 命令面板 `⌘⇧P` · 长按新建对话 | 上下滚动 / 聚焦目标 / 返回 Layer 1 |
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    HW["Ulanzi AU05<br/>Vendor HID 0xFFFC / 0x55"] <-->|TEA 32-round + purego IOKit| AU05["internal/au05<br/>Manager & Simulator"]
+    AU05 -->|InputEvent / GestureDown-Up| ENG["internal/engine<br/>3-Layer ActionEngine + PTT"]
+    HOOKS["AI Tool Hooks<br/>127.0.0.1:17865"] -->|POST /v1/hook/target| TGT["internal/targets<br/>TargetManager & Profiles"]
+    CFG["~/.config/vibe-key-studio<br/>config.json + profiles/*.json"] <--> TGT
+    ENG <--> TGT
+    ENG -->|CGEvent / AXUIElement / TIS| MAC["internal/macos<br/>purego CoreGraphics & AX"]
+    APP["internal/app<br/>MyGo RPC + SSE"] <--> ENG
+    APP <--> UI["frontend/<br/>Vue 3 + Tailwind v4"]
 ```
 
-Then run Vite with `VITE_BRIDGE_HTTP_URL=http://127.0.0.1:17866 npm --prefix frontend run dev` to drive the real Go backend from a browser or Playwright.
+---
 
-### Read-Only AU05 Hardware Probe CLI
+## 本地开发与构建
+
+### 环境要求
+
+- **Go**: `1.27.3+`（`go.mod` 指定 `toolchain go1.27.5`，全程 `CGO_ENABLED=0`）
+- **Node.js**: `22+` 与 `npm`
+- **macOS**: `13.0+`（Apple Silicon 或 Intel）
+
+### 常用命令
 
 ```bash
+# 1. 安装前端依赖
+npm --prefix frontend ci
+
+# 2. 启动实时开发模式
+make dev
+
+# 3. 运行全量静态检查与单测（CGO_ENABLED=0）
+make test
+
+# 4. 构建当前架构 .app 与可分发压缩包 / DMG（输出至 dist/）
+make package-macos
+
+# 5. 只读硬件诊断工具（安全读取 AU05 固件、电量与配置，绝不写入）
 CGO_ENABLED=0 go run ./cmd/au05-probe
+
+# 6. 本机 macOS 权限、AI 目标与豆包输入法诊断
+CGO_ENABLED=0 go run ./cmd/real-check
 ```
 
-Queries firmware/hardware/serial/online/battery/charging/standby/sleep/mic-NR/LED/brightness strictly read-only (`acc=0x01`) and prints raw hex + parsed replies.
+更多目录规范与新增 AI 目标指南请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
 ---
 
-## macOS Permissions
+## 致谢
 
-- **Accessibility (辅助功能)**: Needed for sending synthetic shortcuts (`CGEvent`) and smooth knob scrolling. Without it, AU05 HID input, live Hook status sync, app activation (`open -b`), and URL/CLI actions continue working cleanly.
-- **Input Monitoring (输入监控)**: May be requested by macOS TCC when opening raw HID input reports. Use the **Hooks 与系统权限** tab to check status or open System Settings directly.
+感谢以下优秀的开源项目与社区研究，让 Vibe Key Studio 得以纯 Go、零依赖运行在 macOS 上：
+
+- [`egoist/mygo`](https://github.com/egoist/mygo) — 轻量级纯 Go 跨平台桌面框架
+- [`ebitengine/purego`](https://github.com/ebitengine/purego) — 无需 CGO 调用 macOS 原生系统框架（IOKit / CoreGraphics / ApplicationServices / Carbon）
+- [`MrCroxx/olanzi`](https://github.com/MrCroxx/olanzi) 与 [`elliclee/ulanzi-au05-keys`](https://github.com/elliclee/ulanzi-au05-keys) — AU05 Vendor HID 协议与 TEA 帧结构研究
+- [`UlanziTechnology`](https://github.com/UlanziTechnology) — Ulanzi 硬件与生态参考
+
+## 许可证
+
+本项目基于 [MIT License](./LICENSE) 开源。

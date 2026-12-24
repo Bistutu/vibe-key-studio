@@ -20,20 +20,32 @@ import (
 	"vibe-key-studio/internal/config"
 )
 
-const appVersion = "0.1.0"
-
 //go:embed all:frontend/dist
 var embeddedFrontend embed.FS
 
 func main() {
 	headlessBridge := flag.String("headless-bridge", "", "Run headless StudioService + HTTP/SSE bridge on addr (e.g. 127.0.0.1:17866) without AppKit GUI")
+	showVersion := flag.Bool("version", false, "Print version information and exit")
 	flag.Parse()
 
+	if *showVersion {
+		fmt.Printf("Vibe Key Studio %s (%s)\n", app.Version, app.Commit)
+		return
+	}
+
 	isCodegen := os.Getenv("MYGO_GENERATE") != ""
+	if isCodegen {
+		// Pure reflection-only bind for `mygo generate`: never touch ~/.config or hardware.
+		mygo.Bind(&app.StudioService{})
+		if err := mygo.App.Run(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	svc, err := app.NewStudioService(app.ServiceOptions{
-		Version:        appVersion,
-		EmitMyGoEvents: *headlessBridge == "" && !isCodegen,
+		Version:        app.Version,
+		EmitMyGoEvents: *headlessBridge == "",
 	})
 	if err != nil {
 		log.Fatalf("init studio service: %v", err)
@@ -216,7 +228,7 @@ func main() {
 			ID:             "vibe-key-studio-tray",
 			Icon:           makeTemplateTrayIcon(),
 			IconIsTemplate: true,
-			ToolTip:        "Vibe Key Studio · AU05",
+			ToolTip:        fmt.Sprintf("Vibe Key Studio v%s · AU05", app.Version),
 			Menu:           buildTrayMenu(svc.GetSnapshot()),
 		})
 		if err != nil {

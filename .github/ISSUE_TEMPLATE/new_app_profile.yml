@@ -1,0 +1,62 @@
+name: New AI App Profile / 新增 AI 应用适配
+description: Request or contribute a built-in profile for another AI coding assistant / 请求或贡献新的 AI 应用内置预设
+title: "[App Profile]: "
+labels: ["app-profile", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提示：你可以先在 Vibe Key Studio 的「AI 目标 → + 添加自定义应用」中直接添加并测试新应用，然后将验证好的 JSON 配置粘贴在下方！
+        Tip: You can test any app right away via "AI Targets → + Add Custom App", then paste your verified JSON profile below.
+
+  - type: input
+    id: app_name
+    attributes:
+      label: Application Name / 应用名称
+      placeholder: "e.g. Qoder, Kiro, Warp AI, Cline..."
+    validations:
+      required: true
+
+  - type: input
+    id: bundle_id
+    attributes:
+      label: macOS Bundle ID / Process Name
+      description: Run `mdls -name kMDItemCFBundleIdentifier -raw "/Applications/YourApp.app"` to find the Bundle ID
+      placeholder: "e.g. com.example.aiapp (or CLI process name)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app_type
+    attributes:
+      label: App Type / 应用类型
+      options:
+        - Native / Electron Desktop App
+        - Terminal CLI Agent (requires active process)
+        - IDE / Editor Extension
+        - Web App / Local Server
+    validations:
+      required: true
+
+  - type: textarea
+    id: shortcuts
+    attributes:
+      label: Key Shortcuts & Status Signals / 常用快捷键与状态信号
+      description: Focus chat input, send, approve/reject, stop, new chat, and any local hooks/HTTP/SQLite state sources
+      placeholder: |
+        - Focus Chat Input:
+        - Send / Approve:
+        - Stop / Reject:
+        - New Chat:
+        - Local Hooks / API (if any):
+    validations:
+      required: true
+
+  - type: textarea
+    id: profile_json
+    attributes:
+      label: Tested Custom Profile JSON (Optional) / 已验证的自定义 Profile JSON（可选）
+      description: Exported from ~/.config/vibe-key-studio/profiles/<id>.json
+      render: json
+    validations:
+      required: false

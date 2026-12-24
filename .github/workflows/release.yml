@@ -1,0 +1,202 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0, without leading v)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Compute version and tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ver="${{ inputs.version }}"
+            ver="${ver#v}"
+            tag="v${ver}"
+            pre="${{ inputs.prerelease }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+            ver="${tag#v}"
+            if [[ "$ver" == *-* ]]; then
+              pre="true"
+            else
+              pre="false"
+            fi
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${pre}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Package macOS (${{ matrix.arch }})
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install & build frontend
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+
+      - name: Run Go tests
+        run: go test -count=1 ./...
+
+      - name: Import Apple Developer ID certificate (optional)
+        id: signing
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            CERT_PATH="$RUNNER_TEMP/certificate.p12"
+            KEYCHAIN_PASS="$(openssl rand -hex 16)"
+            echo -n "$APPLE_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            echo "identity=${APPLE_SIGNING_IDENTITY}" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & package macOS artifacts (${{ matrix.arch }})
+        run: |
+          chmod +x scripts/package-macos.sh
+          bash scripts/package-macos.sh \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --sign "${{ steps.signing.outputs.identity }}" \
+            --skip-frontend \
+            --require-dmg \
+            --out-dir "dist-${{ matrix.arch }}"
+
+      - name: Notarize DMG (optional, when Apple notary secrets configured)
+        if: steps.signing.outputs.signed == 'true'
+        env:
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_NOTARY_APPLE_ID" ] && [ -n "$APPLE_NOTARY_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            DMG="dist-${{ matrix.arch }}/Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-${{ matrix.arch }}.dmg"
+            xcrun notarytool submit "$DMG" \
+              --apple-id "$APPLE_NOTARY_APPLE_ID" \
+              --password "$APPLE_NOTARY_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait
+            xcrun stapler staple "$DMG"
+          fi
+
+      - name: Upload architecture artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            dist-${{ matrix.arch }}/Vibe-Key-Studio-*.dmg
+            dist-${{ matrix.arch }}/Vibe-Key-Studio-*.zip
+            dist-${{ matrix.arch }}/au05-probe-*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-staging
+
+      - name: Assemble release assets and SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          cp release-staging/macos-arm64/* release-assets/
+          cp release-staging/macos-amd64/* release-assets/
+          (
+            cd release-assets
+            sha256sum Vibe-Key-Studio-* au05-probe-* > SHA256SUMS.txt
+          )
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Vibe Key Studio ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            ## Downloads (macOS)
+
+            | Architecture | Disk Image (`.dmg`) | Archive (`.zip`) |
+            | --- | --- | --- |
+            | **Apple Silicon (M1–M4)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.zip` |
+            | **Intel Mac (`x86_64`)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.zip` |
+
+            ### First-Launch Notes (macOS)
+            - If this release is ad-hoc signed, clear the quarantine attribute after dragging to `/Applications`:
+              ```bash
+              xattr -cr "/Applications/Vibe Key Studio.app"
+              ```
+            - Grant **Accessibility** in **System Settings → Privacy & Security → Accessibility** so Vibe Key Studio can send shortcuts, scroll chat views, focus input boxes, and trigger Doubao Push-to-Talk (`Right Option`).
+            - Verify integrity with `shasum -a 256 -c SHA256SUMS.txt`.
+          files: |
+            release-assets/Vibe-Key-Studio-*.dmg
+            release-assets/Vibe-Key-Studio-*.zip
+            release-assets/au05-probe-*
+            release-assets/SHA256SUMS.txt

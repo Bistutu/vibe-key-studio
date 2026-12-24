@@ -1,0 +1,35 @@
+name: Feature Request / 功能建议
+description: Suggest a new capability, action, or UX improvement / 提交新功能或交互改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议！如果是适配新的 AI 编程助手，请优先使用「New AI App Profile」模板。
+        Feature ideas are welcome! To request built-in support for a new AI app, please use the "New AI App Profile" template.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case / 使用场景或痛点
+      description: What workflow are you trying to streamline with your AU05 Vibe Key?
+      placeholder: "Describe the workflow and why current layers/actions don't cover it..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: Describe the ideal interaction, shortcut, or UI behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered / 备选思路（可选）
+      description: Can this already be partially solved with a Custom Profile or Hook?
+    validations:
+      required: false

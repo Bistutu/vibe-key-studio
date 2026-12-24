@@ -1,0 +1,87 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug with AU05 hardware, macOS automation, PTT, hooks, or UI / 报告硬件、自动化、语音 PTT、Hooks 或界面问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充环境与复现信息，并在粘贴日志前移除个人路径或敏感信息。
+        Thanks for reporting! Please include environment details and redact any personal paths or tokens.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Vibe Key Studio Version / 应用版本
+      description: Shown in the sidebar or menu bar / 在侧栏底部或菜单栏查看
+      placeholder: "e.g. v0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mac_arch
+    attributes:
+      label: macOS Architecture / Mac 芯片架构
+      options:
+        - Apple Silicon (arm64)
+        - Intel (amd64)
+    validations:
+      required: true
+
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS Version / 系统版本
+      placeholder: "e.g. macOS 15.5"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area / 涉及模块
+      options:
+        - AU05 Hardware HID / 实机连接与电量
+        - Push-to-Talk (Doubao Voice / Input Focus) / 按住说话与聚焦输入框
+        - AI Target Control (Antigravity / Codex / T3 Code / Claude / Cursor / etc.)
+        - Local Hooks & Live Status / Hooks 状态同步
+        - Studio UI / Light & Dark Theme / 界面布局与主题
+        - Packaging & Installation / 安装与签名
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: permissions
+    attributes:
+      label: macOS Permissions Granted / 已授予的系统权限
+      options:
+        - label: Accessibility (辅助功能)
+        - label: Input Monitoring (输入监控)
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Connect AU05 dongle (or switch to Simulator)
+        2. Select target ...
+        3. Press / hold Key ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs Actual Behavior / 预期与实际结果
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Output (Optional) / 诊断输出（可选）
+      description: Optional output from `go run ./cmd/au05-probe` or `go run ./cmd/real-check` (redact personal info)
+      placeholder: "Paste diagnostic output or screenshots here..."
+    validations:
+      required: false

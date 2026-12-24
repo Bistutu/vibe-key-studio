@@ -303,6 +303,9 @@ onUnmounted(() => {
                 {{ state.permissions.accessibility ? "已就绪" : "待授权" }}
               </span>
             </div>
+            <div class="pt-0.5 font-mono text-[10px] text-[var(--text-muted)]" data-testid="sidebar-version">
+              v{{ state.appVersion }}
+            </div>
           </div>
         </div>
       </aside>
