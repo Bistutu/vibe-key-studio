@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"vibe-key-studio/internal/config"
@@ -40,6 +41,7 @@ type AntigravityAdapter struct {
 	nowFn           func() time.Time
 	activationDelay time.Duration
 	spec            config.ProfileSpec
+	tailer          jsonlTailCache
 }
 
 // NewAntigravityAdapter constructs a rich Antigravity TargetAdapter.
@@ -82,6 +84,7 @@ func NewAntigravityAdapter(executor macos.Executor, opts *AntigravityOptions) *A
 		nowFn:           nowFn,
 		activationDelay: actDelay,
 		spec:            defaultAntigravityProfileSpec(),
+		tailer:          jsonlTailCache{dirScanTTL: 1500 * time.Millisecond},
 	}
 }
 
@@ -183,6 +186,16 @@ func (a *AntigravityAdapter) DetectRunning(ctx context.Context) (bool, error) {
 	return a.exec.IsAppRunning(ctx, a.spec.Match.BundleIDs, a.spec.Match.ProcessNames)
 }
 
+// DetectRunningFromSnapshot implements targets.SnapshotAwareAdapter for zero-fork bulk PollOnce.
+func (a *AntigravityAdapter) DetectRunningFromSnapshot(_ context.Context, snap macos.RunningSnapshot) bool {
+	return snap.HasMatch(a.spec.Match.BundleIDs, a.spec.Match.ProcessNames)
+}
+
+// GetStatusFromSnapshot implements targets.SnapshotAwareAdapter for zero-fork bulk PollOnce.
+func (a *AntigravityAdapter) GetStatusFromSnapshot(_ context.Context, snap macos.RunningSnapshot) (targets.StatusSnapshot, error) {
+	return a.statusWithRunning(snap.HasMatch(a.spec.Match.BundleIDs, a.spec.Match.ProcessNames)), nil
+}
+
 func (a *AntigravityAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, error) {
 	now := a.nowFn()
 	running, err := a.DetectRunning(ctx)
@@ -194,13 +207,17 @@ func (a *AntigravityAdapter) GetStatus(ctx context.Context) (targets.StatusSnaps
 			UpdatedAt: now,
 		}, err
 	}
+	return a.statusWithRunning(running), nil
+}
 
+func (a *AntigravityAdapter) statusWithRunning(running bool) targets.StatusSnapshot {
+	now := a.nowFn()
 	if snap, ok := a.probeLatestTranscript(now); ok {
 		if !running && snap.Status == targets.StatusIdle {
 			snap.Status = targets.StatusOffline
 			snap.Source = "process"
 		}
-		return snap, nil
+		return snap
 	}
 
 	status := targets.StatusOffline
@@ -212,43 +229,36 @@ func (a *AntigravityAdapter) GetStatus(ctx context.Context) (targets.StatusSnaps
 		Status:    status,
 		Source:    "process",
 		UpdatedAt: now,
-	}, nil
+	}
 }
 
 func (a *AntigravityAdapter) probeLatestTranscript(now time.Time) (targets.StatusSnapshot, bool) {
 	if a.brainDir == "" {
 		return targets.StatusSnapshot{}, false
 	}
-	entries, err := os.ReadDir(a.brainDir)
-	if err != nil {
-		return targets.StatusSnapshot{}, false
-	}
-
-	var latestPath string
-	var latestMod time.Time
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	return a.tailer.probe(now, func() (string, os.FileInfo, bool) {
+		entries, err := os.ReadDir(a.brainDir)
+		if err != nil {
+			return "", nil, false
 		}
-		candidate := filepath.Join(a.brainDir, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
-		info, statErr := os.Stat(candidate)
-		if statErr != nil || info.IsDir() {
-			continue
+		var latestPath string
+		var latestInfo os.FileInfo
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			candidate := filepath.Join(a.brainDir, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
+			info, statErr := os.Stat(candidate)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+			if latestInfo == nil || info.ModTime().After(latestInfo.ModTime()) {
+				latestInfo = info
+				latestPath = candidate
+			}
 		}
-		if info.ModTime().After(latestMod) {
-			latestMod = info.ModTime()
-			latestPath = candidate
-		}
-	}
-	if latestPath == "" {
-		return targets.StatusSnapshot{}, false
-	}
-
-	tail, err := readFileTail(latestPath, transcriptTailBytes)
-	if err != nil || len(tail) == 0 {
-		return targets.StatusSnapshot{}, false
-	}
-	return ParseAntigravityTranscript(tail, latestMod, now)
+		return latestPath, latestInfo, latestPath != ""
+	}, ParseAntigravityTranscript)
 }
 
 // ParseAntigravityTranscript infers live Antigravity status from transcript.jsonl tail bytes.
@@ -432,7 +442,130 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 	}
 }
 
-// Shared lightweight file/JSON parsing utilities for Antigravity & Codex JSONL tails.
+// Shared lightweight incremental JSONL tailer and JSON parsing utilities for Antigravity & Codex.
+
+type jsonlTailCache struct {
+	mu          sync.Mutex
+	path        string
+	modTime     time.Time
+	size        int64
+	offset      int64
+	cachedSnap  targets.StatusSnapshot
+	hasCached   bool
+	lastDirScan time.Time
+	dirScanTTL  time.Duration
+}
+
+// probe performs an incremental, zero-waste JSONL tail check:
+//   - If the tracked file is unchanged (same modTime & size), skips open/read/JSON-unmarshal (<10us os.Stat only)
+//     and applies pure in-memory age decay to the cached snapshot.
+//   - If the file grew, seeks directly to the last offset and parses only newly appended bytes.
+//   - Periodically re-scans the directory (dirScanTTL) to pick up newly created conversation/session files.
+func (c *jsonlTailCache) probe(
+	now time.Time,
+	findLatest func() (string, os.FileInfo, bool),
+	parse func(tail []byte, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool),
+) (targets.StatusSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var targetPath string
+	var info os.FileInfo
+
+	// Fast path: stat already-tracked file without rescanning directory if within TTL.
+	if c.path != "" && (c.dirScanTTL > 0 && now.Sub(c.lastDirScan) < c.dirScanTTL) {
+		if st, err := os.Stat(c.path); err == nil && !st.IsDir() {
+			targetPath = c.path
+			info = st
+		}
+	}
+
+	if targetPath == "" {
+		p, st, ok := findLatest()
+		c.lastDirScan = now
+		if !ok || p == "" || st == nil {
+			c.path = ""
+			c.hasCached = false
+			return targets.StatusSnapshot{}, false
+		}
+		targetPath = p
+		info = st
+	}
+
+	modTime := info.ModTime()
+	size := info.Size()
+
+	// Zero-read cache hit: file has not changed since last parse.
+	if targetPath == c.path && size == c.size && modTime.Equal(c.modTime) {
+		if !c.hasCached {
+			return targets.StatusSnapshot{}, false
+		}
+		return decayCachedJSONLSnap(c.cachedSnap, modTime, now)
+	}
+
+	var chunk []byte
+	var err error
+	if targetPath == c.path && size > c.offset && c.offset > 0 && (size-c.offset) <= transcriptTailBytes {
+		chunk, err = readFileFromOffset(targetPath, c.offset)
+	} else {
+		chunk, err = readFileTail(targetPath, transcriptTailBytes)
+	}
+	if err != nil {
+		return targets.StatusSnapshot{}, false
+	}
+
+	c.path = targetPath
+	c.modTime = modTime
+	c.size = size
+	c.offset = size
+
+	if len(chunk) == 0 {
+		if c.hasCached {
+			return decayCachedJSONLSnap(c.cachedSnap, modTime, now)
+		}
+		return targets.StatusSnapshot{}, false
+	}
+
+	snap, ok := parse(chunk, modTime, now)
+	if !ok {
+		c.hasCached = false
+		return targets.StatusSnapshot{}, false
+	}
+	c.cachedSnap = snap
+	c.hasCached = true
+	return snap, true
+}
+
+func decayCachedJSONLSnap(snap targets.StatusSnapshot, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool) {
+	age := now.Sub(modTime)
+	if age < 0 {
+		age = 0
+	}
+	if age > 3*time.Minute {
+		return targets.StatusSnapshot{}, false
+	}
+	out := snap
+	if out.Status == targets.StatusDone && age > 15*time.Second {
+		out.Status = targets.StatusIdle
+		out.Detail = ""
+	} else if out.Status == targets.StatusRunning && age > 90*time.Second {
+		out.Status = targets.StatusIdle
+		out.Detail = ""
+	}
+	return out, true
+}
+
+func readFileFromOffset(path string, offset int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
 
 func readFileTail(path string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)

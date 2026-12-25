@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { studioBridge } from "./lib/bridge";
+import { formatSidebarBattery } from "./lib/studioHelpers";
 import {
   STATUS_META,
   type ActionID,
@@ -59,6 +60,16 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => state.value?.reducedMotion ?? false,
+  (reduced) => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.reducedMotion = reduced ? "true" : "false";
+    }
+  },
+  { immediate: true }
+);
+
 const activeTarget = computed(() => {
   if (!state.value) return null;
   return (
@@ -68,16 +79,9 @@ const activeTarget = computed(() => {
   );
 });
 
-const sidebarBatteryLabel = computed(() => {
-  const dev = state.value?.device;
-  if (!dev) return "—";
-  if (!dev.connected) return "未连接";
-  if (dev.transportMode === "virtual") {
-    return dev.batteryLevel >= 0 ? `模拟 ${dev.batteryLevel}%` : "模拟模式";
-  }
-  if (!dev.bodyOnline) return "休眠中";
-  return dev.batteryLevel >= 0 ? `${dev.batteryLevel}%` : "在线";
-});
+const sidebarBatteryLabel = computed(() =>
+  state.value?.device ? formatSidebarBattery(state.value.device) : "—"
+);
 
 const navItems: { id: TabID; label: string; testId: string }[] = [
   { id: "deck", label: "Deck 总览", testId: "tab-deck" },
@@ -91,6 +95,11 @@ const themeOptions: { id: ThemeMode; label: string; testId: string }[] = [
   { id: "dark", label: "深色", testId: "theme-dark" },
   { id: "system", label: "自动", testId: "theme-system" },
 ];
+
+const themeIndex = computed(() => {
+  const idx = themeOptions.findIndex((t) => t.id === themeMode.value);
+  return idx >= 0 ? idx : 2;
+});
 
 async function runUpdate(fn: () => Promise<StudioState>, successMsg?: string) {
   try {
@@ -106,7 +115,7 @@ function toggleRoutingMode() {
   const next = state.value.routingMode === "auto_follow" ? "locked" : "auto_follow";
   runUpdate(
     () => studioBridge.setRoutingMode(next),
-    next === "auto_follow" ? "已切换为自动跟随前景 AI 应用" : "已锁定当前目标应用"
+    next === "auto_follow" ? "已切换为自动跟随前景应用" : "已锁定当前目标应用"
   );
 }
 
@@ -115,7 +124,7 @@ function toggleQuickTransport() {
   const next: TransportMode = state.value.device.transportMode === "virtual" ? "auto" : "virtual";
   runUpdate(
     () => studioBridge.setTransportMode(next),
-    next === "virtual" ? "已切换至虚拟模拟器模式" : "已切换至 Auto 实机模式"
+    next === "virtual" ? "已开启虚拟模拟器模式" : "已切换至 Auto 实机模式"
   );
 }
 
@@ -148,7 +157,7 @@ onUnmounted(() => {
 
 <template>
   <div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-    <!-- Minimalist Top Status Bar (pl-20 clears macOS traffic lights cleanly) -->
+    <!-- Restrained macOS Top Bar (zero engineering noise; pl-20 clears traffic lights) -->
     <header
       class="macos-drag flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-topbar)] pl-20 pr-4 backdrop-blur-md"
       data-testid="top-status-bar"
@@ -179,7 +188,7 @@ onUnmounted(() => {
           v-if="state"
           type="button"
           data-testid="routing-mode-toggle"
-          class="studio-btn-secondary shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
+          class="studio-btn-secondary shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium"
           @click="toggleRoutingMode"
         >
           {{ state.routingMode === "auto_follow" ? "自动跟随" : "已锁定" }}
@@ -188,7 +197,7 @@ onUnmounted(() => {
         <span
           v-if="state?.pttActive"
           data-testid="topbar-ptt-badge"
-          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/18 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-200 animate-pulse"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/18 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-200"
         >
           <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
           录音中
@@ -199,7 +208,7 @@ onUnmounted(() => {
         <button
           type="button"
           data-testid="transport-quick-toggle"
-          class="studio-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition"
+          class="studio-btn-secondary inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium"
           @click="toggleQuickTransport"
         >
           <span
@@ -208,17 +217,10 @@ onUnmounted(() => {
           />
           {{ state.device.transportMode === "virtual" ? "模拟模式" : state.device.connected ? "AU05 实机" : "未连接" }}
         </button>
-
-        <span
-          class="hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)] md:inline"
-          data-testid="bridge-mode"
-        >
-          {{ studioBridge.mode }}
-        </span>
       </div>
     </header>
 
-    <!-- Unmissable Compact Accessibility Permission Banner -->
+    <!-- Compact Accessibility Permission Banner -->
     <div
       v-if="state && !state.permissions.accessibility"
       data-testid="accessibility-banner"
@@ -249,7 +251,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- Main Split: Compact Sidebar + Scrollable Content -->
+    <!-- Main Split: Compact Sidebar + Animated Viewport -->
     <div class="flex min-h-0 flex-1">
       <aside class="flex w-48 shrink-0 flex-col justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2.5">
         <nav class="space-y-1" aria-label="主导航">
@@ -258,7 +260,7 @@ onUnmounted(() => {
             :key="item.id"
             type="button"
             :data-testid="item.testId"
-            class="flex w-full items-center rounded-xl px-3 py-2 text-left text-xs font-medium transition"
+            class="flex w-full items-center rounded-xl px-3 py-2 text-left text-xs font-medium transition-all duration-150"
             :class="
               activeTab === item.id
                 ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] font-semibold ring-1 ring-[var(--accent-border)]'
@@ -270,20 +272,23 @@ onUnmounted(() => {
           </button>
         </nav>
 
-        <!-- Sidebar Footer: 3-Way Theme Toggle + Compact Status -->
+        <!-- Sidebar Footer: Sliding 3-Way Theme Toggle + Calm Status -->
         <div class="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
-          <div class="grid grid-cols-3 gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+          <div class="seg-track grid-cols-3 rounded-lg">
+            <span
+              class="seg-thumb rounded-md"
+              :style="{
+                width: 'calc(33.333% - 2px)',
+                transform: `translateX(${themeIndex * 100}%)`,
+              }"
+            />
             <button
               v-for="opt in themeOptions"
               :key="opt.id"
               type="button"
               :data-testid="opt.testId"
-              class="rounded-md py-1 text-[10px] font-medium transition"
-              :class="
-                themeMode === opt.id
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              "
+              class="relative z-10 rounded-md py-1 text-[10px] font-medium transition-colors"
+              :class="themeMode === opt.id ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)]'"
               @click="selectTheme(opt.id)"
             >
               {{ opt.label }}
@@ -310,59 +315,76 @@ onUnmounted(() => {
         </div>
       </aside>
 
-      <!-- Main Viewport -->
+      <!-- Main Viewport with Gentle Cross-Fade -->
       <main class="min-w-0 flex-1 overflow-y-auto p-5">
         <div v-if="!state" class="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
           正在加载 Vibe Key Studio...
         </div>
 
-        <DeckView
-          v-else-if="activeTab === 'deck'"
-          :state="state"
-          @select-layer="(idx: number) => runUpdate(() => studioBridge.setActiveLayer(idx))"
-          @update-layer="(layer: LayerConfig) => runUpdate(() => studioBridge.updateLayer(layer), '键位映射已保存')"
-          @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
-          @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
-          @update-ptt="(ptt: PTTConfig) => runUpdate(() => studioBridge.updatePTTConfig(ptt), 'PTT 配置已保存')"
-        />
+        <Transition v-else name="view-fade" mode="out-in">
+          <DeckView
+            v-if="activeTab === 'deck'"
+            key="deck"
+            :state="state"
+            @select-layer="(idx: number) => runUpdate(() => studioBridge.setActiveLayer(idx), state?.showHud ? `切换到 Layer ${idx + 1}` : undefined)"
+            @update-layer="(layer: LayerConfig) => runUpdate(() => studioBridge.updateLayer(layer), '键位已保存')"
+            @reset-layer="(idx: number) => runUpdate(() => studioBridge.resetLayer(idx), `已恢复 Layer ${idx + 1} 默认键位`)"
+            @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
+            @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
+            @update-ptt="(ptt: PTTConfig) => runUpdate(() => studioBridge.updatePTTConfig(ptt), '语音配置已保存')"
+            @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
+            @enable-virtual-mode="() => runUpdate(() => studioBridge.setTransportMode('virtual'), '已开启虚拟模拟器模式')"
+            @dismiss-onboarding="() => runUpdate(() => studioBridge.dismissOnboarding())"
+          />
 
-        <TargetsView
-          v-else-if="activeTab === 'targets'"
-          :state="state"
-          @lock-target="(id: string) => runUpdate(() => studioBridge.setActiveTarget(id, true), '已锁定当前控制目标')"
-          @focus-target="(id: string) => runUpdate(() => studioBridge.setActiveTarget(id, false), '已聚焦目标应用')"
-          @test-action="(id: string, act: ActionID) => runUpdate(() => studioBridge.executeAction(id, act), '已发送测试动作')"
-          @save-profile="(p: CustomProfileInput) => runUpdate(() => studioBridge.saveCustomProfile(p), `已保存 ${p.name}`)"
-          @delete-profile="(id: string) => runUpdate(() => studioBridge.deleteCustomProfile(id), '已删除自定义应用')"
-        />
+          <TargetsView
+            v-else-if="activeTab === 'targets'"
+            key="targets"
+            :state="state"
+            @lock-target="(id: string) => runUpdate(() => studioBridge.setActiveTarget(id, true), '已锁定控制目标')"
+            @focus-target="(id: string) => runUpdate(() => studioBridge.setActiveTarget(id, false), '已聚焦目标应用')"
+            @test-action="(id: string, act: ActionID) => runUpdate(() => studioBridge.executeAction(id, act), '已发送测试动作')"
+            @save-profile="(p: CustomProfileInput) => runUpdate(() => studioBridge.saveCustomProfile(p), `已保存 ${p.name}`)"
+            @delete-profile="(id: string) => runUpdate(() => studioBridge.deleteCustomProfile(id), '已删除自定义应用')"
+          />
 
-        <IntegrationsView
-          v-else-if="activeTab === 'integrations'"
-          :state="state"
-          @install-hook="(id: string) => runUpdate(() => studioBridge.installHook(id), 'Hook 配置已更新')"
-          @simulate-status="(id: string, s: AgentStatus, d?: string) => runUpdate(() => studioBridge.simulateStatus(id, s, d), `已推送模拟状态: ${STATUS_META[s].label}`)"
-          @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
-          @open-system-settings="(pane) => studioBridge.openSystemSettings(pane)"
-        />
+          <IntegrationsView
+            v-else-if="activeTab === 'integrations'"
+            key="integrations"
+            :state="state"
+            @install-hook="(id: string) => runUpdate(() => studioBridge.installHook(id), '状态同步已安装')"
+            @simulate-status="(id: string, s: AgentStatus, d?: string) => runUpdate(() => studioBridge.simulateStatus(id, s, d), `已模拟状态: ${STATUS_META[s].label}`)"
+            @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
+            @open-system-settings="(pane) => studioBridge.openSystemSettings(pane)"
+          />
 
-        <HardwareView
-          v-else-if="activeTab === 'hardware'"
-          :state="state"
-          @set-transport-mode="(m: TransportMode) => runUpdate(() => studioBridge.setTransportMode(m), '传输模式已切换')"
-          @update-settings="(s: HardwareSettings) => runUpdate(() => studioBridge.updateHardwareSettings(s), '硬件参数已应用')"
-          @reconnect="() => runUpdate(() => studioBridge.reconnectDevice(), '已重新连接 AU05')"
-          @safe-disconnect="() => runUpdate(() => studioBridge.safeDisconnect(), '已安全断开并归还离线预设')"
-        />
+          <HardwareView
+            v-else-if="activeTab === 'hardware'"
+            key="hardware"
+            :state="state"
+            :bridge-mode="studioBridge.mode"
+            @set-transport-mode="(m: TransportMode) => runUpdate(() => studioBridge.setTransportMode(m), '连接模式已切换')"
+            @update-settings="(s: HardwareSettings) => runUpdate(() => studioBridge.updateHardwareSettings(s), '硬件参数已保存')"
+            @reconnect="() => runUpdate(() => studioBridge.reconnectDevice(), '已重新连接 AU05')"
+            @safe-disconnect="() => runUpdate(() => studioBridge.safeDisconnect(), '已安全断开并归还离线预设')"
+            @set-reduced-motion="(v: boolean) => runUpdate(() => studioBridge.setReducedMotion(v), v ? '已开启减少动效' : '已恢复流畅动效')"
+            @set-show-hud="(v: boolean) => runUpdate(() => studioBridge.setShowHud(v), v ? '已开启浮层提示' : '已关闭浮层提示')"
+            @import-config="(raw: string) => runUpdate(() => studioBridge.importConfig(raw), '配置已成功导入')"
+            @notify="(msg: string) => notify(msg)"
+          />
+        </Transition>
       </main>
     </div>
 
-    <!-- Subtle Floating Toast -->
-    <div
-      v-if="toast"
-      data-testid="studio-toast"
-      class="studio-card pointer-events-none fixed bottom-4 right-4 z-50 rounded-xl px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
-    >
-      {{ toast }}
-    </div>
+    <!-- Floating Spring Toast -->
+    <Transition name="toast-pop">
+      <div
+        v-if="toast"
+        data-testid="studio-toast"
+        class="studio-card pointer-events-none fixed bottom-4 right-4 z-50 rounded-xl px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+      >
+        {{ toast }}
+      </div>
+    </Transition>
   </div>
 </template>

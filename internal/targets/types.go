@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/macos"
 )
 
 // AgentStatus represents the normalized live state of an AI coding/assistant target.
@@ -121,6 +122,13 @@ type ProfileProvider interface {
 // keyboard shortcut for focusing the chat composer input box (Tier 1 in 3-tier FocusInputBox).
 type FocusInputHintProvider interface {
 	FocusInputShortcut() []string
+}
+
+// SnapshotAwareAdapter is optionally implemented by adapters that can compute running state
+// and live status directly from a bulk macos.RunningSnapshot without re-enumerating processes.
+type SnapshotAwareAdapter interface {
+	DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool
+	GetStatusFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) (StatusSnapshot, error)
 }
 
 // ActionMeta describes a canonical action for the visual keymap editor.

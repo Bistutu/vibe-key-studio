@@ -18,12 +18,14 @@ import {
   type LayerConfig,
   type PTTConfig,
   type RoutingMode,
+  type SelfCheckReport,
   type StudioState,
   type TargetSummary,
   type ThemeMode,
   type TransportMode,
 } from "../types/studio";
-import { createInitialMockState } from "./mockData";
+import { createDefaultLayers, createInitialMockState } from "./mockData";
+import { resolveLayerPreviews } from "./studioHelpers";
 
 export type BridgeMode = "mygo" | "http" | "mock";
 
@@ -31,9 +33,13 @@ export interface StudioBridge {
   readonly mode: BridgeMode;
   getState(): Promise<StudioState>;
   setTheme(theme: ThemeMode): Promise<StudioState>;
+  setReducedMotion(enabled: boolean): Promise<StudioState>;
+  setShowHud(enabled: boolean): Promise<StudioState>;
+  dismissOnboarding(): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
+  resetLayer(layerIndex: number): Promise<StudioState>;
   updateLayer(layer: LayerConfig): Promise<StudioState>;
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;
   simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState>;
@@ -43,6 +49,9 @@ export interface StudioBridge {
   saveCustomProfile(profile: CustomProfileInput): Promise<StudioState>;
   deleteCustomProfile(targetId: string): Promise<StudioState>;
   installHook(targetId: string): Promise<StudioState>;
+  runSelfCheck(): Promise<SelfCheckReport>;
+  exportConfig(): Promise<string>;
+  importConfig(rawJson: string): Promise<StudioState>;
   requestAccessibility(): Promise<StudioState>;
   openSystemSettings(pane: "accessibility" | "input_monitoring"): Promise<void>;
   setTransportMode(mode: TransportMode): Promise<StudioState>;
@@ -91,6 +100,34 @@ class MyGoBridge implements StudioBridge {
 
   async setTheme(theme: ThemeMode): Promise<StudioState> {
     return (await StudioService.setTheme(theme)) as unknown as StudioState;
+  }
+
+  async setReducedMotion(enabled: boolean): Promise<StudioState> {
+    return (await StudioService.setReducedMotion(enabled)) as unknown as StudioState;
+  }
+
+  async setShowHud(enabled: boolean): Promise<StudioState> {
+    return (await StudioService.setShowHUD(enabled)) as unknown as StudioState;
+  }
+
+  async dismissOnboarding(): Promise<StudioState> {
+    return (await StudioService.dismissOnboarding()) as unknown as StudioState;
+  }
+
+  async resetLayer(layerIndex: number): Promise<StudioState> {
+    return (await StudioService.resetLayer(layerIndex)) as unknown as StudioState;
+  }
+
+  async runSelfCheck(): Promise<SelfCheckReport> {
+    return (await StudioService.runSelfCheck()) as unknown as SelfCheckReport;
+  }
+
+  async exportConfig(): Promise<string> {
+    return await StudioService.exportConfig();
+  }
+
+  async importConfig(rawJson: string): Promise<StudioState> {
+    return (await StudioService.importConfig(rawJson)) as unknown as StudioState;
   }
 
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
@@ -205,6 +242,28 @@ class HttpBridge implements StudioBridge {
   setTheme(theme: ThemeMode): Promise<StudioState> {
     return this.request<StudioState>("/api/theme", { theme });
   }
+  setReducedMotion(enabled: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/reduced-motion", { enabled });
+  }
+  setShowHud(enabled: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/show-hud", { enabled });
+  }
+  dismissOnboarding(): Promise<StudioState> {
+    return this.request<StudioState>("/api/onboarding/dismiss", {});
+  }
+  resetLayer(layerIndex: number): Promise<StudioState> {
+    return this.request<StudioState>("/api/layer/reset", { layerIndex });
+  }
+  runSelfCheck(): Promise<SelfCheckReport> {
+    return this.request<SelfCheckReport>("/api/self-check", {});
+  }
+  async exportConfig(): Promise<string> {
+    const res = await this.request<{ json: string }>("/api/config/export");
+    return res.json;
+  }
+  importConfig(rawJson: string): Promise<StudioState> {
+    return this.request<StudioState>("/api/config/import", { json: rawJson });
+  }
   setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return this.request<StudioState>("/api/routing-mode", { mode });
   }
@@ -289,7 +348,13 @@ class MockBridge implements StudioBridge {
   private readonly listeners = new Set<(state: StudioState) => void>();
 
   private emit(): StudioState {
+    this.state.revision = (this.state.revision ?? 0) + 1;
     this.state.updatedAt = new Date().toISOString();
+    const layer = this.state.layers[this.state.activeLayer] ?? this.state.layers[0];
+    const target = this.getTarget(this.state.activeTargetId);
+    if (layer && target) {
+      this.state.keyPreviews = resolveLayerPreviews(layer, target.status, this.state.ptt, this.state.pttActive);
+    }
     const snapshot = cloneState(this.state);
     for (const listener of this.listeners) {
       listener(snapshot);
@@ -348,6 +413,88 @@ class MockBridge implements StudioBridge {
 
   async setTheme(theme: ThemeMode): Promise<StudioState> {
     this.state.theme = theme;
+    return this.emit();
+  }
+
+  async setReducedMotion(enabled: boolean): Promise<StudioState> {
+    this.state.reducedMotion = enabled;
+    return this.emit();
+  }
+
+  async setShowHud(enabled: boolean): Promise<StudioState> {
+    this.state.showHud = enabled;
+    return this.emit();
+  }
+
+  async dismissOnboarding(): Promise<StudioState> {
+    this.state.onboardingDismissed = true;
+    return this.emit();
+  }
+
+  async resetLayer(layerIndex: number): Promise<StudioState> {
+    const defaults = createDefaultLayers();
+    if (layerIndex >= 0 && layerIndex < defaults.length && layerIndex < this.state.layers.length) {
+      this.state.layers[layerIndex] = defaults[layerIndex];
+    }
+    return this.emit();
+  }
+
+  async runSelfCheck(): Promise<SelfCheckReport> {
+    return {
+      checkedAt: new Date().toISOString(),
+      frontmostLatencyUs: 42,
+      runningLatencyUs: 180,
+      items: [
+        {
+          id: "accessibility",
+          label: "辅助功能权限",
+          status: this.state.permissions.accessibility ? "pass" : "warn",
+          detail: this.state.permissions.accessibility ? "已授权，可发送快捷键与豆包右 Option" : "尚未授权",
+        },
+        {
+          id: "doubao_ime",
+          label: "豆包语音输入法",
+          status: "pass",
+          detail: "已检测到 com.bytedance.inputmethod.doubaoime.pinyin",
+        },
+        {
+          id: "hook_server",
+          label: "状态同步服务",
+          status: this.state.hookServerRunning ? "pass" : "warn",
+          detail: this.state.hookServerUrl,
+        },
+        {
+          id: "au05_device",
+          label: "AU05 硬件连接",
+          status: this.state.device.connected ? "pass" : "warn",
+          detail: this.state.device.connectionHint || "已就绪",
+        },
+      ],
+    };
+  }
+
+  async exportConfig(): Promise<string> {
+    return JSON.stringify(
+      {
+        version: 1,
+        theme: this.state.theme,
+        reducedMotion: this.state.reducedMotion,
+        showHud: this.state.showHud,
+        ptt: this.state.ptt,
+        layers: this.state.layers,
+      },
+      null,
+      2
+    );
+  }
+
+  async importConfig(rawJson: string): Promise<StudioState> {
+    const parsed = JSON.parse(rawJson) as Partial<StudioState>;
+    if (parsed.theme) this.state.theme = parsed.theme;
+    if (typeof parsed.reducedMotion === "boolean") this.state.reducedMotion = parsed.reducedMotion;
+    if (typeof parsed.showHud === "boolean") this.state.showHud = parsed.showHud;
+    if (parsed.ptt) this.state.ptt = parsed.ptt;
+    if (Array.isArray(parsed.layers) && parsed.layers.length > 0) this.state.layers = parsed.layers;
     return this.emit();
   }
 

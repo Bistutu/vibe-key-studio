@@ -194,13 +194,43 @@ export interface ActivityEntry {
   message: string;
 }
 
+export type KeyTone = "neutral" | "accent" | "success" | "warning" | "danger";
+
+export interface KeyPreview {
+  label: string;
+  sublabel: string;
+  actionId: ActionID;
+  tone: KeyTone;
+}
+
+export type SelfCheckStatus = "pass" | "warn" | "fail";
+
+export interface SelfCheckItem {
+  id: string;
+  label: string;
+  status: SelfCheckStatus;
+  detail: string;
+  actionHint?: string;
+}
+
+export interface SelfCheckReport {
+  checkedAt: string;
+  frontmostLatencyUs: number;
+  runningLatencyUs: number;
+  items: SelfCheckItem[];
+}
+
 export interface StudioState {
+  revision?: number;
   appName: string;
   appVersion: string;
   goVersion: string;
   platform: string;
   arch: string;
   theme: ThemeMode;
+  reducedMotion: boolean;
+  showHud: boolean;
+  onboardingDismissed: boolean;
   routingMode: RoutingMode;
   activeTargetId: string;
   frontmostBundleId: string;
@@ -210,6 +240,7 @@ export interface StudioState {
   hookServerRunning: boolean;
   ptt: PTTConfig;
   pttActive: boolean;
+  keyPreviews?: KeyPreview[];
   permissions: PermissionStatus;
   device: DeviceInfo;
   layers: LayerConfig[];

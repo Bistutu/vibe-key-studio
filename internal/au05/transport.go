@@ -112,8 +112,8 @@ func (v *VirtualTransport) SendReport(report [ReportSize]byte) error {
 		v.mu.Unlock()
 		return errors.New("au05 virtual transport not connected")
 	}
-	pt, err := DecodeReport(report[:])
-	if err != nil {
+	var pt [PlaintextSize]byte
+	if err := DecodeReportInto(&pt, report[:]); err != nil {
 		v.mu.Unlock()
 		return err
 	}
@@ -207,7 +207,8 @@ func (v *VirtualTransport) SendReport(report [ReportSize]byte) error {
 	v.mu.Unlock()
 
 	if hasReply && cb != nil {
-		enc := EncodeReport(reply[:])
+		var enc [ReportSize]byte
+		EncodeReportInto(&enc, &reply)
 		cb(enc[:])
 	}
 	return nil
@@ -283,6 +284,7 @@ func (v *VirtualTransport) emitKeyNotice(ctrl ControlID, pressed bool) {
 	v.mu.Unlock()
 
 	pt := BuildKeyNotice(ctrl, pressed, 0x70+uint8(ctrl))
-	enc := EncodeReport(pt[:])
+	var enc [ReportSize]byte
+	EncodeReportInto(&enc, &pt)
 	cb(enc[:])
 }

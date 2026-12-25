@@ -39,6 +39,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
 
+      - name: Run frontend unit tests
+        run: npm --prefix frontend run test:unit
+
       - name: Build & typecheck frontend
         run: npm --prefix frontend run build
 
@@ -53,8 +56,11 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go vet ./...
 
-      - name: Run unit & integration tests
+      - name: Run unit & soak tests
         run: go test -v -count=1 ./...
+
+      - name: Run benchmark sanity check
+        run: go test -run=^$ -bench=. -benchmem -benchtime=50ms ./...
 
       - name: Cross-compile darwin/arm64 and darwin/amd64
         run: |
@@ -64,3 +70,40 @@ jobs:
           GOOS=darwin GOARCH=amd64 go build -o /tmp/au05-probe-amd64 ./cmd/au05-probe
           GOOS=darwin GOARCH=arm64 go build -o /tmp/real-check-arm64 ./cmd/real-check
           GOOS=darwin GOARCH=amd64 go build -o /tmp/real-check-amd64 ./cmd/real-check
+
+  e2e:
+    name: Full-Stack Playwright E2E Regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: verify
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Install Playwright Chromium in isolated directory
+        run: |
+          mkdir -p /tmp/vibe-key-pw
+          npm --prefix /tmp/vibe-key-pw install --no-save playwright
+          /tmp/vibe-key-pw/node_modules/.bin/playwright install chromium --with-deps
+
+      - name: Run full-stack Playwright E2E regression suite
+        env:
+          PLAYWRIGHT_MODULE: /tmp/vibe-key-pw/node_modules/playwright
+        run: node scripts/e2e-regression.mjs

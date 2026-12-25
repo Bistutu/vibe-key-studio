@@ -33,15 +33,31 @@ func main() {
 	}
 	fmt.Println()
 
-	// 2. Frontmost App
+	// 2. Frontmost App + measured latency (warmup + 10-call average)
 	front, err := exec.FrontmostApp(ctx)
 	if err != nil {
 		fmt.Printf("FrontmostApp: ERROR: %v\n", err)
 	} else {
-		fmt.Printf("FrontmostApp: name=%q bundleId=%q pid=%d\n", front.Name, front.BundleID, front.PID)
+		t0 := time.Now()
+		for i := 0; i < 10; i++ {
+			front, _ = exec.FrontmostApp(ctx)
+		}
+		avgUS := float64(time.Since(t0).Microseconds()) / 10.0
+		fmt.Printf("FrontmostApp: name=%q bundleId=%q pid=%d (avg %.1f µs)\n", front.Name, front.BundleID, front.PID, avgUS)
 	}
 
-	// 3. Target detection (real process/bundle checks)
+	// 3. RunningApps single-pass latency
+	tRun := time.Now()
+	runSnap, runErr := exec.RunningApps(ctx)
+	runUS := time.Since(tRun).Microseconds()
+	if runErr != nil {
+		fmt.Printf("RunningApps: ERROR: %v\n", runErr)
+	} else {
+		fmt.Printf("RunningApps: guiBundles=%d processes=%d (%d µs / %.2f ms)\n",
+			len(runSnap.BundleIDs), len(runSnap.ProcessNames), runUS, float64(runUS)/1000.0)
+	}
+
+	// 4. Target detection (real process/bundle checks)
 	cfg := config.DefaultConfig()
 	mgr := targets.NewTargetManager(nil, exec)
 	agy := engine.NewAntigravityAdapter(exec, nil)
@@ -50,37 +66,35 @@ func main() {
 	mgr.Register(codex)
 	mgr.RegisterBuiltinPresets()
 	mgr.ApplyConfig(cfg)
+	tPoll := time.Now()
 	mgr.PollOnce(ctx)
+	pollMS := float64(time.Since(tPoll).Microseconds()) / 1000.0
 
-	fmt.Println("\n--- Built-in AI Targets (Real Live Detection) ---")
+	fmt.Printf("\n--- Built-in AI Targets (Real Live Detection, PollOnce=%.2f ms) ---\n", pollMS)
 	for _, info := range mgr.ListTargets(ctx) {
 		fmt.Printf("  %-15s running=%-5v frontmost=%-5v active=%-5v status=%-16s source=%-8s bundles=%v\n",
 			info.ID, info.Running, info.Frontmost, info.Active, info.Status.Status, info.Status.Source, info.BundleIDs)
 	}
 	fmt.Printf("Active target after PollOnce (routing=%s): %s\n", mgr.RoutingMode(), mgr.ActiveTargetID())
 
-	// 4. Local CLIs
+	// 5. Local CLIs
 	fmt.Println("\n--- Local CLIs ---")
 	fmt.Printf("  agy CLI:   %q\n", agy.DetectCLI())
 	fmt.Printf("  codex CLI: %q\n", codex.DetectCLI())
 
-	// 5. Doubao Input Source lookup via Carbon TIS
+	// 6. Doubao Input Source lookup via Carbon TIS
 	fmt.Println("\n--- macOS Input Sources (Carbon TIS) ---")
-	sources, srcErr := macos.ListInputSourceIDs()
-	if srcErr != nil {
-		fmt.Printf("  ListInputSourceIDs ERROR: %v\n", srcErr)
-	} else {
-		doubaoFound := false
-		for _, id := range sources {
-			if strings.Contains(strings.ToLower(id), "doubao") {
-				doubaoFound = true
-				fmt.Printf("  FOUND Doubao input source: %s\n", id)
-			}
+	sources := exec.ListInputSourceIDs()
+	doubaoFound := false
+	for _, id := range sources {
+		if strings.Contains(strings.ToLower(id), "doubao") {
+			doubaoFound = true
+			fmt.Printf("  FOUND Doubao input source: %s\n", id)
 		}
-		fmt.Printf("  Total input sources=%d, doubaoFound=%v\n", len(sources), doubaoFound)
 	}
+	fmt.Printf("  Total input sources=%d, doubaoFound=%v\n", len(sources), doubaoFound)
 
-	// 6. Optional real window activation + AX FocusInputBox probe
+	// 7. Optional real window activation + AX FocusInputBox probe
 	if targetID := strings.TrimSpace(*testActivate); targetID != "" {
 		fmt.Printf("\n--- Live Activate & FocusInputBox Probe (%s) ---\n", targetID)
 		adapter, ok := mgr.Get(targetID)

@@ -41,7 +41,7 @@ func TestBuiltinPresetShortcutsValid(t *testing.T) {
 		}
 		// Execute focus & stop against mock executor to confirm no runtime error.
 		if a.MatchRule().RequireProcess != "" {
-			execMock.RunningApps[a.MatchRule().RequireProcess] = true
+			execMock.Running[a.MatchRule().RequireProcess] = true
 		}
 		if err := a.ExecuteAction(ctx, ActionFocus, nil); err != nil {
 			t.Errorf("builtin %s focus failed: %v", a.ID(), err)
@@ -50,7 +50,7 @@ func TestBuiltinPresetShortcutsValid(t *testing.T) {
 			t.Errorf("builtin %s stop failed: %v", a.ID(), err)
 		}
 		if a.MatchRule().RequireProcess != "" {
-			delete(execMock.RunningApps, a.MatchRule().RequireProcess)
+			delete(execMock.Running, a.MatchRule().RequireProcess)
 		}
 	}
 }
@@ -129,7 +129,7 @@ func TestTargetManagerRoutingAndStickyAutoFollow(t *testing.T) {
 
 func TestTargetManagerIdleDecay(t *testing.T) {
 	mock := macos.NewMockExecutor()
-	mock.RunningApps["com.t3tools.t3code"] = true
+	mock.Running["com.t3tools.t3code"] = true
 
 	mgr := NewTargetManager(nil, mock)
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
@@ -545,7 +545,7 @@ func TestFocusInputHintsAndExecution(t *testing.T) {
 func TestClaudeCodeNoFalseHijackWithBareITerm2(t *testing.T) {
 	mock := macos.NewMockExecutor()
 	// Bare iTerm2 is running and frontmost, WITHOUT claude process running!
-	mock.RunningApps["com.googlecode.iterm2"] = true
+	mock.Running["com.googlecode.iterm2"] = true
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}
 
 	mgr := NewTargetManager(nil, mock)
@@ -598,7 +598,7 @@ func TestClaudeCodeNoFalseHijackWithBareITerm2(t *testing.T) {
 	}
 
 	// 4. Smart initial target prefers actually-running GUI AI app (e.g. t3-code when antigravity isn't running).
-	mock.RunningApps["com.t3tools.t3code"] = true
+	mock.Running["com.t3tools.t3code"] = true
 	mgr.PollOnce(ctx)
 	if got := mgr.ActiveTargetID(); got != "t3-code" {
 		t.Fatalf("expected smart initial target to pick running GUI app t3-code, got %q", got)
@@ -610,10 +610,150 @@ func TestClaudeCodeNoFalseHijackWithBareITerm2(t *testing.T) {
 	}
 
 	// 6. Once claude process IS actually running, frontmost iTerm2 DOES auto-follow to claude-code!
-	mock.RunningApps["claude"] = true
+	mock.Running["claude"] = true
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.googlecode.iterm2", Name: "iTerm2"}
 	mgr.PollOnce(ctx)
 	if got := mgr.ActiveTargetID(); got != "claude-code" {
 		t.Fatalf("expected auto-follow to claude-code when claude process IS running in iTerm2, got %q", got)
+	}
+}
+
+func TestBulkPollOnceCallsRunningAppsOnce(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mock.Running["com.t3tools.t3code"] = true
+	mock.Running["com.todesktop.230313mzl4w4u92"] = true
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.t3tools.t3code", Name: "T3 Code (Beta)"}
+
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+	mock.ResetCalls()
+
+	mgr.PollOnce(context.Background())
+
+	runningAppsCalls := 0
+	isAppRunningCalls := 0
+	for _, c := range mock.RecordedCalls() {
+		switch c.Method {
+		case "RunningApps":
+			runningAppsCalls++
+		case "IsAppRunning":
+			isAppRunningCalls++
+		}
+	}
+	if runningAppsCalls != 1 {
+		t.Fatalf("expected exactly 1 bulk RunningApps call per PollOnce, got %d", runningAppsCalls)
+	}
+	if isAppRunningCalls != 0 {
+		t.Fatalf("expected 0 per-target IsAppRunning calls during bulk PollOnce, got %d", isAppRunningCalls)
+	}
+
+	infos := mgr.ListTargets(context.Background())
+	runningByID := map[string]bool{}
+	for _, info := range infos {
+		runningByID[info.ID] = info.Running
+	}
+	if !runningByID["t3-code"] || !runningByID["cursor"] || runningByID["claude-code"] {
+		t.Fatalf("unexpected bulk running map: %+v", runningByID)
+	}
+}
+
+func TestT3CodeProbeCacheSkipsSQLiteWhenUnchanged(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "statev2.sqlite")
+	if err := os.WriteFile(dbPath, []byte("v1"), 0o644); err != nil {
+		t.Fatalf("write fake db: %v", err)
+	}
+
+	queryCalls := 0
+	tcpCalls := 0
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	cache := newT3CodeProbeCache(dbPath, "127.0.0.1:3773")
+	cache.nowFn = func() time.Time { return now }
+	cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool) {
+		queryCalls++
+		st := StatusIdle
+		if queryCalls > 1 {
+			st = StatusWaitingApproval
+		}
+		return StatusSnapshot{TargetID: "t3-code", Status: st, Source: "sqlite", UpdatedAt: now}, true
+	}
+	cache.tcpProbeFn = func(_ context.Context, _ string, _ time.Duration) bool {
+		tcpCalls++
+		return true
+	}
+
+	// Run 10 probes within TCP cooldown without changing DB -> 1 sqlite query, 1 TCP probe!
+	for i := 0; i < 10; i++ {
+		now = now.Add(200 * time.Millisecond)
+		snap, ok := cache.probe(context.Background(), true)
+		if !ok || snap.Status != StatusIdle {
+			t.Fatalf("probe %d: expected idle, got ok=%v snap=%+v", i, ok, snap)
+		}
+	}
+	if queryCalls != 1 {
+		t.Fatalf("expected 1 sqlite query across 10 unchanged polls, got %d", queryCalls)
+	}
+	if tcpCalls != 1 {
+		t.Fatalf("expected 1 TCP dial within 5s cooldown, got %d", tcpCalls)
+	}
+
+	// Mutate WAL file -> next probe must detect change and re-query SQLite once.
+	if err := os.WriteFile(dbPath+"-wal", []byte("wal-update-123"), 0o644); err != nil {
+		t.Fatalf("write wal: %v", err)
+	}
+	now = now.Add(6 * time.Second)
+	snap, ok := cache.probe(context.Background(), true)
+	if !ok || snap.Status != StatusWaitingApproval {
+		t.Fatalf("expected waiting_approval after WAL update, got ok=%v snap=%+v", ok, snap)
+	}
+	if queryCalls != 2 {
+		t.Fatalf("expected 2 sqlite queries after WAL change, got %d", queryCalls)
+	}
+	if tcpCalls != 2 {
+		t.Fatalf("expected 2 TCP dials after 5s cooldown elapsed, got %d", tcpCalls)
+	}
+}
+
+func TestClaudeCodeExpandedTerminalCompatibility(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	terminals := []string{"org.alacritty", "com.github.wez.wezterm", "net.kovidgoyal.kitty"}
+	for _, bid := range terminals {
+		// Without claude process running, none of these terminals should match claude-code.
+		mock.Running = map[string]bool{bid: true}
+		mock.Frontmost = macos.FrontmostApp{BundleID: bid}
+		mgr.PollOnce(context.Background())
+		if mgr.ActiveTargetID() == "claude-code" {
+			t.Fatalf("bare terminal %s hijacked active target to claude-code", bid)
+		}
+
+		// With claude process running, each terminal auto-follows to claude-code!
+		mock.Running["claude"] = true
+		mgr.PollOnce(context.Background())
+		if mgr.ActiveTargetID() != "claude-code" {
+			t.Fatalf("expected %s + claude process to auto-follow claude-code, got %q", bid, mgr.ActiveTargetID())
+		}
+	}
+}
+
+func TestSafeTestTargetReporting(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	// Offline CLI target returns clear error without activating iTerm2.
+	if _, err := mgr.TestTarget(context.Background(), "claude-code"); err == nil {
+		t.Fatalf("expected error testing offline claude-code target")
+	}
+
+	// GUI target focuses cleanly and returns human-readable confirmation.
+	msg, err := mgr.TestTarget(context.Background(), "cursor")
+	if err != nil {
+		t.Fatalf("TestTarget(cursor): %v", err)
+	}
+	if !strings.Contains(msg, "Cursor") {
+		t.Fatalf("expected human-readable message containing Cursor, got %q", msg)
 	}
 }

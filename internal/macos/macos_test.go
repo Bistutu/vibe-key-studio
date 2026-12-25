@@ -299,7 +299,19 @@ func TestMockExecutorPTTFocusAndPermissionDegradation(t *testing.T) {
 	ctx := context.Background()
 	mock := NewMockExecutor()
 	mock.Frontmost = FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity", PID: 100}
-	mock.RunningApps["com.google.antigravity"] = true
+	mock.Running["com.google.antigravity"] = true
+	mock.Running["claude"] = true
+
+	snap, err := mock.RunningApps(ctx)
+	if err != nil {
+		t.Fatalf("RunningApps failed: %v", err)
+	}
+	if !snap.HasMatch([]string{"com.google.antigravity"}, nil) || !snap.HasMatch(nil, []string{"claude"}) {
+		t.Fatalf("unexpected RunningSnapshot: %+v", snap)
+	}
+	if len(mock.ListInputSourceIDs()) == 0 {
+		t.Fatalf("expected default mock input sources")
+	}
 
 	if err := mock.HoldKeyDown(ctx, []string{"right_opt"}); err != nil {
 		t.Fatalf("HoldKeyDown failed: %v", err)

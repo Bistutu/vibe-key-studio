@@ -126,13 +126,14 @@ function submit() {
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-      data-testid="custom-profile-modal"
-      @click.self="emit('close')"
-    >
-      <div class="studio-card w-full max-w-lg rounded-2xl p-5">
+    <Transition name="modal-fade">
+      <div
+        v-if="open"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        data-testid="custom-profile-modal"
+        @click.self="emit('close')"
+      >
+        <div class="modal-panel studio-card w-full max-w-lg rounded-2xl p-5">
         <div class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-3">
           <div class="min-w-0">
             <h3 class="text-sm font-semibold text-[var(--text-primary)]">
@@ -273,5 +274,6 @@ function submit() {
         </form>
       </div>
     </div>
+    </Transition>
   </Teleport>
 </template>

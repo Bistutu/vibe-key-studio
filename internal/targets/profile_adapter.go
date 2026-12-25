@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"vibe-key-studio/internal/config"
@@ -30,6 +31,11 @@ type ProfileAdapter struct {
 	exec       macos.Executor
 	httpClient *http.Client
 	probeFn    StatusProbeFunc
+
+	httpAliveMu    sync.Mutex
+	lastHTTPCheck  time.Time
+	lastHTTPAlive  bool
+	httpAliveTTL   time.Duration
 }
 
 // NewProfileAdapter creates a ProfileAdapter from a validated ProfileSpec.
@@ -45,6 +51,7 @@ func NewProfileAdapter(spec config.ProfileSpec, kind string, caps AdapterCaps, e
 		httpClient: &http.Client{
 			Timeout: 4 * time.Second,
 		},
+		httpAliveTTL: 5 * time.Second,
 	}
 }
 
@@ -107,6 +114,23 @@ func (a *ProfileAdapter) FocusInputShortcut() []string {
 	return out
 }
 
+// DetectRunningFromSnapshot checks running state in memory against a bulk RunningSnapshot.
+func (a *ProfileAdapter) DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool {
+	if matchRuleRunningFromSnapshot(a.spec.Match, snap) {
+		return true
+	}
+	if a.spec.Status.PollURL != "" {
+		return a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL)
+	}
+	return false
+}
+
+// GetStatusFromSnapshot resolves status using a pre-fetched bulk RunningSnapshot (zero extra process scans).
+func (a *ProfileAdapter) GetStatusFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) (StatusSnapshot, error) {
+	running := a.DetectRunningFromSnapshot(ctx, snap)
+	return a.statusForRunning(ctx, running), nil
+}
+
 // DetectRunning checks whether the target app/process (or its local server) is running.
 func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
 	// If RequireProcess is set (e.g. CLI tools hosted inside iTerm2/Terminal like claude-code),
@@ -120,7 +144,7 @@ func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
 			}
 		}
 		if a.spec.Status.PollURL != "" {
-			if ok := a.probeHTTPAlive(ctx, a.spec.Status.PollURL); ok {
+			if ok := a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL); ok {
 				return true, nil
 			}
 		}
@@ -135,7 +159,7 @@ func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
 	}
 	// If the profile defines an HTTP poll endpoint (e.g. OpenCode serve on :4096), probe it as liveness.
 	if a.spec.Status.PollURL != "" {
-		if ok := a.probeHTTPAlive(ctx, a.spec.Status.PollURL); ok {
+		if ok := a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL); ok {
 			return true, nil
 		}
 	}
@@ -153,6 +177,10 @@ func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) 
 			UpdatedAt: time.Now(),
 		}, err
 	}
+	return a.statusForRunning(ctx, running), nil
+}
+
+func (a *ProfileAdapter) statusForRunning(ctx context.Context, running bool) StatusSnapshot {
 	if a.probeFn != nil {
 		if snap, ok := a.probeFn(ctx, running); ok {
 			if snap.TargetID == "" {
@@ -161,7 +189,7 @@ func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) 
 			if snap.UpdatedAt.IsZero() {
 				snap.UpdatedAt = time.Now()
 			}
-			return snap, nil
+			return snap
 		}
 	}
 	if !running {
@@ -170,11 +198,11 @@ func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) 
 			Status:    StatusOffline,
 			Source:    "process",
 			UpdatedAt: time.Now(),
-		}, nil
+		}
 	}
 	if a.spec.Status.Source == "http_poll" && a.spec.Status.PollURL != "" {
 		if snap, ok := a.probeHTTPStatus(ctx, a.spec.Status.PollURL); ok {
-			return snap, nil
+			return snap
 		}
 	}
 	return StatusSnapshot{
@@ -182,7 +210,17 @@ func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) 
 		Status:    StatusIdle,
 		Source:    "process",
 		UpdatedAt: time.Now(),
-	}, nil
+	}
+}
+
+func matchRuleRunningFromSnapshot(rule config.MatchRule, snap macos.RunningSnapshot) bool {
+	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" {
+		return snap.HasMatch(nil, []string{reqProc})
+	}
+	if len(rule.BundleIDs) == 0 && len(rule.ProcessNames) == 0 {
+		return false
+	}
+	return snap.HasMatch(rule.BundleIDs, rule.ProcessNames)
 }
 
 // ExecuteAction runs the requested canonical action using the profile's declarative binding or sensible fallback.
@@ -196,7 +234,7 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" && action != ActionFocus {
 		running, _ := a.DetectRunning(ctx)
 		if !running {
-			return fmt.Errorf("target %q (%s) is not running", a.spec.Name, reqProc)
+			return fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", a.spec.Name, reqProc)
 		}
 	}
 
@@ -409,6 +447,28 @@ func (a *ProfileAdapter) executeHTTP(ctx context.Context, spec config.ActionSpec
 	return nil
 }
 
+func (a *ProfileAdapter) probeHTTPAliveCached(ctx context.Context, rawURL string) bool {
+	ttl := a.httpAliveTTL
+	if ttl <= 0 {
+		ttl = 5 * time.Second
+	}
+	a.httpAliveMu.Lock()
+	if !a.lastHTTPCheck.IsZero() && time.Since(a.lastHTTPCheck) < ttl {
+		alive := a.lastHTTPAlive
+		a.httpAliveMu.Unlock()
+		return alive
+	}
+	a.httpAliveMu.Unlock()
+
+	alive := a.probeHTTPAlive(ctx, rawURL)
+
+	a.httpAliveMu.Lock()
+	a.lastHTTPCheck = time.Now()
+	a.lastHTTPAlive = alive
+	a.httpAliveMu.Unlock()
+	return alive
+}
+
 func (a *ProfileAdapter) probeHTTPAlive(ctx context.Context, rawURL string) bool {
 	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
@@ -539,39 +599,140 @@ func expandHomePath(p string) string {
 	return filepath.Join(home, p[2:])
 }
 
-// probeT3CodeStatus inspects T3 Code's local SQLite state (read-only via /usr/bin/sqlite3,
-// zero CGO) and local 127.0.0.1:3773 server liveness.
-func probeT3CodeStatus(ctx context.Context, running bool, dbPath string, addr string) (StatusSnapshot, bool) {
-	serverAlive := probeTCPAlive(ctx, addr, 250*time.Millisecond)
+// t3CodeProbeCache eliminates repeated sqlite3 subprocess forks and TCP dials
+// when T3 Code's SQLite database + WAL files have not changed.
+type t3CodeProbeCache struct {
+	mu          sync.Mutex
+	dbPath      string
+	addr        string
+	tcpCooldown time.Duration
+	nowFn       func() time.Time
+	queryFn     func(ctx context.Context, dbPath string) (StatusSnapshot, bool)
+	tcpProbeFn  func(ctx context.Context, addr string, timeout time.Duration) bool
+
+	lastTCPCheck time.Time
+	lastTCPAlive bool
+
+	hasDBStat    bool
+	lastDBMod    time.Time
+	lastDBSize   int64
+	lastWALMod   time.Time
+	lastWALSize  int64
+	hasDBSnap    bool
+	cachedDBSnap StatusSnapshot
+}
+
+func newT3CodeProbeCache(dbPath, addr string) *t3CodeProbeCache {
+	return &t3CodeProbeCache{
+		dbPath:      dbPath,
+		addr:        addr,
+		tcpCooldown: 5 * time.Second,
+		nowFn:       time.Now,
+		queryFn:     queryT3CodeSQLite,
+		tcpProbeFn:  probeTCPAlive,
+	}
+}
+
+func (c *t3CodeProbeCache) probe(ctx context.Context, running bool) (StatusSnapshot, bool) {
+	now := c.nowFn()
+	serverAlive := c.checkTCPCached(ctx, now)
 	if !running && !serverAlive {
 		return StatusSnapshot{
 			TargetID:  "t3-code",
 			Status:    StatusOffline,
 			Source:    "process",
-			UpdatedAt: time.Now(),
+			UpdatedAt: now,
 		}, true
 	}
 
-	resolved := expandHomePath(dbPath)
+	resolved := expandHomePath(c.dbPath)
 	if resolved != "" {
-		if _, err := os.Stat(resolved); err == nil {
-			if snap, ok := queryT3CodeSQLite(ctx, resolved); ok {
-				return snap, true
-			}
+		if snap, ok := c.queryDBIfChanged(ctx, resolved, now); ok {
+			return snap, true
 		}
 	}
 
 	detail := ""
 	if serverAlive {
-		detail = "Local server " + addr
+		detail = "Local server " + c.addr
 	}
 	return StatusSnapshot{
 		TargetID:  "t3-code",
 		Status:    StatusIdle,
 		Detail:    detail,
 		Source:    "process",
-		UpdatedAt: time.Now(),
+		UpdatedAt: now,
 	}, true
+}
+
+func (c *t3CodeProbeCache) checkTCPCached(ctx context.Context, now time.Time) bool {
+	c.mu.Lock()
+	if !c.lastTCPCheck.IsZero() && now.Sub(c.lastTCPCheck) < c.tcpCooldown {
+		alive := c.lastTCPAlive
+		c.mu.Unlock()
+		return alive
+	}
+	c.mu.Unlock()
+
+	alive := c.tcpProbeFn(ctx, c.addr, 250*time.Millisecond)
+
+	c.mu.Lock()
+	c.lastTCPCheck = now
+	c.lastTCPAlive = alive
+	c.mu.Unlock()
+	return alive
+}
+
+func (c *t3CodeProbeCache) queryDBIfChanged(ctx context.Context, resolvedPath string, now time.Time) (StatusSnapshot, bool) {
+	dbInfo, err := os.Stat(resolvedPath)
+	if err != nil {
+		return StatusSnapshot{}, false
+	}
+	var walMod time.Time
+	var walSize int64
+	if walInfo, err := os.Stat(resolvedPath + "-wal"); err == nil {
+		walMod = walInfo.ModTime()
+		walSize = walInfo.Size()
+	}
+
+	c.mu.Lock()
+	if c.hasDBStat &&
+		dbInfo.ModTime().Equal(c.lastDBMod) &&
+		dbInfo.Size() == c.lastDBSize &&
+		walMod.Equal(c.lastWALMod) &&
+		walSize == c.lastWALSize {
+		snap := c.cachedDBSnap
+		ok := c.hasDBSnap
+		c.mu.Unlock()
+		if ok {
+			snap.UpdatedAt = now
+			return snap, true
+		}
+		return StatusSnapshot{}, false
+	}
+	c.mu.Unlock()
+
+	snap, ok := c.queryFn(ctx, resolvedPath)
+
+	c.mu.Lock()
+	c.hasDBStat = true
+	c.lastDBMod = dbInfo.ModTime()
+	c.lastDBSize = dbInfo.Size()
+	c.lastWALMod = walMod
+	c.lastWALSize = walSize
+	c.hasDBSnap = ok
+	if ok {
+		snap.UpdatedAt = now
+		c.cachedDBSnap = snap
+	}
+	c.mu.Unlock()
+	return snap, ok
+}
+
+// probeT3CodeStatus inspects T3 Code's local SQLite state (read-only via /usr/bin/sqlite3,
+// zero CGO) and local 127.0.0.1:3773 server liveness.
+func probeT3CodeStatus(ctx context.Context, running bool, dbPath string, addr string) (StatusSnapshot, bool) {
+	return newT3CodeProbeCache(dbPath, addr).probe(ctx, running)
 }
 
 func probeTCPAlive(ctx context.Context, addr string, timeout time.Duration) bool {
@@ -755,6 +916,9 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 					"com.mitchellh.ghostty",
 					"dev.warp.Warp-Stable",
 					"org.tabby",
+					"org.alacritty",
+					"com.github.wez.wezterm",
+					"net.kovidgoyal.kitty",
 				},
 				ProcessNames:   []string{"claude"},
 				RequireProcess: "claude",
@@ -941,10 +1105,8 @@ func NewBuiltinProfileAdapters(executor macos.Executor) []TargetAdapter {
 
 		adapter := NewProfileAdapter(spec, "builtin", caps, executor)
 		if spec.ID == "t3-code" {
-			dbPath := spec.Status.SQLitePath
-			adapter.WithStatusProbe(func(ctx context.Context, running bool) (StatusSnapshot, bool) {
-				return probeT3CodeStatus(ctx, running, dbPath, "127.0.0.1:3773")
-			})
+			cache := newT3CodeProbeCache(spec.Status.SQLitePath, "127.0.0.1:3773")
+			adapter.WithStatusProbe(cache.probe)
 		}
 		adapters = append(adapters, adapter)
 	}

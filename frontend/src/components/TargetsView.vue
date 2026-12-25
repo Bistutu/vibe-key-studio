@@ -23,6 +23,7 @@ const emit = defineEmits<{
 
 const search = ref("");
 const filterMode = ref<"all" | "running" | "custom">("all");
+const filterIndex = computed(() => (filterMode.value === "all" ? 0 : filterMode.value === "running" ? 1 : 2));
 const modalOpen = ref(false);
 const editingTarget = ref<TargetSummary | null>(null);
 
@@ -68,27 +69,34 @@ function handleSave(profile: CustomProfileInput) {
           placeholder="搜索应用或 Bundle ID..."
           class="studio-input w-52 rounded-xl px-3 py-1.5 text-xs placeholder:text-[var(--text-muted)]"
         />
-        <div class="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 text-xs">
+        <div class="seg-track grid-cols-3 rounded-xl text-xs">
+          <span
+            class="seg-thumb rounded-lg"
+            :style="{
+              width: 'calc(33.333% - 2px)',
+              transform: `translateX(${filterIndex * 100}%)`,
+            }"
+          />
           <button
             type="button"
-            class="rounded-lg px-2.5 py-1 transition"
-            :class="filterMode === 'all' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
+            class="relative z-10 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors"
+            :class="filterMode === 'all' ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
             @click="filterMode = 'all'"
           >
             全部 {{ state.targets.length }}
           </button>
           <button
             type="button"
-            class="rounded-lg px-2.5 py-1 transition"
-            :class="filterMode === 'running' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
+            class="relative z-10 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors"
+            :class="filterMode === 'running' ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
             @click="filterMode = 'running'"
           >
             运行中 {{ state.targets.filter((t) => t.running).length }}
           </button>
           <button
             type="button"
-            class="rounded-lg px-2.5 py-1 transition"
-            :class="filterMode === 'custom' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
+            class="relative z-10 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors"
+            :class="filterMode === 'custom' ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
             @click="filterMode = 'custom'"
           >
             自定义 {{ state.targets.filter((t) => t.kind === 'custom').length }}

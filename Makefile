@@ -3,13 +3,19 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X vibe-key-studio/internal/app.Version=$(VERSION) -X vibe-key-studio/internal/app.Commit=$(COMMIT) -X vibe-key-studio/internal/app.BuildDate=$(DATE)
 
-.PHONY: dev frontend generate vet test build-arm64 build-amd64 package-macos clean
+.PHONY: dev frontend test-unit-fe test-e2e generate vet test bench build-arm64 build-amd64 package-macos clean
 
 dev:
 	CGO_ENABLED=0 go tool mygo dev
 
 frontend:
 	npm --prefix frontend run build
+
+test-unit-fe:
+	npm --prefix frontend run test:unit
+
+test-e2e:
+	node scripts/e2e-regression.mjs
 
 generate:
 	CGO_ENABLED=0 go tool mygo generate
@@ -19,6 +25,9 @@ vet:
 
 test:
 	CGO_ENABLED=0 go test -count=1 ./...
+
+bench:
+	CGO_ENABLED=0 go test -run=^$$ -bench=. -benchmem -benchtime=100ms ./...
 
 build-arm64: frontend
 	CGO_ENABLED=0 go tool mygo build -platform darwin/arm64 -version "$(VERSION)" -skip-dmg

@@ -7,6 +7,7 @@ import type {
   PTTConfig,
   StudioState,
 } from "../types/studio";
+import { shouldShowReadinessStrip } from "../lib/studioHelpers";
 import VibeKeyDeck from "./VibeKeyDeck.vue";
 
 const props = defineProps<{
@@ -16,9 +17,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectLayer: [index: number];
   updateLayer: [layer: LayerConfig];
+  resetLayer: [layerIndex: number];
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
   updatePtt: [ptt: PTTConfig];
+  requestAccessibility: [];
+  enableVirtualMode: [];
+  dismissOnboarding: [];
 }>();
 
 const historyExpanded = ref(false);
@@ -33,6 +38,8 @@ const activeTarget = computed(
     props.state.targets[0] ??
     null
 );
+
+const showReadiness = computed(() => shouldShowReadinessStrip(props.state));
 
 const shortLayerTitles = ["Layer 1 助手", "Layer 2 切换", "Layer 3 工作区"];
 
@@ -56,21 +63,81 @@ function formatTime(iso: string): string {
 
 <template>
   <div class="space-y-4">
-    <!-- Compact Single-Row Segmented Layer Switcher -->
+    <!-- Calm 3-Step Readiness Strip (auto-hides once ready or dismissed) -->
+    <section
+      v-if="showReadiness"
+      data-testid="onboarding-card"
+      class="studio-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3"
+    >
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-semibold text-[var(--text-primary)]">快速就绪</span>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+          :class="
+            state.permissions.accessibility
+              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+              : 'border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+          "
+          @click="!state.permissions.accessibility && emit('requestAccessibility')"
+        >
+          <span>{{ state.permissions.accessibility ? "✓" : "1." }}</span>
+          <span>授权辅助功能</span>
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+          :class="
+            state.device.connected || state.device.transportMode === 'virtual'
+              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+              : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]'
+          "
+          @click="!(state.device.connected || state.device.transportMode === 'virtual') && emit('enableVirtualMode')"
+        >
+          <span>{{ state.device.connected || state.device.transportMode === 'virtual' ? "✓" : "2." }}</span>
+          <span>连接 AU05 或开启模拟</span>
+        </button>
+
+        <span class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+          <span>3.</span>
+          <span>按住 Key 1 试说豆包语音</span>
+        </span>
+      </div>
+
+      <button
+        type="button"
+        data-testid="onboarding-dismiss-btn"
+        class="shrink-0 whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+        @click="emit('dismissOnboarding')"
+      >
+        不再提示
+      </button>
+    </section>
+
+    <!-- Sliding Segmented Layer Switcher -->
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div
-        class="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1"
+        class="seg-track grid-cols-3 rounded-xl"
         data-testid="layer-switcher"
       >
+        <span
+          class="seg-thumb rounded-lg"
+          :style="{
+            width: `calc(${100 / Math.max(1, state.layers.length)}% - 2px)`,
+            transform: `translateX(${state.activeLayer * 100}%)`,
+          }"
+        />
         <button
           v-for="layer in state.layers"
           :key="layer.index"
           type="button"
           :data-testid="`layer-tab-${layer.index}`"
-          class="rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition"
+          class="relative z-10 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors"
           :class="
             state.activeLayer === layer.index
-              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+              ? 'text-[var(--text-primary)] font-semibold'
               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
           "
           @click="emit('selectLayer', layer.index)"
@@ -90,11 +157,13 @@ function formatTime(iso: string): string {
       :device="state.device"
       :ptt="state.ptt"
       :ptt-active="state.pttActive"
+      :key-previews="state.keyPreviews"
       :active-target="activeTarget"
       :targets="state.targets"
       @trigger="(c, g) => emit('triggerControl', c, g)"
       @key-hold="(c, down) => emit('keyHold', c, down)"
       @update-layer="(l) => emit('updateLayer', l)"
+      @reset-layer="(idx) => emit('resetLayer', idx)"
       @update-ptt="(p) => emit('updatePtt', p)"
     />
 
@@ -125,8 +194,10 @@ function formatTime(iso: string): string {
         点击或按住上方 AU05 按键即可测试动作分发。
       </div>
 
-      <div
+      <TransitionGroup
         v-else
+        name="activity-slide"
+        tag="div"
         class="mt-2 divide-y divide-[var(--border-subtle)]"
         :class="historyExpanded ? 'max-h-56 overflow-y-auto pr-1' : ''"
       >
@@ -156,7 +227,7 @@ function formatTime(iso: string): string {
             {{ item.ok ? "成功" : "提示" }}
           </span>
         </div>
-      </div>
+      </TransitionGroup>
     </section>
   </div>
 </template>

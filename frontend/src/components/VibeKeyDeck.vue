@@ -10,16 +10,20 @@ import {
   type DeviceInfo,
   type GestureKind,
   type KeyMode,
+  type KeyPreview,
+  type KeyTone,
   type LayerConfig,
   type PTTConfig,
   type TargetSummary,
 } from "../types/studio";
+import { formatDeviceStatusPill, resolveKeyPreviewClient } from "../lib/studioHelpers";
 
 const props = defineProps<{
   layer: LayerConfig;
   device: DeviceInfo;
   ptt: PTTConfig;
   pttActive: boolean;
+  keyPreviews?: KeyPreview[];
   activeTarget: TargetSummary | null;
   targets: TargetSummary[];
 }>();
@@ -28,6 +32,7 @@ const emit = defineEmits<{
   trigger: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
   updateLayer: [layer: LayerConfig];
+  resetLayer: [layerIndex: number];
   updatePtt: [ptt: PTTConfig];
 }>();
 
@@ -35,8 +40,11 @@ type SelectedSlot = 0 | 1 | 2 | "knob";
 
 const selectedSlot = ref<SelectedSlot>(0);
 const localPressed = ref<Set<ControlIndex>>(new Set());
+const rippleKey = ref<Record<number, number>>({ 0: 0, 1: 0, 2: 0 });
 const activePTTHoldIdx = ref<0 | 1 | 2 | null>(null);
 const knobAngle = ref(0);
+const knobPulseDir = ref<"cw" | "ccw" | null>(null);
+let knobPulseTimer: ReturnType<typeof setTimeout> | null = null;
 let holdTimer: ReturnType<typeof setTimeout> | null = null;
 let holdFired = false;
 
@@ -113,50 +121,67 @@ function savePTT() {
   });
 }
 
-// ---- Hardware Deck Display Helpers ----
+// ---- Dynamic Visual State ----
 const ledGlow = computed(() => {
   if (!props.device.connected || props.device.settings.ledMode === "always_off") {
     return "#52525b";
   }
-  if (props.pttActive) {
-    return "#10b981";
-  }
+  if (props.pttActive) return "#10b981";
   const status: AgentStatus = props.activeTarget?.status ?? "idle";
   return STATUS_META[status].glowColor;
 });
 
-const deviceStatusText = computed(() => {
-  if (props.device.connected) {
-    if (props.device.transportMode === "virtual") {
-      return props.device.batteryLevel >= 0 ? `模拟模式 · ${props.device.batteryLevel}%` : "模拟模式";
-    }
-    if (!props.device.bodyOnline) {
-      return "休眠中 · 按任意键唤醒";
-    }
-    return props.device.batteryLevel >= 0 ? `实机在线 · ${props.device.batteryLevel}%` : "实机在线";
-  }
-  return props.device.connectionHint || "未连接";
+const ledShouldBreathe = computed(() => {
+  if (!props.device.connected || props.device.settings.ledMode === "always_off") return false;
+  const st = props.activeTarget?.status;
+  return props.pttActive || st === "running" || st === "waiting_approval";
 });
+
+const deviceStatusText = computed(() => formatDeviceStatusPill(props.device));
 
 const isPressed = (idx: ControlIndex) =>
   localPressed.value.has(idx) || props.device.pressedControls.includes(idx);
 
 const isPTTKey = (idx: 0 | 1 | 2) => props.layer.keys[idx]?.mode === "push_to_talk";
 
-const pttTriggerLabel = computed(() => {
-  const keys = props.ptt?.triggerKeys ?? ["right_opt"];
-  const map: Record<string, string> = {
-    right_opt: "右 Option",
-    left_opt: "左 Option",
-    right_cmd: "右 Cmd",
-    left_cmd: "左 Cmd",
-    fn: "Fn / Globe",
-  };
-  return keys.map((k) => map[k] ?? k.toUpperCase()).join(" + ");
-});
+function getKeyPreview(idx: 0 | 1 | 2): KeyPreview {
+  if (props.keyPreviews && props.keyPreviews[idx]) {
+    return props.keyPreviews[idx];
+  }
+  return resolveKeyPreviewClient(
+    props.layer.keys[idx],
+    props.activeTarget?.status ?? "idle",
+    props.ptt,
+    props.pttActive
+  );
+}
+
+function toneBorderClass(tone: KeyTone, selected: boolean): string {
+  switch (tone) {
+    case "warning":
+      return "border-amber-400/75 bg-gradient-to-b from-amber-500/20 to-zinc-900/95 shadow-[0_4px_0_#07080c,0_0_20px_rgba(251,191,36,0.18)]";
+    case "danger":
+      return "border-rose-400/70 bg-gradient-to-b from-rose-500/18 to-zinc-900/95 shadow-[0_4px_0_#07080c,0_0_18px_rgba(251,113,133,0.16)]";
+    case "success":
+      return "border-emerald-400/80 bg-emerald-500/20 shadow-[0_0_24px_rgba(16,185,129,0.28)]";
+    case "accent":
+      return selected
+        ? "border-indigo-400/65 bg-gradient-to-b from-zinc-800/95 to-zinc-900 shadow-[0_4px_0_#07080c]"
+        : "border-indigo-400/35 bg-gradient-to-b from-zinc-800/85 to-zinc-900/95 shadow-[0_4px_0_#07080c] hover:border-indigo-400/55";
+    default:
+      return selected
+        ? "border-indigo-400/60 bg-gradient-to-b from-zinc-800/95 to-zinc-900 shadow-[0_4px_0_#07080c]"
+        : "border-white/10 bg-gradient-to-b from-zinc-800/75 to-zinc-900/90 shadow-[0_4px_0_#07080c] hover:border-white/20";
+  }
+}
+
+function triggerRipple(idx: 0 | 1 | 2) {
+  rippleKey.value = { ...rippleKey.value, [idx]: (rippleKey.value[idx] ?? 0) + 1 };
+}
 
 function onKeyPointerDown(idx: 0 | 1 | 2, ev: PointerEvent) {
   selectedSlot.value = idx;
+  triggerRipple(idx);
   if (isPTTKey(idx)) {
     const target = ev.currentTarget as HTMLElement | null;
     try {
@@ -250,6 +275,11 @@ function triggerQuickLong(control: 0 | 1 | 2 | 3) {
 function rotateKnob(dir: "cw" | "ccw") {
   selectedSlot.value = "knob";
   knobAngle.value += dir === "cw" ? 24 : -24;
+  knobPulseDir.value = dir;
+  if (knobPulseTimer) clearTimeout(knobPulseTimer);
+  knobPulseTimer = setTimeout(() => {
+    knobPulseDir.value = null;
+  }, 260);
   emit("trigger", dir === "cw" ? 4 : 5, dir === "cw" ? "rotate_cw" : "rotate_ccw");
 }
 
@@ -288,7 +318,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
 
 <template>
   <div class="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-    <!-- Left: Minimalist Interactive AU05 Vibe Key Hardware Deck -->
+    <!-- Left: Tactile, Context-Aware AU05 Vibe Key Hardware Deck -->
     <section
       class="studio-card lg:col-span-7 rounded-2xl p-5"
       data-testid="vibe-key-deck"
@@ -297,20 +327,20 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
         <div class="min-w-0">
           <h2 class="text-sm font-semibold text-[var(--text-primary)]">AU05 Vibe Key</h2>
           <p class="text-[11px] text-[var(--text-muted)]">
-            按住 PTT 键说话 · 点击普通键触发 · 滚轮控制旋钮
+            键帽随助手状态实时变化 · 按住语音键说话 · 滚轮控制旋钮
           </p>
         </div>
 
         <div class="flex shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
           <span
-            class="h-2 w-2 rounded-full"
+            class="h-2 w-2 rounded-full transition-colors"
             :style="{ backgroundColor: ledGlow, boxShadow: device.connected ? `0 0 8px ${ledGlow}` : 'none' }"
           />
           <span class="whitespace-nowrap">{{ deviceStatusText }}</span>
         </div>
       </div>
 
-      <!-- Tactile Anodized AU05 Hardware Silhouette -->
+      <!-- Anodized AU05 Hardware Silhouette -->
       <div
         class="mx-auto rounded-[24px] border border-white/12 bg-gradient-to-br from-[#232734] via-[#171a24] to-[#0f1219] p-4 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_16px_36px_rgba(0,0,0,0.32)]"
       >
@@ -318,6 +348,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
           <div class="flex items-center gap-2">
             <div
               class="h-1.5 w-14 rounded-full transition-all duration-300"
+              :class="ledShouldBreathe ? 'animate-led-breathe' : ''"
               :style="{
                 backgroundColor: ledGlow,
                 boxShadow: device.connected ? `0 0 12px ${ledGlow}` : 'none',
@@ -329,10 +360,10 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
           </div>
           <span
             data-testid="ptt-active-badge"
-            class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+            class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors"
             :class="
               pttActive
-                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200 animate-pulse'
+                ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
                 : 'border-white/10 bg-white/5 text-zinc-400'
             "
           >
@@ -342,7 +373,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
         </div>
 
         <div class="grid grid-cols-12 items-center gap-4">
-          <!-- 3 Mechanical Keys -->
+          <!-- 3 Low-Profile Mechanical Keys -->
           <div class="col-span-7 flex flex-col gap-2.5">
             <div
               v-for="idx in keyIndices"
@@ -352,15 +383,14 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
               <button
                 type="button"
                 :data-testid="`deck-key-${idx + 1}`"
-                class="relative flex w-full min-w-0 items-center justify-between rounded-xl border px-3.5 py-3 text-left transition-all duration-100 select-none focus:outline-none touch-none"
+                class="relative flex w-full min-w-0 items-center justify-between overflow-hidden rounded-xl border px-3.5 py-3 text-left transition-all duration-100 select-none focus:outline-none touch-none"
                 :class="[
+                  isPressed(idx)
+                    ? 'translate-y-[2px] scale-[0.985] shadow-inner'
+                    : '',
                   isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx)
-                    ? 'translate-y-0.5 scale-[0.985] border-emerald-400/80 bg-emerald-500/20 shadow-[0_0_20px_rgba(16,185,129,0.28)]'
-                    : isPressed(idx)
-                      ? 'translate-y-0.5 scale-[0.985] border-indigo-400/70 bg-indigo-500/20'
-                      : selectedSlot === idx
-                        ? 'border-indigo-400/60 bg-gradient-to-b from-zinc-800/95 to-zinc-900 shadow-[0_4px_0_#07080c]'
-                        : 'border-white/10 bg-gradient-to-b from-zinc-800/75 to-zinc-900/90 shadow-[0_4px_0_#07080c] hover:border-white/20',
+                    ? 'translate-y-[2px] scale-[0.985] border-emerald-400/80 bg-emerald-500/20 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
+                    : toneBorderClass(getKeyPreview(idx).tone, selectedSlot === idx),
                 ]"
                 @pointerdown="onKeyPointerDown(idx, $event)"
                 @pointerup="onKeyPointerUp(idx, $event)"
@@ -369,46 +399,65 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
                 @keydown.enter.prevent="!isPTTKey(idx) && emit('trigger', idx, 'short_press')"
                 @keydown.space.prevent="!isPTTKey(idx) && emit('trigger', idx, 'short_press')"
               >
-                <div class="min-w-0">
+                <!-- Radial Press Ripple -->
+                <span
+                  v-if="rippleKey[idx] > 0"
+                  :key="rippleKey[idx]"
+                  class="key-ripple-ring pointer-events-none absolute inset-0 rounded-xl bg-indigo-400/20"
+                />
+
+                <div class="relative z-10 min-w-0">
                   <div class="flex items-center gap-1.5">
                     <span class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-300">
                       K{{ idx + 1 }}
                     </span>
-                    <span class="truncate text-xs font-semibold text-zinc-100">
-                      {{ isPTTKey(idx) ? (layer.keys[idx].label || '按住说话') : actionLabel(layer.keys[idx].short) }}
+                    <span
+                      :data-testid="`deck-key-${idx + 1}-label`"
+                      class="truncate text-xs font-semibold text-zinc-100"
+                    >
+                      {{ getKeyPreview(idx).label }}
                     </span>
+
+                    <!-- PTT Recording Waveform or Pill -->
                     <span
                       v-if="isPTTKey(idx)"
                       :data-testid="`deck-key-${idx + 1}-ptt-badge`"
-                      class="shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold"
                       :class="
                         pttActive || activePTTHoldIdx === idx
-                          ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200 animate-pulse'
+                          ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
                           : 'border-indigo-400/40 bg-indigo-500/15 text-indigo-200'
                       "
                     >
-                      {{ pttActive || activePTTHoldIdx === idx ? '录音中' : '按住说话 · PTT' }}
+                      <template v-if="pttActive || activePTTHoldIdx === idx">
+                        <span class="inline-flex h-2.5 items-center gap-0.5">
+                          <span class="ptt-wave-bar h-2" style="animation-delay: 0ms" />
+                          <span class="ptt-wave-bar h-2.5" style="animation-delay: 150ms" />
+                          <span class="ptt-wave-bar h-1.5" style="animation-delay: 300ms" />
+                        </span>
+                        录音中
+                      </template>
+                      <template v-else>按住说话 · PTT</template>
                     </span>
                   </div>
 
-                  <div v-if="isPTTKey(idx)" class="mt-1 truncate text-[10px] text-zinc-400">
-                    {{ pttTriggerLabel }}<span v-if="ptt.autoFocusInput" class="text-emerald-300/90"> · 自动聚焦输入框</span>
-                  </div>
-                  <div v-else class="mt-1 truncate text-[10px] text-zinc-400">
-                    长按 {{ actionLabel(layer.keys[idx].long) }}
-                    <span v-if="layer.keys[idx].targetOverride" class="text-indigo-300">
-                      · {{ layer.keys[idx].targetOverride }}
-                    </span>
+                  <div class="mt-1 truncate text-[10px] text-zinc-400">
+                    {{ getKeyPreview(idx).sublabel }}
                   </div>
                 </div>
+
                 <span
-                  class="ml-2 h-1.5 w-1.5 shrink-0 rounded-full"
+                  class="relative z-10 ml-2 h-1.5 w-1.5 shrink-0 rounded-full transition-colors"
                   :class="
                     isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx)
                       ? 'bg-emerald-400'
-                      : selectedSlot === idx
-                        ? 'bg-indigo-400'
-                        : 'bg-zinc-600'
+                      : getKeyPreview(idx).tone === 'warning'
+                        ? 'bg-amber-400'
+                        : getKeyPreview(idx).tone === 'danger'
+                          ? 'bg-rose-400'
+                          : selectedSlot === idx
+                            ? 'bg-indigo-400'
+                            : 'bg-zinc-600'
                   "
                 />
               </button>
@@ -418,7 +467,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
                 type="button"
                 :data-testid="`deck-key-${idx + 1}-long`"
                 title="触发长按"
-                class="shrink-0 whitespace-nowrap rounded-lg border border-white/10 bg-zinc-900/90 px-2 py-2 text-[10px] font-medium text-zinc-400 hover:border-indigo-400/40 hover:text-indigo-200 transition"
+                class="shrink-0 whitespace-nowrap rounded-lg border border-white/10 bg-zinc-900/90 px-2 py-2 text-[10px] font-medium text-zinc-400 hover:border-indigo-400/40 hover:text-indigo-200 transition active:scale-95"
                 @click="triggerQuickLong(idx)"
               >
                 长按
@@ -426,14 +475,16 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
             </div>
           </div>
 
-          <!-- Rotary Encoder Knob -->
+          <!-- Rotary Encoder Knob with Directional Glow -->
           <div class="col-span-5 flex flex-col items-center justify-center" @wheel.prevent="onKnobWheel">
             <div
-              class="relative flex h-32 w-32 items-center justify-center rounded-full border-2 p-2 transition-all"
+              class="relative flex h-32 w-32 items-center justify-center rounded-full border-2 p-2 transition-all duration-200"
               :class="
-                selectedSlot === 'knob'
-                  ? 'border-indigo-400/65 bg-zinc-950/90 shadow-[0_0_24px_rgba(99,102,241,0.22)]'
-                  : 'border-white/10 bg-zinc-950/80'
+                knobPulseDir
+                  ? 'border-indigo-400 bg-zinc-950/90 shadow-[0_0_28px_rgba(99,102,241,0.38)]'
+                  : selectedSlot === 'knob'
+                    ? 'border-indigo-400/65 bg-zinc-950/90 shadow-[0_0_24px_rgba(99,102,241,0.22)]'
+                    : 'border-white/10 bg-zinc-950/80'
               "
             >
               <button
@@ -447,10 +498,13 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
                 @keydown.enter.prevent="emit('trigger', 3, 'short_press')"
               >
                 <div
-                  class="pointer-events-none absolute inset-1.5 rounded-full transition-transform duration-150"
-                  :style="{ transform: `rotate(${knobAngle}deg)` }"
+                  class="pointer-events-none absolute inset-1.5 rounded-full"
+                  :style="{
+                    transform: `rotate(${knobAngle}deg)`,
+                    transition: 'transform 220ms var(--ease-spring)',
+                  }"
                 >
-                  <span class="absolute left-1/2 top-1 h-2 w-1 -translate-x-1/2 rounded-full bg-indigo-400 shadow-[0_0_6px_#818cf8]" />
+                  <span class="absolute left-1/2 top-1 h-2.5 w-1 -translate-x-1/2 rounded-full bg-indigo-400 shadow-[0_0_8px_#818cf8]" />
                 </div>
                 <span class="font-mono text-[9px] uppercase tracking-widest text-zinc-400">KNOB</span>
                 <span class="mt-0.5 text-[11px] font-semibold text-zinc-100">
@@ -466,7 +520,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
               <button
                 type="button"
                 data-testid="deck-knob-ccw"
-                class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:border-indigo-400/40 transition"
+                class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:border-indigo-400/40 transition active:scale-95"
                 @click="rotateKnob('ccw')"
               >
                 ↺ {{ actionLabel(layer.knob.ccw) }}
@@ -474,7 +528,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
               <button
                 type="button"
                 data-testid="deck-knob-long"
-                class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-indigo-300 hover:border-indigo-400/40 transition"
+                class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-indigo-300 hover:border-indigo-400/40 transition active:scale-95"
                 @click="triggerQuickLong(3)"
               >
                 切层
@@ -482,7 +536,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
               <button
                 type="button"
                 data-testid="deck-knob-cw"
-                class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:border-indigo-400/40 transition"
+                class="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:border-indigo-400/40 transition active:scale-95"
                 @click="rotateKnob('cw')"
               >
                 {{ actionLabel(layer.knob.cw) }} ↻
@@ -493,15 +547,27 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
       </div>
     </section>
 
-    <!-- Right: Contextual Inspector (Shows ONLY selected Key or Knob; inline Doubao PTT when PTT key selected) -->
+    <!-- Right: Restrained Contextual Inspector -->
     <section
       class="studio-card lg:col-span-5 rounded-2xl p-5"
       data-testid="keymap-editor"
     >
       <div class="mb-3.5 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-        <h3 class="truncate text-sm font-semibold text-[var(--text-primary)]">
-          {{ selectedSlot === 'knob' ? '旋钮设置' : `Key ${selectedSlot + 1} 设置` }}
-        </h3>
+        <div class="flex min-w-0 items-center gap-2">
+          <h3 class="truncate text-sm font-semibold text-[var(--text-primary)]">
+            {{ selectedSlot === 'knob' ? '旋钮设置' : `Key ${selectedSlot + 1} 设置` }}
+          </h3>
+          <button
+            type="button"
+            data-testid="reset-layer-btn"
+            title="恢复本层默认键位"
+            class="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition"
+            @click="emit('resetLayer', layer.index)"
+          >
+            恢复默认层
+          </button>
+        </div>
+
         <div class="flex shrink-0 gap-1">
           <button
             v-for="idx in keyIndices"
@@ -534,17 +600,20 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
 
       <!-- Selected Key Inspector -->
       <div v-if="selectedSlot !== 'knob'" class="space-y-3">
-        <!-- Mode Segmented Control -->
-        <div class="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1">
+        <!-- Sliding 2-Way Mode Control -->
+        <div class="seg-track grid-cols-2 rounded-xl">
+          <span
+            class="seg-thumb rounded-lg"
+            :style="{
+              width: 'calc(50% - 3px)',
+              transform: `translateX(${isPTTKey(selectedSlot) ? '100%' : '0%'})`,
+            }"
+          />
           <button
             type="button"
             data-testid="keymap-mode-tap-hold"
-            class="rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
-            :class="
-              !isPTTKey(selectedSlot)
-                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            "
+            class="relative z-10 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors"
+            :class="!isPTTKey(selectedSlot) ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'"
             @click="updateKeyField(selectedSlot, 'mode', 'tap_hold')"
           >
             短按 / 长按
@@ -552,12 +621,8 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
           <button
             type="button"
             data-testid="keymap-mode-ptt"
-            class="rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
-            :class="
-              isPTTKey(selectedSlot)
-                ? 'bg-emerald-500 text-white shadow-sm'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            "
+            class="relative z-10 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors"
+            :class="isPTTKey(selectedSlot) ? 'text-emerald-600 dark:text-emerald-300 font-semibold' : 'text-[var(--text-muted)]'"
             @click="updateKeyField(selectedSlot, 'mode', 'push_to_talk')"
           >
             按住说话 (PTT)
@@ -567,17 +632,17 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
         <!-- Contextual Doubao PTT Inspector -->
         <div v-if="isPTTKey(selectedSlot)" class="space-y-3" data-testid="ptt-config-card">
           <div>
-            <label class="block text-[11px] font-medium text-[var(--text-secondary)]">豆包语音触发热键</label>
+            <label class="block text-[11px] font-medium text-[var(--text-secondary)]">语音触发热键</label>
             <select
               data-testid="ptt-trigger-select"
               :value="triggerPreset"
               class="studio-input mt-1 w-full rounded-xl px-3 py-2 text-xs"
               @change="onPresetChange(($event.target as HTMLSelectElement).value)"
             >
-              <option value="right_opt">右 Option (豆包默认 · right_opt)</option>
-              <option value="left_opt">左 Option (left_opt)</option>
-              <option value="right_cmd">右 Command (right_cmd)</option>
-              <option value="fn">Fn / Globe (fn)</option>
+              <option value="right_opt">右 Option（豆包默认）</option>
+              <option value="left_opt">左 Option</option>
+              <option value="right_cmd">右 Command</option>
+              <option value="fn">Fn / Globe</option>
               <option value="custom">自定义快捷键...</option>
             </select>
           </div>
@@ -594,7 +659,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
 
           <div class="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
             <label class="flex cursor-pointer items-center justify-between gap-2 text-xs">
-              <span class="font-medium text-[var(--text-primary)]">自动聚焦聊天输入框</span>
+              <span class="font-medium text-[var(--text-primary)]">自动定位聊天输入框</span>
               <input
                 v-model="pttForm.autoFocusInput"
                 data-testid="ptt-auto-focus-toggle"
@@ -626,7 +691,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
             </label>
 
             <label class="flex cursor-pointer items-center justify-between gap-2 text-xs">
-              <span class="font-medium text-[var(--text-primary)]">按下时切到豆包输入法</span>
+              <span class="font-medium text-[var(--text-primary)]">按下时自动切到豆包</span>
               <input
                 v-model="pttForm.switchInputSource"
                 data-testid="ptt-switch-ime-toggle"
@@ -647,10 +712,10 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
           <button
             type="button"
             data-testid="ptt-save-btn"
-            class="w-full rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] transition"
+            class="w-full rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] active:scale-[0.99] transition"
             @click="savePTT"
           >
-            保存 PTT 配置
+            保存语音配置
           </button>
         </div>
 
@@ -671,7 +736,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
           </div>
 
           <div>
-            <label class="block text-[11px] font-medium text-[var(--text-secondary)]">长按动作 (≥450ms)</label>
+            <label class="block text-[11px] font-medium text-[var(--text-secondary)]">长按动作</label>
             <select
               data-testid="keymap-long-select"
               :value="layer.keys[selectedSlot].long"
@@ -685,7 +750,7 @@ const keyIndices: (0 | 1 | 2)[] = [0, 1, 2];
           </div>
 
           <div>
-            <label class="block text-[11px] font-medium text-[var(--text-secondary)]">目标应用</label>
+            <label class="block text-[11px] font-medium text-[var(--text-secondary)]">指定应用</label>
             <select
               :value="layer.keys[selectedSlot].targetOverride ?? ''"
               class="studio-input mt-1 w-full rounded-xl px-3 py-2 text-xs"

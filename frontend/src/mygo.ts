@@ -112,6 +112,13 @@ export interface InputEvent {
   timestamp: string;
 }
 
+export interface KeyPreview {
+  label: string;
+  sublabel?: string;
+  actionId: ActionID;
+  tone: string;
+}
+
 /** KeySlotView is the UI representation of a single AU05 key binding. */
 export interface KeySlotView {
   label: string;
@@ -158,14 +165,35 @@ export interface PermissionStatus {
 
 export type RoutingMode = string;
 
+/** SelfCheckItem describes a single diagnostic probe result in the 1-click self-check panel. */
+export interface SelfCheckItem {
+  id: string;
+  label: string;
+  /** "pass" | "warn" | "fail" */
+  status: string;
+  detail: string;
+}
+
+/** SelfCheckReport aggregates live system readiness checks and measured latency. */
+export interface SelfCheckReport {
+  checkedAt: string;
+  frontmostLatencyUs: number;
+  runningLatencyUs: number;
+  items: SelfCheckItem[];
+}
+
 /** StudioState is the complete top-level state snapshot synced to the Vibe Key Studio frontend. */
 export interface StudioState {
+  revision: number;
   appName: string;
   appVersion: string;
   goVersion: string;
   platform: string;
   arch: string;
   theme: string;
+  reducedMotion: boolean;
+  showHud: boolean;
+  onboardingDismissed: boolean;
   routingMode: RoutingMode;
   activeTargetId: string;
   frontmostBundleId: string;
@@ -178,6 +206,7 @@ export interface StudioState {
   permissions: PermissionStatus;
   device: DeviceSnapshot;
   layers: LayerView[];
+  keyPreviews: KeyPreview[];
   targets: TargetView[];
   hooks: HookView[];
   activities: ActivityEntry[];
@@ -215,12 +244,18 @@ export const StudioService = {
   cycleTarget: bind<[number], StudioState>("StudioService.CycleTarget", (delta: number) => [delta]),
   /** DeleteCustomProfile removes a user-defined app profile. */
   deleteCustomProfile: bind<[string], StudioState>("StudioService.DeleteCustomProfile", (targetID: string) => [targetID]),
+  /** DismissOnboarding permanently dismisses the first-run readiness checklist card. */
+  dismissOnboarding: bind<[], StudioState>("StudioService.DismissOnboarding", () => []),
+  /** ExportConfig exports the complete persisted AppConfig and custom profiles as formatted JSON. */
+  exportConfig: bind<[], string>("StudioService.ExportConfig", () => []),
   /** FocusTarget activates a target window (and optionally locks routing onto it). */
   focusTarget: bind<[string, boolean], StudioState>("StudioService.FocusTarget", (targetID: string, lock: boolean) => [targetID, lock]),
   /** GetSnapshot returns the complete real-time StudioState snapshot. */
   getSnapshot: bind<[], StudioState>("StudioService.GetSnapshot", () => []),
   /** GetState returns the full StudioState snapshot. */
   getState: bind<[], StudioState>("StudioService.GetState", () => []),
+  /** ImportConfig validates and applies a portable JSON ConfigBundle to live studio state. */
+  importConfig: bind<[string], StudioState>("StudioService.ImportConfig", (rawJSON: string) => [rawJSON]),
   /** InstallHook installs Vibe Key status hooks for antigravity / codex / claude-code / cursor. */
   installHook: bind<[string], StudioState>("StudioService.InstallHook", (targetID: string) => [targetID]),
   /** OpenSystemSettings opens macOS Privacy & Security settings for accessibility or input_monitoring. */
@@ -231,6 +266,10 @@ export const StudioService = {
   reconnectDevice: bind<[], StudioState>("StudioService.ReconnectDevice", () => []),
   /** RequestAccessibility triggers the macOS Accessibility permission prompt. */
   requestAccessibility: bind<[], StudioState>("StudioService.RequestAccessibility", () => []),
+  /** ResetLayer restores a single layer back to its factory default keymap and persists. */
+  resetLayer: bind<[number], StudioState>("StudioService.ResetLayer", (layerIndex: number) => [layerIndex]),
+  /** RunSelfCheck executes live readiness diagnostics and latency measurements. */
+  runSelfCheck: bind<[], SelfCheckReport>("StudioService.RunSelfCheck", () => []),
   /** SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle. */
   safeDisconnectDevice: bind<[], StudioState>("StudioService.SafeDisconnectDevice", () => []),
   /** SaveCustomProfile creates or updates a user-defined JSON app profile. */
@@ -239,8 +278,12 @@ export const StudioService = {
   setLayer: bind<[number], StudioState>("StudioService.SetLayer", (layerIndex: number) => [layerIndex]),
   /** SetLockedTarget pins the active target and switches routing mode to locked. */
   setLockedTarget: bind<[string], StudioState>("StudioService.SetLockedTarget", (targetID: string) => [targetID]),
+  /** SetReducedMotion updates and persists the user's reduced-motion preference. */
+  setReducedMotion: bind<[boolean], StudioState>("StudioService.SetReducedMotion", (enabled: boolean) => [enabled]),
   /** SetRoutingMode switches between "auto_follow" and "locked". */
   setRoutingMode: bind<[string], StudioState>("StudioService.SetRoutingMode", (mode: string) => [mode]),
+  /** SetShowHUD updates and persists whether transient layer/target feedback notifications are shown. */
+  setShowHUD: bind<[boolean], StudioState>("StudioService.SetShowHUD", (enabled: boolean) => [enabled]),
   /** SetTheme updates and persists the studio theme ("system" | "light" | "dark"). */
   setTheme: bind<[string], StudioState>("StudioService.SetTheme", (theme: string) => [theme]),
   /** SetTransportMode switches AU05 between "auto", "hardware", and "virtual". */

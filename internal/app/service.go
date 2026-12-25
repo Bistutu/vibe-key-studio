@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -108,30 +110,51 @@ type HookView struct {
 	LastEventAt string `json:"lastEventAt,omitempty"`
 }
 
+// SelfCheckItem describes a single diagnostic probe result in the 1-click self-check panel.
+type SelfCheckItem struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Status string `json:"status"` // "pass" | "warn" | "fail"
+	Detail string `json:"detail"`
+}
+
+// SelfCheckReport aggregates live system readiness checks and measured latency.
+type SelfCheckReport struct {
+	CheckedAt          time.Time       `json:"checkedAt"`
+	FrontmostLatencyUs int64           `json:"frontmostLatencyUs"`
+	RunningLatencyUs   int64           `json:"runningLatencyUs"`
+	Items              []SelfCheckItem `json:"items"`
+}
+
 // StudioState is the complete top-level state snapshot synced to the Vibe Key Studio frontend.
 type StudioState struct {
-	AppName           string                 `json:"appName"`
-	AppVersion        string                 `json:"appVersion"`
-	GoVersion         string                 `json:"goVersion"`
-	Platform          string                 `json:"platform"`
-	Arch              string                 `json:"arch"`
-	Theme             string                 `json:"theme"`
-	RoutingMode       config.RoutingMode     `json:"routingMode"`
-	ActiveTargetID    string                 `json:"activeTargetId"`
-	FrontmostBundleID string                 `json:"frontmostBundleId"`
-	FrontmostAppName  string                 `json:"frontmostAppName"`
-	ActiveLayer       int                    `json:"activeLayer"`
-	HookServerURL     string                 `json:"hookServerUrl"`
-	HookServerRunning bool                   `json:"hookServerRunning"`
-	PTT               config.PTTConfig       `json:"ptt"`
-	PTTActive         bool                   `json:"pttActive"`
-	Permissions       macos.PermissionStatus `json:"permissions"`
-	Device            DeviceSnapshot         `json:"device"`
-	Layers            []LayerView            `json:"layers"`
-	Targets           []TargetView           `json:"targets"`
-	Hooks             []HookView             `json:"hooks"`
-	Activities        []engine.ActivityEntry `json:"activities"`
-	UpdatedAt         time.Time              `json:"updatedAt"`
+	Revision            uint64                 `json:"revision"`
+	AppName             string                 `json:"appName"`
+	AppVersion          string                 `json:"appVersion"`
+	GoVersion           string                 `json:"goVersion"`
+	Platform            string                 `json:"platform"`
+	Arch                string                 `json:"arch"`
+	Theme               string                 `json:"theme"`
+	ReducedMotion       bool                   `json:"reducedMotion"`
+	ShowHUD             bool                   `json:"showHud"`
+	OnboardingDismissed bool                   `json:"onboardingDismissed"`
+	RoutingMode         config.RoutingMode     `json:"routingMode"`
+	ActiveTargetID      string                 `json:"activeTargetId"`
+	FrontmostBundleID   string                 `json:"frontmostBundleId"`
+	FrontmostAppName    string                 `json:"frontmostAppName"`
+	ActiveLayer         int                    `json:"activeLayer"`
+	HookServerURL       string                 `json:"hookServerUrl"`
+	HookServerRunning   bool                   `json:"hookServerRunning"`
+	PTT                 config.PTTConfig       `json:"ptt"`
+	PTTActive           bool                   `json:"pttActive"`
+	Permissions         macos.PermissionStatus `json:"permissions"`
+	Device              DeviceSnapshot         `json:"device"`
+	Layers              []LayerView            `json:"layers"`
+	KeyPreviews         []engine.KeyPreview    `json:"keyPreviews"`
+	Targets             []TargetView           `json:"targets"`
+	Hooks               []HookView             `json:"hooks"`
+	Activities          []engine.ActivityEntry `json:"activities"`
+	UpdatedAt           time.Time              `json:"updatedAt"`
 }
 
 // StateUpdated broadcasts StudioState updates from Go to the frontend.
@@ -179,10 +202,15 @@ type StudioService struct {
 	lastHookEventAt   map[string]time.Time
 	activitiesCleared time.Time
 
-	unsubs     []func()
-	nextSubID  int
-	stateSubs  map[int]func(StudioState)
-	onTraySync func(StudioState)
+	unsubs            []func()
+	nextSubID         int
+	stateSubs         map[int]func(StudioState)
+	onTraySync        func(StudioState)
+	onThemeSync       func(string)
+	onHUDFeedback     func(title, body string)
+	revision          uint64
+	lastBroadcastHash [32]byte
+	hasBroadcast      bool
 }
 
 // NewStudioService constructs a fully wired StudioService (call Start to activate servers/HID/polling).
@@ -344,6 +372,34 @@ func SetTraySyncCallback(s *StudioService, fn func(StudioState)) {
 	s.mu.Unlock()
 }
 
+// SetThemeSyncCallback registers a hook invoked whenever the user changes the app theme so native macOS chrome stays in sync.
+func SetThemeSyncCallback(s *StudioService, fn func(string)) {
+	s.mu.Lock()
+	s.onThemeSync = fn
+	s.mu.Unlock()
+}
+
+// SetHUDFeedbackCallback registers an optional callback for brief native HUD/notification feedback when the window is hidden.
+func SetHUDFeedbackCallback(s *StudioService, fn func(title, body string)) {
+	s.mu.Lock()
+	s.onHUDFeedback = fn
+	s.mu.Unlock()
+}
+
+// HandleSystemSleep releases any held PTT modifier and puts AU05 cleanly into offline preset mode before macOS sleeps.
+func HandleSystemSleep(s *StudioService) {
+	s.actionEngine.ReleaseActivePTT(context.Background())
+	s.au05Mgr.HandleSystemSleep()
+	s.broadcastState()
+}
+
+// HandleSystemWake resumes AU05 after macOS wakes from sleep and refreshes telemetry/state.
+func HandleSystemWake(s *StudioService) {
+	s.au05Mgr.HandleSystemWake()
+	s.syncPersistedPrefsToVirtualDevice()
+	s.broadcastState()
+}
+
 // SubscribeState registers an in-process listener (used by HTTP SSE bridge).
 func SubscribeState(s *StudioService, fn func(StudioState)) func() {
 	if fn == nil {
@@ -435,25 +491,54 @@ func CloseService(s *StudioService) error {
 	return nil
 }
 
-func (s *StudioService) broadcastState() {
-	snap := s.GetSnapshot()
-	if s.emitMyGoEvents {
-		StateUpdated.Broadcast(snap)
+func (s *StudioService) broadcastState() bool {
+	snap := s.buildSnapshot(0, time.Time{})
+	raw, err := json.Marshal(snap)
+	var hash [32]byte
+	if err == nil {
+		hash = sha256.Sum256(raw)
 	}
 
-	s.mu.RLock()
+	s.mu.Lock()
+	if err == nil && s.hasBroadcast && hash == s.lastBroadcastHash {
+		s.mu.Unlock()
+		return false
+	}
+	s.revision++
+	rev := s.revision
+	if err == nil {
+		s.lastBroadcastHash = hash
+		s.hasBroadcast = true
+	}
 	subs := make([]func(StudioState), 0, len(s.stateSubs))
 	for _, fn := range s.stateSubs {
 		subs = append(subs, fn)
 	}
 	trayFn := s.onTraySync
-	s.mu.RUnlock()
+	s.mu.Unlock()
 
+	snap.Revision = rev
+	snap.UpdatedAt = time.Now().UTC()
+
+	if s.emitMyGoEvents {
+		StateUpdated.Broadcast(snap)
+	}
 	for _, fn := range subs {
 		fn(snap)
 	}
 	if trayFn != nil {
 		trayFn(snap)
+	}
+	return true
+}
+
+func (s *StudioService) notifyHUD(title, body string) {
+	s.mu.RLock()
+	show := s.cfg.ShowHUD
+	fn := s.onHUDFeedback
+	s.mu.RUnlock()
+	if show && fn != nil {
+		fn(title, body)
 	}
 }
 
@@ -479,6 +564,13 @@ func (s *StudioService) GetState() StudioState {
 
 // GetSnapshot returns the complete real-time StudioState snapshot.
 func (s *StudioService) GetSnapshot() StudioState {
+	s.mu.RLock()
+	rev := s.revision
+	s.mu.RUnlock()
+	return s.buildSnapshot(rev, time.Now().UTC())
+}
+
+func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) StudioState {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
@@ -655,22 +747,26 @@ func (s *StudioService) GetSnapshot() StudioState {
 	}
 
 	return StudioState{
-		AppName:           "Vibe Key Studio",
-		AppVersion:        s.version,
-		GoVersion:         runtime.Version(),
-		Platform:          runtime.GOOS,
-		Arch:              runtime.GOARCH,
-		Theme:             config.NormalizeTheme(cfgCopy.Theme),
-		RoutingMode:       s.targetMgr.RoutingMode(),
-		ActiveTargetID:    s.targetMgr.ActiveTargetID(),
-		FrontmostBundleID: front.BundleID,
-		FrontmostAppName:  front.Name,
-		ActiveLayer:       s.actionEngine.ActiveLayer(),
-		HookServerURL:     s.hookSrv.BaseURL(),
-		HookServerRunning: hookRunning,
-		PTT:               s.actionEngine.PTTConfig(),
-		PTTActive:         s.actionEngine.PTTActive(),
-		Permissions:       perms,
+		Revision:            revision,
+		AppName:             "Vibe Key Studio",
+		AppVersion:          s.version,
+		GoVersion:           runtime.Version(),
+		Platform:            runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Theme:               config.NormalizeTheme(cfgCopy.Theme),
+		ReducedMotion:       cfgCopy.ReducedMotion,
+		ShowHUD:             cfgCopy.ShowHUD,
+		OnboardingDismissed: cfgCopy.OnboardingDismissed,
+		RoutingMode:         s.targetMgr.RoutingMode(),
+		ActiveTargetID:      s.targetMgr.ActiveTargetID(),
+		FrontmostBundleID:   front.BundleID,
+		FrontmostAppName:    front.Name,
+		ActiveLayer:         s.actionEngine.ActiveLayer(),
+		HookServerURL:       s.hookSrv.BaseURL(),
+		HookServerRunning:   hookRunning,
+		PTT:                 s.actionEngine.PTTConfig(),
+		PTTActive:           s.actionEngine.PTTActive(),
+		Permissions:         perms,
 		Device: DeviceSnapshot{
 			TransportMode:   string(dev.Mode),
 			Connected:       dev.Connected,
@@ -687,11 +783,12 @@ func (s *StudioService) GetSnapshot() StudioState {
 			Settings:        hwSettings,
 			PressedControls: pressed,
 		},
-		Layers:     layerViews,
-		Targets:    targetViews,
-		Hooks:      hookViews,
-		Activities: activities,
-		UpdatedAt:  time.Now().UTC(),
+		Layers:      layerViews,
+		KeyPreviews: s.actionEngine.ResolveLayerKeyPreviews(-1),
+		Targets:     targetViews,
+		Hooks:       hookViews,
+		Activities:  activities,
+		UpdatedAt:   updatedAt,
 	}
 }
 
@@ -785,6 +882,23 @@ func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
 	s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
+	layers := s.actionEngine.Layers()
+	if layerIndex >= 0 && layerIndex < len(layers) {
+		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已切换到 Layer %d · %s", layerIndex+1, layers[layerIndex].Name))
+	}
+	return s.GetSnapshot(), nil
+}
+
+// ResetLayer restores a single layer back to its factory default keymap and persists.
+func (s *StudioService) ResetLayer(layerIndex int) (StudioState, error) {
+	if err := s.actionEngine.ResetLayer(layerIndex); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.Layers = s.actionEngine.Layers()
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
 
@@ -841,7 +955,250 @@ func (s *StudioService) SetTheme(theme string) (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.Theme = normalized
 	s.saveConfigLocked()
+	themeFn := s.onThemeSync
 	s.mu.Unlock()
+	if themeFn != nil {
+		themeFn(normalized)
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SetReducedMotion updates and persists the user's reduced-motion preference.
+func (s *StudioService) SetReducedMotion(enabled bool) (StudioState, error) {
+	s.mu.Lock()
+	s.cfg.ReducedMotion = enabled
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// SetShowHUD updates and persists whether transient layer/target feedback notifications are shown.
+func (s *StudioService) SetShowHUD(enabled bool) (StudioState, error) {
+	s.mu.Lock()
+	s.cfg.ShowHUD = enabled
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// DismissOnboarding permanently dismisses the first-run readiness checklist card.
+func (s *StudioService) DismissOnboarding() (StudioState, error) {
+	s.mu.Lock()
+	s.cfg.OnboardingDismissed = true
+	s.saveConfigLocked()
+	s.mu.Unlock()
+	s.broadcastState()
+	return s.GetSnapshot(), nil
+}
+
+// RunSelfCheck executes live readiness diagnostics and latency measurements.
+func (s *StudioService) RunSelfCheck() SelfCheckReport {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tFront := time.Now()
+	front, _ := s.exec.FrontmostApp(ctx)
+	frontUs := time.Since(tFront).Microseconds()
+
+	tRun := time.Now()
+	_, _ = s.exec.RunningApps(ctx)
+	runUs := time.Since(tRun).Microseconds()
+
+	perms := s.exec.CheckPermissions()
+	dev := s.au05Mgr.State()
+	if dev.InputMonitoringGranted {
+		perms.InputMonitoring = true
+	}
+
+	sources := s.exec.ListInputSourceIDs()
+	s.mu.RLock()
+	wantIME := strings.ToLower(strings.TrimSpace(s.cfg.PTT.InputSourceID))
+	hookRunning := s.hookRunning
+	s.mu.RUnlock()
+
+	foundIME := ""
+	for _, id := range sources {
+		low := strings.ToLower(id)
+		if (wantIME != "" && strings.Contains(low, wantIME)) || strings.Contains(low, "doubao") {
+			foundIME = id
+			break
+		}
+	}
+
+	targetInfos := s.targetMgr.ListTargets(ctx)
+	runningNames := make([]string, 0, 4)
+	for _, info := range targetInfos {
+		if info.Running {
+			runningNames = append(runningNames, info.Name)
+		}
+	}
+
+	items := make([]SelfCheckItem, 0, 6)
+
+	if perms.Accessibility {
+		items = append(items, SelfCheckItem{
+			ID:     "accessibility",
+			Label:  "辅助功能权限",
+			Status: "pass",
+			Detail: "已授权，快捷键、豆包右 Option 与输入框定位可用",
+		})
+	} else {
+		items = append(items, SelfCheckItem{
+			ID:     "accessibility",
+			Label:  "辅助功能权限",
+			Status: "warn",
+			Detail: "尚未授权，请在系统设置中勾选 Vibe Key Studio",
+		})
+	}
+
+	if perms.InputMonitoring {
+		items = append(items, SelfCheckItem{
+			ID:     "input_monitoring",
+			Label:  "输入监控权限",
+			Status: "pass",
+			Detail: "已就绪，可直连 AU05 硬件按键信号",
+		})
+	} else {
+		items = append(items, SelfCheckItem{
+			ID:     "input_monitoring",
+			Label:  "输入监控权限",
+			Status: "warn",
+			Detail: "尚未授权（虚拟模拟器模式不受影响）",
+		})
+	}
+
+	if foundIME != "" {
+		items = append(items, SelfCheckItem{
+			ID:     "doubao_ime",
+			Label:  "豆包语音输入法",
+			Status: "pass",
+			Detail: fmt.Sprintf("已检测到输入源：%s", foundIME),
+		})
+	} else {
+		items = append(items, SelfCheckItem{
+			ID:     "doubao_ime",
+			Label:  "豆包语音输入法",
+			Status: "warn",
+			Detail: "未检测到豆包输入法，仍可通过右 Option 或自定义热键触发语音",
+		})
+	}
+
+	if len(runningNames) > 0 {
+		detail := fmt.Sprintf("检测到 %d 个运行中的 AI 工具：%s", len(runningNames), strings.Join(runningNames, "、"))
+		if front.Name != "" {
+			detail += fmt.Sprintf("（当前前景：%s）", front.Name)
+		}
+		items = append(items, SelfCheckItem{
+			ID:     "ai_targets",
+			Label:  "AI 工具探测",
+			Status: "pass",
+			Detail: detail,
+		})
+	} else {
+		items = append(items, SelfCheckItem{
+			ID:     "ai_targets",
+			Label:  "AI 工具探测",
+			Status: "warn",
+			Detail: "当前未检测到运行中的受支持 AI 应用",
+		})
+	}
+
+	if hookRunning {
+		items = append(items, SelfCheckItem{
+			ID:     "hook_server",
+			Label:  "状态同步服务",
+			Status: "pass",
+			Detail: fmt.Sprintf("本地监听中 (%s)", s.hookSrv.BaseURL()),
+		})
+	} else {
+		items = append(items, SelfCheckItem{
+			ID:     "hook_server",
+			Label:  "状态同步服务",
+			Status: "warn",
+			Detail: "本地监听未启动",
+		})
+	}
+
+	if dev.Connected {
+		devDetail := "AU05 实机在线"
+		if dev.Mode == au05.ModeVirtual {
+			devDetail = "虚拟模拟器运行中"
+		} else if !dev.DeviceOnline {
+			devDetail = "接收器在线，设备本体休眠中"
+		}
+		items = append(items, SelfCheckItem{
+			ID:     "au05_device",
+			Label:  "AU05 硬件连接",
+			Status: "pass",
+			Detail: devDetail,
+		})
+	} else {
+		hint := dev.ConnectionHint
+		if hint == "" {
+			hint = "未检测到 AU05，可插上接收器或切换虚拟模拟器"
+		}
+		items = append(items, SelfCheckItem{
+			ID:     "au05_device",
+			Label:  "AU05 硬件连接",
+			Status: "warn",
+			Detail: hint,
+		})
+	}
+
+	return SelfCheckReport{
+		CheckedAt:          time.Now().UTC(),
+		FrontmostLatencyUs: frontUs,
+		RunningLatencyUs:   runUs,
+		Items:              items,
+	}
+}
+
+// ExportConfig exports the complete persisted AppConfig and custom profiles as formatted JSON.
+func (s *StudioService) ExportConfig() (string, error) {
+	s.mu.Lock()
+	s.saveConfigLocked()
+	s.mu.Unlock()
+
+	data, err := s.store.ExportBundle()
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// ImportConfig validates and applies a portable JSON ConfigBundle to live studio state.
+func (s *StudioService) ImportConfig(rawJSON string) (StudioState, error) {
+	imported, err := s.store.ImportBundle([]byte(rawJSON))
+	if err != nil {
+		return s.GetSnapshot(), err
+	}
+	imported.Normalize()
+
+	if err := s.targetMgr.LoadCustomProfiles(); err != nil {
+		return s.GetSnapshot(), fmt.Errorf("reload custom profiles: %w", err)
+	}
+	s.targetMgr.ApplyConfig(&imported)
+
+	if err := s.actionEngine.UpdateLayers(imported.Layers); err != nil {
+		return s.GetSnapshot(), err
+	}
+	_ = s.actionEngine.SetActiveLayer(imported.ActiveLayer)
+	if err := s.actionEngine.UpdatePTTConfig(imported.PTT); err != nil {
+		return s.GetSnapshot(), err
+	}
+
+	s.mu.Lock()
+	s.cfg = imported.Clone()
+	themeFn := s.onThemeSync
+	s.mu.Unlock()
+
+	if themeFn != nil {
+		themeFn(imported.Theme)
+	}
+	s.syncPersistedPrefsToVirtualDevice()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -873,6 +1230,9 @@ func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
 	s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
+	if adapter, ok := s.targetMgr.Get(targetID); ok {
+		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
+	}
 	return s.GetSnapshot(), nil
 }
 

@@ -24,8 +24,8 @@ func setupTestEngine(t *testing.T) (*ActionEngine, *targets.TargetManager, *maco
 	}
 	cfg := config.DefaultConfig()
 	mockExec := macos.NewMockExecutor()
-	mockExec.RunningApps["com.google.antigravity"] = true
-	mockExec.RunningApps["com.openai.codex"] = true
+	mockExec.Running["com.google.antigravity"] = true
+	mockExec.Running["com.openai.codex"] = true
 
 	mgr := targets.NewTargetManager(store, mockExec)
 	mgr.Register(NewAntigravityAdapter(mockExec, &AntigravityOptions{
@@ -392,7 +392,7 @@ func TestCodexRolloutJSONLAndBridgeParsing(t *testing.T) {
 	}
 
 	mock := macos.NewMockExecutor()
-	mock.RunningApps["com.openai.codex"] = true
+	mock.Running["com.openai.codex"] = true
 	adapter := NewCodexAdapter(mock, &CodexOptions{
 		SessionsDir:     sessDir,
 		BridgeURL:       "-",

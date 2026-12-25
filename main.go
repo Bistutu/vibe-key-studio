@@ -86,12 +86,26 @@ func main() {
 	mygo.App.OnWindowAllClosed(func() {})
 
 	var (
-		mainWin   *mygo.Window
-		trayIcon  *mygo.Tray
-		quitting  bool
-		appCtx    context.Context
-		appCancel context.CancelFunc
+		mainWin            *mygo.Window
+		trayIcon           *mygo.Tray
+		quitting           bool
+		appCtx             context.Context
+		appCancel          context.CancelFunc
+		releaseKeepRunning func()
 	)
+
+	applyMyGoTheme := func(theme string) {
+		switch config.NormalizeTheme(theme) {
+		case config.ThemeLight:
+			mygo.Theme.SetSource(mygo.ThemeLight)
+		case config.ThemeDark:
+			mygo.Theme.SetSource(mygo.ThemeDark)
+		default:
+			mygo.Theme.SetSource(mygo.ThemeSystem)
+		}
+	}
+	applyMyGoTheme(svc.GetSnapshot().Theme)
+	app.SetThemeSyncCallback(svc, applyMyGoTheme)
 
 	showMainWindow := func() {
 		if mainWin == nil {
@@ -181,11 +195,22 @@ func main() {
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting = true
+		if releaseKeepRunning != nil {
+			releaseKeepRunning()
+			releaseKeepRunning = nil
+		}
 		if appCancel != nil {
 			appCancel()
 		}
 		// Synchronously sends Software Offline (01 01 10 00 00) to AU05 before exit.
 		_ = app.CloseService(svc)
+	})
+
+	mygo.Power.OnSuspend(func() {
+		app.HandleSystemSleep(svc)
+	})
+	mygo.Power.OnResume(func() {
+		app.HandleSystemWake(svc)
 	})
 
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
@@ -200,6 +225,7 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		appCtx, appCancel = context.WithCancel(context.Background())
+		releaseKeepRunning = mygo.Power.KeepRunning("Vibe Key Studio AU05 HID & Hook Server")
 		if err := app.StartService(svc, appCtx); err != nil {
 			log.Printf("studio service start warning: %v", err)
 		}
@@ -238,6 +264,19 @@ func main() {
 		app.SetTraySyncCallback(svc, func(st app.StudioState) {
 			if trayIcon != nil {
 				trayIcon.SetMenu(buildTrayMenu(st))
+			}
+		})
+
+		app.SetHUDFeedbackCallback(svc, func(title, body string) {
+			if mainWin != nil && !mainWin.IsVisible() && mygo.NotificationsSupported() {
+				go func() {
+					_ = mygo.NewNotification(mygo.NotificationOptions{
+						ID:     "vibe-key-hud",
+						Title:  title,
+						Body:   body,
+						Silent: true,
+					}).Show()
+				}()
 			}
 		})
 	})

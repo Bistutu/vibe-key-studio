@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"vibe-key-studio/internal/config"
@@ -18,11 +19,12 @@ import (
 )
 
 const (
-	codexBundleID          = "com.openai.codex"
-	codexAppName           = "ChatGPT"
-	codexDefaultBridgeURL  = "http://127.0.0.1:17373"
-	codexBundledCLIPath    = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-	codexBridgeHTTPTimeout = 350 * time.Millisecond
+	codexBundleID             = "com.openai.codex"
+	codexAppName              = "ChatGPT"
+	codexDefaultBridgeURL     = "http://127.0.0.1:17373"
+	codexBundledCLIPath       = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+	codexStandaloneCLIPath    = "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"
+	codexBridgeHTTPTimeout    = 350 * time.Millisecond
 )
 
 // CodexOptions customizes paths, bridge URL, and HTTP client (primarily for tests).
@@ -45,6 +47,10 @@ type CodexAdapter struct {
 	nowFn           func() time.Time
 	activationDelay time.Duration
 	spec            config.ProfileSpec
+	tailer          jsonlTailCache
+
+	bridgeMu           sync.Mutex
+	bridgeDownUntil    time.Time
 }
 
 // NewCodexAdapter constructs a rich Codex TargetAdapter.
@@ -54,7 +60,7 @@ func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter 
 	if home != "" {
 		sessionsDir = filepath.Join(home, ".codex", "sessions")
 	}
-	cliPaths := []string{codexBundledCLIPath}
+	cliPaths := []string{codexBundledCLIPath, codexStandaloneCLIPath}
 	if home != "" {
 		cliPaths = append(cliPaths, filepath.Join(home, ".local", "bin", "codex"))
 	}
@@ -97,6 +103,7 @@ func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter 
 		nowFn:           nowFn,
 		activationDelay: actDelay,
 		spec:            defaultCodexProfileSpec(),
+		tailer:          jsonlTailCache{dirScanTTL: 1500 * time.Millisecond},
 	}
 }
 
@@ -203,6 +210,20 @@ func (c *CodexAdapter) DetectRunning(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+// DetectRunningFromSnapshot implements targets.SnapshotAwareAdapter for zero-fork bulk PollOnce.
+func (c *CodexAdapter) DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool {
+	if snap.HasMatch(c.spec.Match.BundleIDs, c.spec.Match.ProcessNames) {
+		return true
+	}
+	return c.probeBridgeHealthy(ctx)
+}
+
+// GetStatusFromSnapshot implements targets.SnapshotAwareAdapter for zero-fork bulk PollOnce.
+func (c *CodexAdapter) GetStatusFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) (targets.StatusSnapshot, error) {
+	running := snap.HasMatch(c.spec.Match.BundleIDs, c.spec.Match.ProcessNames)
+	return c.statusWithRunning(ctx, running), nil
+}
+
 func (c *CodexAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, error) {
 	now := c.nowFn()
 	running, err := c.DetectRunning(ctx)
@@ -214,19 +235,23 @@ func (c *CodexAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, e
 			UpdatedAt: now,
 		}, err
 	}
+	return c.statusWithRunning(ctx, running), nil
+}
 
-	// Tier 1 (optional): OpenCodexMicro loopback bridge on 127.0.0.1:17373.
+func (c *CodexAdapter) statusWithRunning(ctx context.Context, running bool) targets.StatusSnapshot {
+	now := c.nowFn()
+	// Tier 1 (optional): OpenCodexMicro loopback bridge on 127.0.0.1:17373 (with 5s failure cooldown).
 	if snap, ok := c.probeBridgeState(ctx, now); ok {
-		return snap, nil
+		return snap
 	}
 
-	// Tier 2 (zero-config): ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl tail watcher.
+	// Tier 2 (zero-config): ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl incremental tail watcher.
 	if snap, ok := c.probeLatestSession(now); ok {
 		if !running && snap.Status == targets.StatusIdle {
 			snap.Status = targets.StatusOffline
 			snap.Source = "process"
 		}
-		return snap, nil
+		return snap
 	}
 
 	status := targets.StatusOffline
@@ -238,11 +263,27 @@ func (c *CodexAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, e
 		Status:    status,
 		Source:    "process",
 		UpdatedAt: now,
-	}, nil
+	}
+}
+
+func (c *CodexAdapter) bridgeCoolingDown(now time.Time) bool {
+	c.bridgeMu.Lock()
+	defer c.bridgeMu.Unlock()
+	return !c.bridgeDownUntil.IsZero() && now.Before(c.bridgeDownUntil)
+}
+
+func (c *CodexAdapter) markBridgeDown(now time.Time) {
+	c.bridgeMu.Lock()
+	c.bridgeDownUntil = now.Add(5 * time.Second)
+	c.bridgeMu.Unlock()
 }
 
 func (c *CodexAdapter) probeBridgeHealthy(ctx context.Context) bool {
 	if c.bridgeURL == "" || c.httpClient == nil {
+		return false
+	}
+	now := c.nowFn()
+	if c.bridgeCoolingDown(now) {
 		return false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.bridgeURL+"/health", nil)
@@ -251,15 +292,20 @@ func (c *CodexAdapter) probeBridgeHealthy(ctx context.Context) bool {
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.markBridgeDown(now)
 		return false
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.markBridgeDown(now)
+		return false
+	}
+	return true
 }
 
 func (c *CodexAdapter) probeBridgeState(ctx context.Context, now time.Time) (targets.StatusSnapshot, bool) {
-	if c.bridgeURL == "" || c.httpClient == nil {
+	if c.bridgeURL == "" || c.httpClient == nil || c.bridgeCoolingDown(now) {
 		return targets.StatusSnapshot{}, false
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.bridgeURL+"/state", nil)
@@ -268,10 +314,12 @@ func (c *CodexAdapter) probeBridgeState(ctx context.Context, now time.Time) (tar
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.markBridgeDown(now)
 		return targets.StatusSnapshot{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.markBridgeDown(now)
 		return targets.StatusSnapshot{}, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
@@ -360,39 +408,25 @@ func (c *CodexAdapter) probeLatestSession(now time.Time) (targets.StatusSnapshot
 	if c.sessionsDir == "" {
 		return targets.StatusSnapshot{}, false
 	}
-	var latestPath string
-	var latestMod time.Time
-
-	_ = filepath.WalkDir(c.sessionsDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+	return c.tailer.probe(now, func() (string, os.FileInfo, bool) {
+		var latestPath string
+		var latestInfo os.FileInfo
+		_ = filepath.WalkDir(c.sessionsDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+				return nil
+			}
+			info, infoErr := d.Info()
+			if infoErr != nil {
+				return nil
+			}
+			if latestInfo == nil || info.ModTime().After(latestInfo.ModTime()) {
+				latestInfo = info
+				latestPath = path
+			}
 			return nil
-		}
-		if d.IsDir() {
-			return nil
-		}
-		name := d.Name()
-		if !strings.HasSuffix(name, ".jsonl") {
-			return nil
-		}
-		info, infoErr := d.Info()
-		if infoErr != nil {
-			return nil
-		}
-		if info.ModTime().After(latestMod) {
-			latestMod = info.ModTime()
-			latestPath = path
-		}
-		return nil
-	})
-	if latestPath == "" {
-		return targets.StatusSnapshot{}, false
-	}
-
-	tail, err := readFileTail(latestPath, transcriptTailBytes)
-	if err != nil || len(tail) == 0 {
-		return targets.StatusSnapshot{}, false
-	}
-	return ParseCodexRolloutJSONL(tail, latestMod, now)
+		})
+		return latestPath, latestInfo, latestPath != ""
+	}, ParseCodexRolloutJSONL)
 }
 
 // ParseCodexRolloutJSONL infers live Codex status from a rollout-*.jsonl tail.

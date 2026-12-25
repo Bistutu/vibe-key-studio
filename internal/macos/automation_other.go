@@ -20,6 +20,9 @@ func (u *unsupportedExecutor) OpenSystemSettings(_ string) error { return ErrUns
 func (u *unsupportedExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
 	return FrontmostApp{}, ErrUnsupportedPlatform
 }
+func (u *unsupportedExecutor) RunningApps(_ context.Context) (RunningSnapshot, error) {
+	return RunningSnapshot{}, ErrUnsupportedPlatform
+}
 func (u *unsupportedExecutor) IsAppRunning(_ context.Context, _ []string, _ []string) (bool, error) {
 	return false, ErrUnsupportedPlatform
 }
@@ -52,6 +55,9 @@ func (u *unsupportedExecutor) FocusInputBox(_ context.Context, _ string, _ []str
 }
 func (u *unsupportedExecutor) SelectInputSource(_ context.Context, _ string) error {
 	return ErrUnsupportedPlatform
+}
+func (u *unsupportedExecutor) ListInputSourceIDs() []string {
+	return nil
 }
 
 // ListInputSourceIDs returns ErrUnsupportedPlatform on non-darwin platforms.

@@ -192,6 +192,139 @@ func TestThemePersistenceAndNormalization(t *testing.T) {
 	}
 }
 
+func TestPhase7UXFieldsAndV010BackwardCompat(t *testing.T) {
+	def := DefaultConfig()
+	if def.ReducedMotion || !def.ShowHUD || def.OnboardingDismissed {
+		t.Fatalf("unexpected default Phase 7 UX flags: reducedMotion=%v showHud=%v onboardingDismissed=%v",
+			def.ReducedMotion, def.ShowHUD, def.OnboardingDismissed)
+	}
+
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Simulate v0.1.0 config.json without reducedMotion / showHud / onboardingDismissed.
+	v010 := `{
+  "version": 1,
+  "theme": "dark",
+  "routingMode": "locked",
+  "lockedTarget": "antigravity",
+  "activeLayer": 1,
+  "hookPort": 17865
+}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(v010), 0o644); err != nil {
+		t.Fatalf("write v0.1.0 config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load v0.1.0: %v", err)
+	}
+	if !loaded.ShowHUD || loaded.ReducedMotion || loaded.OnboardingDismissed {
+		t.Fatalf("v0.1.0 backward compat defaults wrong: %+v", loaded)
+	}
+
+	// Flip all three and confirm round-trip persistence.
+	loaded.ShowHUD = false
+	loaded.ReducedMotion = true
+	loaded.OnboardingDismissed = true
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save UX flags: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load UX flags: %v", err)
+	}
+	if reloaded.ShowHUD || !reloaded.ReducedMotion || !reloaded.OnboardingDismissed {
+		t.Fatalf("UX flags round-trip mismatch: %+v", reloaded)
+	}
+}
+
+func TestStoreExportImportBundleRoundTripAndValidation(t *testing.T) {
+	srcStore, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore src: %v", err)
+	}
+	cfg := DefaultConfig()
+	cfg.Theme = ThemeDark
+	cfg.ReducedMotion = true
+	cfg.ShowHUD = false
+	cfg.OnboardingDismissed = true
+	cfg.LockedTarget = "t3-code"
+	cfg.RoutingMode = RoutingLocked
+	if err := srcStore.Save(cfg); err != nil {
+		t.Fatalf("Save src: %v", err)
+	}
+	if _, err := srcStore.SaveProfile(ProfileSpec{
+		ID:   "qoder",
+		Name: "Qoder",
+		Match: MatchRule{
+			BundleIDs: []string{"com.qoder.desktop"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveProfile qoder: %v", err)
+	}
+
+	raw, err := srcStore.ExportBundle()
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+
+	// Import into a fresh destination store that already has a stale profile.
+	dstStore, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore dst: %v", err)
+	}
+	if _, err := dstStore.SaveProfile(ProfileSpec{ID: "stale-app", Name: "Stale App"}); err != nil {
+		t.Fatalf("SaveProfile stale: %v", err)
+	}
+
+	imported, err := dstStore.ImportBundle(raw)
+	if err != nil {
+		t.Fatalf("ImportBundle: %v", err)
+	}
+	if imported.Theme != ThemeDark || !imported.ReducedMotion || imported.ShowHUD || !imported.OnboardingDismissed || imported.LockedTarget != "t3-code" {
+		t.Fatalf("imported config mismatch: %+v", imported)
+	}
+	profiles, err := dstStore.ListProfiles()
+	if err != nil {
+		t.Fatalf("ListProfiles dst: %v", err)
+	}
+	if len(profiles) != 1 || profiles[0].ID != "qoder" {
+		t.Fatalf("expected only qoder after bundle restore, got %+v", profiles)
+	}
+
+	// Invalid bundles MUST fail cleanly WITHOUT corrupting existing config or profiles!
+	invalidPayloads := []struct {
+		name string
+		body string
+	}{
+		{"empty", ""},
+		{"malformed_json", "{not-json"},
+		{"bad_version", `{"version":99,"config":{"version":1},"profiles":[]}`},
+		{"bad_profile_id", `{"version":1,"config":{"version":1},"profiles":[{"id":"../evil","name":"Evil"}]}`},
+		{"duplicate_profile_id", `{"version":1,"config":{"version":1},"profiles":[{"id":"dup","name":"A"},{"id":"dup","name":"B"}]}`},
+	}
+	for _, tc := range invalidPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := dstStore.ImportBundle([]byte(tc.body)); err == nil {
+				t.Fatalf("expected error for invalid bundle %s", tc.name)
+			}
+		})
+	}
+
+	// Verify existing config & qoder profile were untouched after failed imports.
+	afterCfg, err := dstStore.Load()
+	if err != nil || afterCfg.Theme != ThemeDark || afterCfg.LockedTarget != "t3-code" {
+		t.Fatalf("existing config corrupted after invalid imports: cfg=%+v err=%v", afterCfg, err)
+	}
+	afterProfiles, err := dstStore.ListProfiles()
+	if err != nil || len(afterProfiles) != 1 || afterProfiles[0].ID != "qoder" {
+		t.Fatalf("existing profiles corrupted after invalid imports: %+v err=%v", afterProfiles, err)
+	}
+}
+
 func TestStoreCustomProfileCRUD(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)

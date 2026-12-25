@@ -51,6 +51,31 @@ type FrontmostApp struct {
 	PID      int    `json:"pid"`
 }
 
+// RunningSnapshot is a single-pass snapshot of all currently running GUI apps and CLI processes.
+type RunningSnapshot struct {
+	BundleIDs    map[string]int  // lowercase bundleID -> PID
+	ProcessNames map[string]bool // lowercase process name -> running
+}
+
+// HasMatch reports whether any bundleID or processName is present in the snapshot.
+func (s RunningSnapshot) HasMatch(bundleIDs []string, processNames []string) bool {
+	for _, b := range bundleIDs {
+		if lb := strings.ToLower(strings.TrimSpace(b)); lb != "" {
+			if _, ok := s.BundleIDs[lb]; ok {
+				return true
+			}
+		}
+	}
+	for _, p := range processNames {
+		if lp := strings.ToLower(strings.TrimSpace(p)); lp != "" {
+			if s.ProcessNames[lp] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // FocusInputResult reports how FocusInputBox focused (or fell back from focusing) the chat composer.
 type FocusInputResult struct {
 	Focused bool   `json:"focused"`
@@ -64,6 +89,7 @@ type Executor interface {
 	RequestAccessibility() error
 	OpenSystemSettings(pane string) error // "accessibility" | "input_monitoring"
 	FrontmostApp(ctx context.Context) (FrontmostApp, error)
+	RunningApps(ctx context.Context) (RunningSnapshot, error)
 	IsAppRunning(ctx context.Context, bundleIDs []string, processNames []string) (bool, error)
 	ActivateApp(ctx context.Context, bundleID string, appName string) error
 	SendShortcut(ctx context.Context, keys []string) error
@@ -75,6 +101,7 @@ type Executor interface {
 	HoldKeyUp(ctx context.Context, keys []string) error
 	FocusInputBox(ctx context.Context, bundleID string, fallbackShortcut []string) (FocusInputResult, error)
 	SelectInputSource(ctx context.Context, sourceID string) error
+	ListInputSourceIDs() []string
 }
 
 // Shortcut is a normalized macOS virtual keycode + modifier flag combination.
@@ -505,7 +532,8 @@ type MockExecutor struct {
 	mu                sync.Mutex
 	Permissions       PermissionStatus
 	Frontmost         FrontmostApp
-	RunningApps       map[string]bool
+	Running           map[string]bool
+	InputSources      []string
 	AppleScriptResult string
 	FocusResult       FocusInputResult
 	FocusResultSet    bool
@@ -520,8 +548,13 @@ func NewMockExecutor() *MockExecutor {
 			Accessibility:   true,
 			InputMonitoring: true,
 		},
-		RunningApps: make(map[string]bool),
-		Errors:      make(map[string]error),
+		Running: make(map[string]bool),
+		InputSources: []string{
+			"com.apple.keylayout.ABC",
+			"com.bytedance.inputmethod.doubaoime",
+			"com.bytedance.inputmethod.doubaoime.pinyin",
+		},
+		Errors: make(map[string]error),
 	}
 }
 
@@ -577,6 +610,35 @@ func (m *MockExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
 	return m.Frontmost, nil
 }
 
+func (m *MockExecutor) RunningApps(_ context.Context) (RunningSnapshot, error) {
+	if err := m.record("RunningApps"); err != nil {
+		return RunningSnapshot{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	snap := RunningSnapshot{
+		BundleIDs:    make(map[string]int, len(m.Running)),
+		ProcessNames: make(map[string]bool, len(m.Running)),
+	}
+	pid := 1000
+	for k, ok := range m.Running {
+		if !ok {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" {
+			continue
+		}
+		pid++
+		if strings.Contains(lk, ".") {
+			snap.BundleIDs[lk] = pid
+		} else {
+			snap.ProcessNames[lk] = true
+		}
+	}
+	return snap, nil
+}
+
 func (m *MockExecutor) IsAppRunning(_ context.Context, bundleIDs []string, processNames []string) (bool, error) {
 	if err := m.record("IsAppRunning", bundleIDs, processNames); err != nil {
 		return false, err
@@ -584,12 +646,12 @@ func (m *MockExecutor) IsAppRunning(_ context.Context, bundleIDs []string, proce
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, b := range bundleIDs {
-		if m.RunningApps[b] {
+		if m.Running[b] || m.Running[strings.ToLower(b)] {
 			return true, nil
 		}
 	}
 	for _, p := range processNames {
-		if m.RunningApps[p] {
+		if m.Running[p] || m.Running[strings.ToLower(p)] {
 			return true, nil
 		}
 	}
@@ -721,4 +783,13 @@ func (m *MockExecutor) SelectInputSource(_ context.Context, sourceID string) err
 		return ErrInputSourceNotFound
 	}
 	return m.record("SelectInputSource", sourceID)
+}
+
+func (m *MockExecutor) ListInputSourceIDs() []string {
+	_ = m.record("ListInputSourceIDs")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, len(m.InputSources))
+	copy(out, m.InputSources)
+	return out
 }

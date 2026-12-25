@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"sync"
@@ -13,6 +15,24 @@ import (
 type probeQuery struct {
 	name string
 	op   au05.OpKey
+}
+
+type probeReplyJSON struct {
+	Name    string `json:"name"`
+	Group   string `json:"group"`
+	Op      string `json:"op"`
+	Replied bool   `json:"replied"`
+	RawHex  string `json:"rawHex,omitempty"`
+	Parsed  string `json:"parsed,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+type probeOutputJSON struct {
+	Access     au05.AccessStatus    `json:"access"`
+	Interfaces []au05.HIDDeviceInfo `json:"interfaces"`
+	Connected  bool                 `json:"connected"`
+	Error      string               `json:"error,omitempty"`
+	Results    []probeReplyJSON     `json:"results,omitempty"`
 }
 
 // Strictly read-only queries (acc=0x01) — never sends any write commands.
@@ -37,17 +57,31 @@ var readOnlyQueries = []probeQuery{
 }
 
 func main() {
-	access := au05.CheckHIDAccess()
-	fmt.Printf("macOS Input Monitoring access: granted=%v status=%s\n", access.Granted, access.Status)
+	jsonMode := flag.Bool("json", false, "output machine-readable JSON")
+	timeout := flag.Duration("timeout", 2*time.Second, "device connect timeout")
+	flag.Parse()
 
-	devs, err := au05.ListMatchingHIDDevices(au05.VendorID)
-	if err != nil {
-		fmt.Printf("IOKit HID enumeration note: %v\n", err)
-	} else {
-		fmt.Printf("Detected Ulanzi HID interfaces (VID=0x%04X): %d\n", au05.VendorID, len(devs))
-		for i, d := range devs {
-			fmt.Printf("  [%d] VID=0x%04X PID=0x%04X UsagePage=0x%04X Usage=0x%04X Product=%q MaxIn=%d MaxOut=%d\n",
-				i, d.VendorID, d.ProductID, d.PrimaryUsagePage, d.PrimaryUsage, d.Product, d.MaxInputReport, d.MaxOutputReport)
+	access := au05.CheckHIDAccess()
+	devs, enumErr := au05.ListMatchingHIDDevices(au05.VendorID)
+	if devs == nil {
+		devs = []au05.HIDDeviceInfo{}
+	}
+
+	out := probeOutputJSON{
+		Access:     access,
+		Interfaces: devs,
+	}
+
+	if !*jsonMode {
+		fmt.Printf("macOS Input Monitoring access: granted=%v status=%s\n", access.Granted, access.Status)
+		if enumErr != nil {
+			fmt.Printf("IOKit HID enumeration note: %v\n", enumErr)
+		} else {
+			fmt.Printf("Detected Ulanzi HID interfaces (VID=0x%04X): %d\n", au05.VendorID, len(devs))
+			for i, d := range devs {
+				fmt.Printf("  [%d] VID=0x%04X PID=0x%04X UsagePage=0x%04X Usage=0x%04X Product=%q MaxIn=%d MaxOut=%d\n",
+					i, d.VendorID, d.ProductID, d.PrimaryUsagePage, d.PrimaryUsage, d.Product, d.MaxInputReport, d.MaxOutputReport)
+			}
 		}
 	}
 
@@ -61,9 +95,11 @@ func main() {
 	)
 
 	onReport := func(raw []byte) {
-		pt, err := au05.DecodeReport(raw)
-		if err != nil {
-			fmt.Printf("  [rx err] %v (raw=%s)\n", err, hex.EncodeToString(raw))
+		var pt [au05.PlaintextSize]byte
+		if err := au05.DecodeReportInto(&pt, raw); err != nil {
+			if !*jsonMode {
+				fmt.Printf("  [rx err] %v (raw=%s)\n", err, hex.EncodeToString(raw))
+			}
 			return
 		}
 		f := au05.ParseFrame(pt)
@@ -71,7 +107,7 @@ func main() {
 			mu.Lock()
 			replies[au05.OpKey{Group: f.Group, Op: f.Op}] = pt
 			mu.Unlock()
-		} else {
+		} else if !*jsonMode {
 			fmt.Printf("  [rx async] cmd=0x%02x sub=0x%02x pt[0:16]=%s\n", f.Cmd, f.NoticeSub, hex.EncodeToString(pt[:16]))
 		}
 	}
@@ -87,28 +123,41 @@ func main() {
 	}
 
 	if err := tr.Start(onReport, onConn); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to start IOKit transport: %v\n", err)
-		os.Exit(1)
+		out.Error = fmt.Sprintf("failed to start IOKit transport: %v", err)
+		finish(out, *jsonMode, 1)
 	}
 	defer tr.Close()
 
 	select {
 	case err := <-connCh:
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "AU05 device open error: %v\n", err)
-			os.Exit(2)
+			out.Error = fmt.Sprintf("AU05 device open error: %v", err)
+			finish(out, *jsonMode, 2)
 		}
-		fmt.Println("AU05 Vendor Interface (0xFFF1:0x00DD, UsagePage 0xFFFC) connected!")
-	case <-time.After(2 * time.Second):
-		fmt.Fprintln(os.Stderr, "timed out waiting for AU05 (0xFFF1:0x00DD, UsagePage 0xFFFC)")
-		os.Exit(3)
+		out.Connected = true
+		if !*jsonMode {
+			fmt.Println("AU05 Vendor Interface (0xFFF1:0x00DD, UsagePage 0xFFFC) connected!")
+		}
+	case <-time.After(*timeout):
+		out.Error = "timed out waiting for AU05 (0xFFF1:0x00DD, UsagePage 0xFFFC)"
+		finish(out, *jsonMode, 3)
 	}
 
 	for _, q := range readOnlyQueries {
+		entry := probeReplyJSON{
+			Name:  q.name,
+			Group: fmt.Sprintf("0x%02X", q.op.Group),
+			Op:    fmt.Sprintf("0x%02X", q.op.Op),
+		}
 		req := au05.BuildReadOp(q.op)
-		enc := au05.EncodeReport(req[:])
+		var enc [au05.ReportSize]byte
+		au05.EncodeReportInto(&enc, &req)
 		if err := tr.SendReport(enc); err != nil {
-			fmt.Printf("%-26s -> SEND ERR: %v\n", q.name, err)
+			entry.Error = err.Error()
+			out.Results = append(out.Results, entry)
+			if !*jsonMode {
+				fmt.Printf("%-26s -> SEND ERR: %v\n", q.name, err)
+			}
 			continue
 		}
 		deadline := time.Now().Add(350 * time.Millisecond)
@@ -126,12 +175,33 @@ func main() {
 			time.Sleep(15 * time.Millisecond)
 		}
 		if !ok {
-			fmt.Printf("%-26s -> (no reply within 350ms)\n", q.name)
+			out.Results = append(out.Results, entry)
+			if !*jsonMode {
+				fmt.Printf("%-26s -> (no reply within 350ms)\n", q.name)
+			}
 			continue
 		}
-		parsed := summarize(q.op, got)
-		fmt.Printf("%-26s -> pt[0:20]=%s  %s\n", q.name, hex.EncodeToString(got[:20]), parsed)
+		entry.Replied = true
+		entry.RawHex = hex.EncodeToString(got[:20])
+		entry.Parsed = summarize(q.op, got)
+		out.Results = append(out.Results, entry)
+		if !*jsonMode {
+			fmt.Printf("%-26s -> pt[0:20]=%s  %s\n", q.name, entry.RawHex, entry.Parsed)
+		}
 	}
+
+	finish(out, *jsonMode, 0)
+}
+
+func finish(out probeOutputJSON, jsonMode bool, code int) {
+	if jsonMode {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+	} else if out.Error != "" {
+		fmt.Fprintln(os.Stderr, out.Error)
+	}
+	os.Exit(code)
 }
 
 func summarize(op au05.OpKey, pt [au05.PlaintextSize]byte) string {

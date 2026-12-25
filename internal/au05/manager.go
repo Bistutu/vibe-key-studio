@@ -52,6 +52,7 @@ type DeviceState struct {
 type ManagerOptions struct {
 	InitialMode        TransportMode
 	LongPressThreshold time.Duration
+	DebounceWindow     time.Duration // 0 uses DefaultDebounceWindow (20ms); < 0 disables debounce
 	HeartbeatInterval  time.Duration
 	TelemetryInterval  time.Duration
 	RequestTimeout     time.Duration
@@ -70,6 +71,7 @@ type Manager struct {
 	started            bool
 	closed             bool
 	paused             bool
+	sleeping           bool
 	state              DeviceState
 	recognizer         *GestureRecognizer
 	stopWorkers        chan struct{}
@@ -127,6 +129,11 @@ func NewManager(opts ManagerOptions) *Manager {
 		stateSubs:     make(map[int]func(DeviceState)),
 	}
 	m.recognizer = NewGestureRecognizer(opts.LongPressThreshold, m.onRecognizedInput)
+	if opts.DebounceWindow < 0 {
+		m.recognizer.SetDebounceWindow(0)
+	} else if opts.DebounceWindow > 0 {
+		m.recognizer.SetDebounceWindow(opts.DebounceWindow)
+	}
 	return m
 }
 
@@ -183,9 +190,47 @@ func (m *Manager) SafeDisconnect() error {
 	m.mu.Lock()
 	m.paused = true
 	m.mu.Unlock()
+	m.recognizer.Reset()
 	m.teardownTransport(true)
 	m.emitState()
 	return nil
+}
+
+// HandleSystemSleep handles macOS sleep notifications: immediately clears held key state,
+// stops the 1 Hz heartbeat, synchronously sends Software Offline (01 01 10 00 00) so AU05
+// cleanly reverts to its offline preset during Mac sleep, and closes the HID handle.
+func (m *Manager) HandleSystemSleep() {
+	m.mu.Lock()
+	if m.closed || m.sleeping {
+		m.mu.Unlock()
+		return
+	}
+	m.sleeping = true
+	m.mu.Unlock()
+
+	m.recognizer.Reset()
+	m.teardownTransport(true)
+	m.emitState()
+}
+
+// HandleSystemWake handles macOS wake notifications: cleanly resumes transport reconnect,
+// Software Online handoff (01 01 10 00 03), telemetry refresh, and heartbeat loop.
+func (m *Manager) HandleSystemWake() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.sleeping = false
+	shouldResume := m.started && !m.paused
+	mode := m.mode
+	m.mu.Unlock()
+
+	if !shouldResume {
+		m.emitState()
+		return nil
+	}
+	return m.activateMode(mode)
 }
 
 // Stop gracefully hands control back to AU05 firmware (Software Offline) and stops all workers.
@@ -630,37 +675,38 @@ func (m *Manager) backgroundLoop(stopCh <-chan struct{}) {
 }
 
 func (m *Manager) handleRawReport(raw []byte) {
-	pt, err := DecodeReport(raw)
-	if err != nil {
+	var pt [PlaintextSize]byte
+	if err := DecodeReportInto(&pt, raw); err != nil {
 		return
 	}
-	frame := ParseFrame(pt)
 
+	// Zero-allocation hot path for async 0x0B / 0x10 key & knob notices.
+	if ev, ok := ParseInputNotice(&pt); ok {
+		m.mu.Lock()
+		simulated := m.virtual != nil
+		wokeUp := !m.state.DeviceOnline
+		if wokeUp {
+			m.state.DeviceOnline = true
+			m.state.UpdatedAt = time.Now()
+		}
+		m.mu.Unlock()
+		if wokeUp {
+			// Physical key press woke a sleeping AU05 body — refresh battery/status immediately.
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				defer cancel()
+				_, _ = m.queryOp(ctx, OpBattery)
+				_, _ = m.queryOp(ctx, OpCharging)
+				m.emitState()
+			}()
+		}
+		m.recognizer.HandleRaw(ev.Control, ev.Pressed, ev.LogicalAction, simulated)
+		return
+	}
+
+	frame := ParseFrame(pt)
 	if frame.Cmd == CmdNotice {
-		switch frame.NoticeSub {
-		case NoticeKeyEvent:
-			if frame.KeyEvent != nil {
-				m.mu.Lock()
-				simulated := m.virtual != nil
-				wokeUp := !m.state.DeviceOnline
-				if wokeUp {
-					m.state.DeviceOnline = true
-					m.state.UpdatedAt = time.Now()
-				}
-				m.mu.Unlock()
-				if wokeUp {
-					// Physical key press woke a sleeping AU05 body — refresh battery/status immediately.
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-						defer cancel()
-						_, _ = m.queryOp(ctx, OpBattery)
-						_, _ = m.queryOp(ctx, OpCharging)
-						m.emitState()
-					}()
-				}
-				m.recognizer.HandleRaw(frame.KeyEvent.Control, frame.KeyEvent.Pressed, frame.KeyEvent.LogicalAction, simulated)
-			}
-		case NoticeHeartbeat:
+		if frame.NoticeSub == NoticeHeartbeat {
 			m.mu.Lock()
 			m.lastHeartbeatReply = time.Now()
 			m.mu.Unlock()
@@ -784,7 +830,9 @@ func (m *Manager) sendPlaintext(pt [PlaintextSize]byte) error {
 	if tr == nil || !tr.IsConnected() {
 		return errors.New("au05: transport not connected")
 	}
-	return tr.SendReport(EncodeReport(pt[:]))
+	var report [ReportSize]byte
+	EncodeReportInto(&report, &pt)
+	return tr.SendReport(report)
 }
 
 func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {
@@ -824,7 +872,11 @@ func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {
 
 func (m *Manager) snapshotLocked() DeviceState {
 	cp := m.state
-	cp.ConnectionHint = computeConnectionHint(cp)
+	if m.sleeping {
+		cp.ConnectionHint = "系统休眠中（已归还离线预设）"
+	} else {
+		cp.ConnectionHint = computeConnectionHint(cp)
+	}
 	cp.PressedControls = append([]ControlID(nil), m.state.PressedControls...)
 	if len(m.state.NoiseReductionRaw) > 0 {
 		cp.NoiseReductionRaw = append([]uint8(nil), m.state.NoiseReductionRaw...)

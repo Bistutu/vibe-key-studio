@@ -392,7 +392,16 @@ func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
 	t.scanAndOpenVendorDevice(rl)
 	readyCh <- struct{}{}
 
-	idleTicks := 0
+	// Adaptive backoff when disconnected: 0.5s -> 1.0s -> 1.5s -> 2.0s (near-0% idle CPU).
+	// When connected, CFRunLoopRunInMode dispatches HID callbacks immediately (0ms latency).
+	const (
+		minBackoffSec = 0.5
+		maxBackoffSec = 2.0
+		connectedSec  = 0.25
+	)
+	backoffSec := minBackoffSec
+	wasConnected := t.IsConnected()
+
 	for {
 		t.mu.Lock()
 		closed := t.closed
@@ -402,19 +411,38 @@ func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
 			break
 		}
 
-		if !connected {
-			idleTicks++
-			// Rescan for hot-plugged AU05 every ~1.25s (5 × 250ms).
-			if idleTicks >= 5 {
-				idleTicks = 0
-				t.scanAndOpenVendorDevice(rl)
-			}
-		} else {
-			idleTicks = 0
+		if connected {
+			wasConnected = true
+			backoffSec = minBackoffSec
+			api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, connectedSec, false)
+			continue
 		}
 
-		// Pump CFRunLoop for up to 250ms; HID input/removal callbacks dispatch immediately.
-		api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, 0.25, false)
+		// If device just disconnected, reset backoff to 500ms for snappy cable reconnect.
+		if wasConnected {
+			wasConnected = false
+			backoffSec = minBackoffSec
+		}
+
+		// Sleep on CFRunLoop (wakes immediately on Close -> CFRunLoopStop) before next scan.
+		api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, backoffSec, false)
+
+		t.mu.Lock()
+		closed = t.closed
+		connected = t.device != 0
+		t.mu.Unlock()
+		if closed {
+			break
+		}
+		if !connected {
+			t.scanAndOpenVendorDevice(rl)
+			if !t.IsConnected() && backoffSec < maxBackoffSec {
+				backoffSec += 0.5
+				if backoffSec > maxBackoffSec {
+					backoffSec = maxBackoffSec
+				}
+			}
+		}
 	}
 
 	// Tear down cleanly on the same CFRunLoop thread.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,8 @@ const (
 	activatePollTimeout    = 650 * time.Millisecond
 	activateFallbackAfter  = 225 * time.Millisecond
 	activateSettleDelay    = 60 * time.Millisecond
+
+	nsAppActivateIgnoringOtherApps uintptr = 1 << 1 // NSApplicationActivateIgnoringOtherApps
 
 	axWalkMaxDepth  = 14
 	axWalkMaxNodes  = 400
@@ -109,6 +112,34 @@ type darwinAPIs struct {
 	tisSelectInputSource      func(inputSource uintptr) int32
 	kTISPropertyInputSourceID uintptr // CFStringRef
 
+	// libobjc + AppKit (NSWorkspace / NSRunningApplication — zero-fork <50us queries)
+	objcReady                   bool
+	objcGetClass                func(name string) uintptr
+	selRegisterName             func(name string) uintptr
+	objcAutoreleasePoolPush     func() uintptr
+	objcAutoreleasePoolPop      func(pool uintptr)
+	objcMsgSend0                func(recv, sel uintptr) uintptr
+	objcMsgSendInt32            func(recv, sel uintptr) int32
+	objcMsgSendUInt             func(recv, sel uintptr) uint64
+	objcMsgSend1                func(recv, sel, arg1 uintptr) uintptr
+	objcMsgSendBool1            func(recv, sel, arg1 uintptr) uint8
+	clsNSWorkspace              uintptr
+	clsNSRunningApplication     uintptr
+	selSharedWorkspace          uintptr
+	selFrontmostApplication     uintptr
+	selRunningApplications      uintptr
+	selBundleIdentifier         uintptr
+	selLocalizedName            uintptr
+	selProcessIdentifier        uintptr
+	selCount                    uintptr
+	selObjectAtIndex            uintptr
+	selRunningAppsWithBundleID  uintptr
+	selActivateWithOptions      uintptr
+
+	// libSystem libproc (zero-fork CLI process enumeration)
+	procListAllPIDs func(buffer unsafe.Pointer, buffersize int32) int32
+	procName        func(pid int32, buffer unsafe.Pointer, buffersize uint32) int32
+
 	// libc helper for reading exported C symbol pointers without uintptr->unsafe.Pointer casts.
 	memcpy func(dst unsafe.Pointer, src uintptr, n uintptr) uintptr
 }
@@ -136,6 +167,12 @@ func (d *darwinAPIs) load() error {
 			return
 		}
 		purego.RegisterLibFunc(&d.memcpy, libc, "memcpy")
+		if _, symErr := purego.Dlsym(libc, "proc_listallpids"); symErr == nil {
+			purego.RegisterLibFunc(&d.procListAllPIDs, libc, "proc_listallpids")
+		}
+		if _, symErr := purego.Dlsym(libc, "proc_name"); symErr == nil {
+			purego.RegisterLibFunc(&d.procName, libc, "proc_name")
+		}
 
 		cfLib, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if err != nil {
@@ -218,6 +255,38 @@ func (d *darwinAPIs) load() error {
 					d.kTISPropertyInputSourceID = d.readGlobalPtr(sym)
 				}
 			}
+		}
+
+		// libobjc + AppKit (NSWorkspace / NSRunningApplication for zero-fork FrontmostApp/RunningApps/ActivateApp)
+		objcLib, objcErr := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		_, appKitErr := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if objcErr == nil && appKitErr == nil {
+			purego.RegisterLibFunc(&d.objcGetClass, objcLib, "objc_getClass")
+			purego.RegisterLibFunc(&d.selRegisterName, objcLib, "sel_registerName")
+			purego.RegisterLibFunc(&d.objcAutoreleasePoolPush, objcLib, "objc_autoreleasePoolPush")
+			purego.RegisterLibFunc(&d.objcAutoreleasePoolPop, objcLib, "objc_autoreleasePoolPop")
+			purego.RegisterLibFunc(&d.objcMsgSend0, objcLib, "objc_msgSend")
+			purego.RegisterLibFunc(&d.objcMsgSendInt32, objcLib, "objc_msgSend")
+			purego.RegisterLibFunc(&d.objcMsgSendUInt, objcLib, "objc_msgSend")
+			purego.RegisterLibFunc(&d.objcMsgSend1, objcLib, "objc_msgSend")
+			purego.RegisterLibFunc(&d.objcMsgSendBool1, objcLib, "objc_msgSend")
+
+			d.clsNSWorkspace = d.objcGetClass("NSWorkspace")
+			d.clsNSRunningApplication = d.objcGetClass("NSRunningApplication")
+			d.selSharedWorkspace = d.selRegisterName("sharedWorkspace")
+			d.selFrontmostApplication = d.selRegisterName("frontmostApplication")
+			d.selRunningApplications = d.selRegisterName("runningApplications")
+			d.selBundleIdentifier = d.selRegisterName("bundleIdentifier")
+			d.selLocalizedName = d.selRegisterName("localizedName")
+			d.selProcessIdentifier = d.selRegisterName("processIdentifier")
+			d.selCount = d.selRegisterName("count")
+			d.selObjectAtIndex = d.selRegisterName("objectAtIndex:")
+			d.selRunningAppsWithBundleID = d.selRegisterName("runningApplicationsWithBundleIdentifier:")
+			d.selActivateWithOptions = d.selRegisterName("activateWithOptions:")
+
+			d.objcReady = d.clsNSWorkspace != 0 && d.clsNSRunningApplication != 0 &&
+				d.selSharedWorkspace != 0 && d.selFrontmostApplication != 0 &&
+				d.selRunningApplications != 0
 		}
 	})
 	return d.initErr
@@ -403,7 +472,42 @@ func (e *DarwinExecutor) OpenSystemSettings(pane string) error {
 	return exec.Command("/usr/bin/open", target).Run()
 }
 
-func (e *DarwinExecutor) FrontmostApp(ctx context.Context) (FrontmostApp, error) {
+// frontmostAppObjC queries NSWorkspace.sharedWorkspace.frontmostApplication in <50us with zero subprocess forks.
+func (e *DarwinExecutor) frontmostAppObjC() (FrontmostApp, bool) {
+	if err := darwinLib.load(); err != nil || !darwinLib.objcReady {
+		return FrontmostApp{}, false
+	}
+	// Pin goroutine to one OS pthread while an ObjC autorelease pool is active (pools live in pthread TLS).
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := darwinLib.objcAutoreleasePoolPush()
+	defer darwinLib.objcAutoreleasePoolPop(pool)
+
+	ws := darwinLib.objcMsgSend0(darwinLib.clsNSWorkspace, darwinLib.selSharedWorkspace)
+	if ws == 0 {
+		return FrontmostApp{}, false
+	}
+	app := darwinLib.objcMsgSend0(ws, darwinLib.selFrontmostApplication)
+	if app == 0 {
+		return FrontmostApp{}, false
+	}
+	bidRef := darwinLib.objcMsgSend0(app, darwinLib.selBundleIdentifier)
+	nameRef := darwinLib.objcMsgSend0(app, darwinLib.selLocalizedName)
+	pid := darwinLib.objcMsgSendInt32(app, darwinLib.selProcessIdentifier)
+
+	bid, _ := darwinLib.goStr(bidRef)
+	name, _ := darwinLib.goStr(nameRef)
+	if bid == "" && name == "" && pid <= 0 {
+		return FrontmostApp{}, false
+	}
+	return FrontmostApp{
+		BundleID: bid,
+		Name:     name,
+		PID:      int(pid),
+	}, true
+}
+
+func (e *DarwinExecutor) frontmostAppLSAppInfo(ctx context.Context) (FrontmostApp, error) {
 	frontCmd := exec.CommandContext(ctx, "/usr/bin/lsappinfo", "front")
 	frontOut, err := frontCmd.Output()
 	if err != nil {
@@ -422,19 +526,146 @@ func (e *DarwinExecutor) FrontmostApp(ctx context.Context) (FrontmostApp, error)
 	return ParseLSAppInfo(string(infoOut)), nil
 }
 
+func (e *DarwinExecutor) FrontmostApp(ctx context.Context) (FrontmostApp, error) {
+	if err := ctx.Err(); err != nil {
+		return FrontmostApp{}, err
+	}
+	if app, ok := e.frontmostAppObjC(); ok {
+		return app, nil
+	}
+	return e.frontmostAppLSAppInfo(ctx)
+}
+
+func (e *DarwinExecutor) fillCLIProcesses(names map[string]bool) bool {
+	if darwinLib.procListAllPIDs == nil || darwinLib.procName == nil {
+		return false
+	}
+	est := darwinLib.procListAllPIDs(nil, 0)
+	if est <= 0 {
+		return false
+	}
+	capPIDs := int(est) + 128
+	pids := make([]int32, capPIDs)
+	n := darwinLib.procListAllPIDs(unsafe.Pointer(&pids[0]), int32(len(pids)*4))
+	if n <= 0 {
+		return false
+	}
+	if int(n) > len(pids) {
+		n = int32(len(pids))
+	}
+	var nameBuf [64]byte
+	for i := int32(0); i < n; i++ {
+		pid := pids[i]
+		if pid <= 0 {
+			continue
+		}
+		length := darwinLib.procName(pid, unsafe.Pointer(&nameBuf[0]), uint32(len(nameBuf)))
+		if length <= 0 {
+			continue
+		}
+		if int(length) > len(nameBuf) {
+			length = int32(len(nameBuf))
+		}
+		// Strip trailing NULs if present.
+		end := int(length)
+		for j := 0; j < end; j++ {
+			if nameBuf[j] == 0 {
+				end = j
+				break
+			}
+		}
+		if end > 0 {
+			names[strings.ToLower(string(nameBuf[:end]))] = true
+		}
+	}
+	return true
+}
+
+func (e *DarwinExecutor) runningAppsObjCAndProc() (RunningSnapshot, bool) {
+	if err := darwinLib.load(); err != nil || !darwinLib.objcReady {
+		return RunningSnapshot{}, false
+	}
+	snap := RunningSnapshot{
+		BundleIDs:    make(map[string]int, 96),
+		ProcessNames: make(map[string]bool, 256),
+	}
+
+	// Pin goroutine to one OS pthread while an ObjC autorelease pool is active (pools live in pthread TLS).
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := darwinLib.objcAutoreleasePoolPush()
+	defer darwinLib.objcAutoreleasePoolPop(pool)
+
+	ws := darwinLib.objcMsgSend0(darwinLib.clsNSWorkspace, darwinLib.selSharedWorkspace)
+	if ws == 0 {
+		return RunningSnapshot{}, false
+	}
+	arr := darwinLib.objcMsgSend0(ws, darwinLib.selRunningApplications)
+	if arr == 0 {
+		return RunningSnapshot{}, false
+	}
+	count := darwinLib.objcMsgSendUInt(arr, darwinLib.selCount)
+	for i := uint64(0); i < count; i++ {
+		app := darwinLib.objcMsgSend1(arr, darwinLib.selObjectAtIndex, uintptr(i))
+		if app == 0 {
+			continue
+		}
+		pid := int(darwinLib.objcMsgSendInt32(app, darwinLib.selProcessIdentifier))
+		if bid, ok := darwinLib.goStr(darwinLib.objcMsgSend0(app, darwinLib.selBundleIdentifier)); ok && bid != "" {
+			snap.BundleIDs[strings.ToLower(bid)] = pid
+		}
+		if name, ok := darwinLib.goStr(darwinLib.objcMsgSend0(app, darwinLib.selLocalizedName)); ok && name != "" {
+			snap.ProcessNames[strings.ToLower(name)] = true
+		}
+	}
+
+	_ = e.fillCLIProcesses(snap.ProcessNames)
+	return snap, true
+}
+
+func (e *DarwinExecutor) runningAppsLSAppInfo(ctx context.Context) (RunningSnapshot, error) {
+	out, err := exec.CommandContext(ctx, "/usr/bin/lsappinfo", "list").Output()
+	if err != nil {
+		return RunningSnapshot{}, fmt.Errorf("lsappinfo list: %w", err)
+	}
+	raw := string(out)
+	snap := RunningSnapshot{
+		BundleIDs:    make(map[string]int, 96),
+		ProcessNames: make(map[string]bool, 128),
+	}
+	for _, m := range reLSAppBundle.FindAllStringSubmatch(raw, -1) {
+		if len(m) > 1 && m[1] != "" {
+			snap.BundleIDs[strings.ToLower(m[1])] = 1
+		}
+	}
+	for _, m := range reLSAppName.FindAllStringSubmatch(raw, -1) {
+		if len(m) > 1 && m[1] != "" {
+			snap.ProcessNames[strings.ToLower(m[1])] = true
+		}
+	}
+	_ = e.fillCLIProcesses(snap.ProcessNames)
+	return snap, nil
+}
+
+// RunningApps enumerates all running GUI apps and CLI processes in one zero-fork pass.
+func (e *DarwinExecutor) RunningApps(ctx context.Context) (RunningSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return RunningSnapshot{}, err
+	}
+	if snap, ok := e.runningAppsObjCAndProc(); ok {
+		return snap, nil
+	}
+	return e.runningAppsLSAppInfo(ctx)
+}
+
 func (e *DarwinExecutor) IsAppRunning(ctx context.Context, bundleIDs []string, processNames []string) (bool, error) {
 	if len(bundleIDs) == 0 && len(processNames) == 0 {
 		return false, nil
 	}
-
-	// Primary: `lsappinfo list` covers all macOS GUI applications by bundle ID and display name.
-	if out, err := exec.CommandContext(ctx, "/usr/bin/lsappinfo", "list").Output(); err == nil {
-		if MatchLSAppList(string(out), bundleIDs, processNames) {
-			return true, nil
-		}
+	if snap, err := e.RunningApps(ctx); err == nil {
+		return snap.HasMatch(bundleIDs, processNames), nil
 	}
-
-	// Secondary: `pgrep -x` covers terminal/CLI processes (e.g. claude, codex, opencode).
+	// Rare fallback if both ObjC and lsappinfo failed.
 	for _, proc := range processNames {
 		p := strings.TrimSpace(proc)
 		if p == "" {
@@ -445,6 +676,42 @@ func (e *DarwinExecutor) IsAppRunning(ctx context.Context, bundleIDs []string, p
 		}
 	}
 	return false, nil
+}
+
+func (e *DarwinExecutor) activateViaObjC(bundleID string) bool {
+	if bundleID == "" || darwinLib.load() != nil || !darwinLib.objcReady {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := darwinLib.objcAutoreleasePoolPush()
+	defer darwinLib.objcAutoreleasePoolPop(pool)
+
+	cfBid := darwinLib.cfStr(bundleID)
+	if cfBid == 0 {
+		return false
+	}
+	defer darwinLib.cfRelease(cfBid)
+
+	arr := darwinLib.objcMsgSend1(darwinLib.clsNSRunningApplication, darwinLib.selRunningAppsWithBundleID, cfBid)
+	if arr == 0 {
+		return false
+	}
+	count := darwinLib.objcMsgSendUInt(arr, darwinLib.selCount)
+	if count == 0 {
+		return false
+	}
+	activated := false
+	for i := uint64(0); i < count; i++ {
+		app := darwinLib.objcMsgSend1(arr, darwinLib.selObjectAtIndex, uintptr(i))
+		if app == 0 {
+			continue
+		}
+		if darwinLib.objcMsgSendBool1(app, darwinLib.selActivateWithOptions, nsAppActivateIgnoringOtherApps) != 0 {
+			activated = true
+		}
+	}
+	return activated
 }
 
 func matchesTargetFrontmost(front FrontmostApp, bundleID string, appName string) bool {
@@ -464,26 +731,30 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 		return errors.New("ActivateApp requires bundleID or appName")
 	}
 
-	// Fast path: target is already frontmost.
+	// Fast path 1: target is already frontmost (<50us via NSWorkspace).
 	if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
 		return nil
 	}
 
+	// Fast path 2: Activate already-running app directly via NSRunningApplication (<2ms, zero fork).
 	var openErr error
-	if b != "" {
-		openErr = exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run()
-		if openErr != nil && a != "" {
+	usedObjC := b != "" && e.activateViaObjC(b)
+	if !usedObjC {
+		if b != "" {
+			openErr = exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run()
+			if openErr != nil && a != "" {
+				openErr = exec.CommandContext(ctx, "/usr/bin/open", "-a", a).Run()
+			}
+		} else {
 			openErr = exec.CommandContext(ctx, "/usr/bin/open", "-a", a).Run()
 		}
-	} else {
-		openErr = exec.CommandContext(ctx, "/usr/bin/open", "-a", a).Run()
 	}
 
 	// Actively poll FrontmostApp until the target genuinely becomes frontmost (up to 650ms).
-	// If `open -b` hasn't raised a hidden/minimized window by 225ms, fall back to AppleScript activate.
+	// If NSRunningApplication/open hasn't raised a minimized/hidden window by 225ms, run open -b + AppleScript fallback.
 	start := time.Now()
 	deadline := start.Add(activatePollTimeout)
-	triedAppleScript := false
+	triedFallback := false
 
 	for time.Now().Before(deadline) {
 		if err := ctx.Err(); err != nil {
@@ -497,8 +768,11 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 			}
 			return nil
 		}
-		if !triedAppleScript && time.Since(start) >= activateFallbackAfter {
-			triedAppleScript = true
+		if !triedFallback && time.Since(start) >= activateFallbackAfter {
+			triedFallback = true
+			if usedObjC && b != "" {
+				_ = exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run()
+			}
 			if b != "" {
 				_, _ = e.RunAppleScript(ctx, fmt.Sprintf(`tell application id %q to activate`, b))
 			} else if a != "" {
@@ -961,6 +1235,15 @@ func ListInputSourceIDs() ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// ListInputSourceIDs implements Executor.ListInputSourceIDs on darwin.
+func (e *DarwinExecutor) ListInputSourceIDs() []string {
+	ids, err := ListInputSourceIDs()
+	if err != nil {
+		return nil
+	}
+	return ids
 }
 
 // SelectInputSource switches macOS active input source to sourceID (e.g. "com.bytedance.inputmethod.doubaoime").

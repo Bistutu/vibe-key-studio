@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -196,16 +197,27 @@ func (p *PTTConfig) Normalize() {
 
 // AppConfig is the top-level persisted configuration in config.json.
 type AppConfig struct {
-	Version       int           `json:"version"`
-	Theme         string        `json:"theme"` // "system" | "light" | "dark"
-	RoutingMode   RoutingMode   `json:"routingMode"`
-	LockedTarget  string        `json:"lockedTarget,omitempty"`
-	ActiveLayer   int           `json:"activeLayer"`
-	HookPort      int           `json:"hookPort"`
-	LaunchAtLogin bool          `json:"launchAtLogin"`
-	Device        DevicePrefs   `json:"device"`
-	PTT           PTTConfig     `json:"ptt"`
-	Layers        []LayerConfig `json:"layers"`
+	Version             int           `json:"version"`
+	Theme               string        `json:"theme"` // "system" | "light" | "dark"
+	ReducedMotion       bool          `json:"reducedMotion"`
+	ShowHUD             bool          `json:"showHud"`
+	OnboardingDismissed bool          `json:"onboardingDismissed"`
+	RoutingMode         RoutingMode   `json:"routingMode"`
+	LockedTarget        string        `json:"lockedTarget,omitempty"`
+	ActiveLayer         int           `json:"activeLayer"`
+	HookPort            int           `json:"hookPort"`
+	LaunchAtLogin       bool          `json:"launchAtLogin"`
+	Device              DevicePrefs   `json:"device"`
+	PTT                 PTTConfig     `json:"ptt"`
+	Layers              []LayerConfig `json:"layers"`
+}
+
+// ConfigBundle is the portable JSON export/import format containing AppConfig and all custom profiles.
+type ConfigBundle struct {
+	Version    int           `json:"version"`
+	ExportedAt string        `json:"exportedAt,omitempty"`
+	Config     AppConfig     `json:"config"`
+	Profiles   []ProfileSpec `json:"profiles"`
 }
 
 // DefaultLayers returns the 3 canonical Vibe Key layers from the architecture spec.
@@ -265,9 +277,12 @@ func DefaultLayers() []LayerConfig {
 // DefaultConfig returns a complete AppConfig populated with safe defaults.
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
-		Version:       CurrentConfigVersion,
-		Theme:         ThemeSystem,
-		RoutingMode:   RoutingAutoFollow,
+		Version:             CurrentConfigVersion,
+		Theme:               ThemeSystem,
+		ReducedMotion:       false,
+		ShowHUD:             true,
+		OnboardingDismissed: false,
+		RoutingMode:         RoutingAutoFollow,
 		LockedTarget:  "antigravity",
 		ActiveLayer:   0,
 		HookPort:      DefaultHookPort,
@@ -618,6 +633,117 @@ func (s *Store) DeleteProfile(id string) error {
 		return os.ErrNotExist
 	}
 	return err
+}
+
+// ExportBundle serializes the full AppConfig and all custom ProfileSpecs into portable JSON.
+func (s *Store) ExportBundle() ([]byte, error) {
+	cfg, err := s.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load config for export: %w", err)
+	}
+	profiles, err := s.ListProfiles()
+	if err != nil {
+		return nil, fmt.Errorf("list profiles for export: %w", err)
+	}
+	if profiles == nil {
+		profiles = []ProfileSpec{}
+	}
+	bundle := ConfigBundle{
+		Version:    CurrentConfigVersion,
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
+		Config:     *cfg,
+		Profiles:   profiles,
+	}
+	data, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal config bundle: %w", err)
+	}
+	return append(data, '\n'), nil
+}
+
+// ImportBundle validates a portable JSON ConfigBundle before atomically persisting AppConfig
+// and custom ProfileSpecs. On any validation error, existing on-disk files remain untouched.
+func (s *Store) ImportBundle(data []byte) (AppConfig, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return AppConfig{}, errors.New("import bundle is empty")
+	}
+
+	// Pre-populate defaults so omitted optional fields (like showHud or ptt) backfill cleanly.
+	bundle := ConfigBundle{
+		Config: *DefaultConfig(),
+	}
+	if err := json.Unmarshal([]byte(trimmed), &bundle); err != nil {
+		return AppConfig{}, fmt.Errorf("parse config bundle: %w", err)
+	}
+	if bundle.Version < 1 || bundle.Version > CurrentConfigVersion {
+		return AppConfig{}, fmt.Errorf("unsupported bundle version %d", bundle.Version)
+	}
+	if len(bundle.Config.PTT.TriggerKeys) == 0 {
+		bundle.Config.PTT = DefaultPTTConfig()
+	}
+	bundle.Config.Normalize()
+
+	// Validate every custom profile strictly before writing anything to disk.
+	seenIDs := make(map[string]struct{}, len(bundle.Profiles))
+	validated := make([]ProfileSpec, 0, len(bundle.Profiles))
+	for i := range bundle.Profiles {
+		p := bundle.Profiles[i]
+		if err := ValidateProfile(&p); err != nil {
+			return AppConfig{}, fmt.Errorf("invalid profile[%d]: %w", i, err)
+		}
+		if _, dup := seenIDs[p.ID]; dup {
+			return AppConfig{}, fmt.Errorf("duplicate profile id %q in bundle", p.ID)
+		}
+		seenIDs[p.ID] = struct{}{}
+		validated = append(validated, p)
+	}
+
+	// All validation passed — persist config and profiles atomically under lock.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := os.MkdirAll(s.baseDir, 0o755); err != nil {
+		return AppConfig{}, fmt.Errorf("create config dir: %w", err)
+	}
+	cfgBytes, err := json.MarshalIndent(&bundle.Config, "", "  ")
+	if err != nil {
+		return AppConfig{}, fmt.Errorf("marshal imported config: %w", err)
+	}
+	cfgBytes = append(cfgBytes, '\n')
+	if err := writeFileAtomic(s.ConfigPath(), cfgBytes, 0o644); err != nil {
+		return AppConfig{}, err
+	}
+
+	if bundle.Profiles != nil {
+		if err := os.MkdirAll(s.ProfilesDir(), 0o755); err != nil {
+			return AppConfig{}, fmt.Errorf("create profiles dir: %w", err)
+		}
+		for _, p := range validated {
+			pBytes, err := json.MarshalIndent(p, "", "  ")
+			if err != nil {
+				return AppConfig{}, fmt.Errorf("marshal imported profile %s: %w", p.ID, err)
+			}
+			pBytes = append(pBytes, '\n')
+			if err := writeFileAtomic(filepath.Join(s.ProfilesDir(), p.ID+".json"), pBytes, 0o644); err != nil {
+				return AppConfig{}, err
+			}
+		}
+		// Remove stale custom profiles not present in the imported snapshot.
+		if entries, err := os.ReadDir(s.ProfilesDir()); err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+				existingID := strings.TrimSuffix(entry.Name(), ".json")
+				if _, keep := seenIDs[existingID]; !keep {
+					_ = os.Remove(filepath.Join(s.ProfilesDir(), entry.Name()))
+				}
+			}
+		}
+	}
+
+	return bundle.Config, nil
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

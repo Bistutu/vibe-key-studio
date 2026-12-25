@@ -236,22 +236,32 @@ func (m *TargetManager) Stop() {
 	}
 }
 
-// PollOnce refreshes frontmost app matching, running state, live probes, and idle decay.
+// PollOnce refreshes frontmost app matching, running state (via a single bulk RunningApps
+// pass), live probes, and idle decay.
 func (m *TargetManager) PollOnce(ctx context.Context) {
 	var front macos.FrontmostApp
 	var hasFront bool
+	var runSnap macos.RunningSnapshot
+	var hasBulkSnap bool
+
 	if m.exec != nil {
 		if fm, err := m.exec.FrontmostApp(ctx); err == nil && (fm.BundleID != "" || fm.Name != "") {
 			front = fm
 			hasFront = true
 		}
+		if snap, err := m.exec.RunningApps(ctx); err == nil {
+			runSnap = snap
+			hasBulkSnap = true
+		}
 	}
 
 	m.mu.RLock()
 	adapters := make([]TargetAdapter, 0, len(m.order))
+	prevStatuses := make(map[string]AgentStatus, len(m.order))
 	for _, id := range m.order {
 		if a, ok := m.adapters[id]; ok {
 			adapters = append(adapters, a)
+			prevStatuses[id] = m.statuses[id].Status
 		}
 	}
 	m.mu.RUnlock()
@@ -262,10 +272,38 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 		snap    StatusSnapshot
 		hasSnap bool
 	}
+	now := m.nowFn()
 	results := make([]probeResult, 0, len(adapters))
 	for _, a := range adapters {
-		run, _ := a.DetectRunning(ctx)
-		snap, err := a.GetStatus(ctx)
+		var run bool
+		var snap StatusSnapshot
+		var err error
+
+		if hasBulkSnap {
+			if sa, ok := a.(SnapshotAwareAdapter); ok {
+				run = sa.DetectRunningFromSnapshot(ctx, runSnap)
+				snap, err = sa.GetStatusFromSnapshot(ctx, runSnap)
+			} else {
+				run = matchRuleRunningFromSnapshot(a.MatchRule(), runSnap)
+				if run || prevStatuses[a.ID()] != StatusOffline {
+					snap, err = a.GetStatus(ctx)
+					if err == nil && snap.Status != "" && snap.Status != StatusOffline {
+						run = true
+					}
+				} else {
+					snap = StatusSnapshot{
+						TargetID:  a.ID(),
+						Status:    StatusOffline,
+						Source:    "process",
+						UpdatedAt: now,
+					}
+				}
+			}
+		} else {
+			run, _ = a.DetectRunning(ctx)
+			snap, err = a.GetStatus(ctx)
+		}
+
 		results = append(results, probeResult{
 			id:      a.ID(),
 			running: run,
@@ -275,7 +313,6 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 	}
 
 	changed := false
-	now := m.nowFn()
 
 	m.mu.Lock()
 	if hasFront && front != m.frontmost {
@@ -406,12 +443,16 @@ func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
 	// keep activeTargetID sticky on lastMatchedID; before any frontmost AI match, prefer a
 	// running GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor), else antigravity.
 	if m.lastMatchedID != "" {
-		if _, ok := m.adapters[m.lastMatchedID]; ok {
-			if m.activeTargetID != m.lastMatchedID {
-				m.activeTargetID = m.lastMatchedID
-				return true
+		if a, ok := m.adapters[m.lastMatchedID]; ok {
+			// Do not stay stuck on a RequireProcess CLI target once its process has exited.
+			if strings.TrimSpace(a.MatchRule().RequireProcess) == "" || m.running[m.lastMatchedID] {
+				if m.activeTargetID != m.lastMatchedID {
+					m.activeTargetID = m.lastMatchedID
+					return true
+				}
+				return false
 			}
-			return false
+			m.lastMatchedID = ""
 		}
 	}
 	if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
@@ -638,6 +679,26 @@ func (m *TargetManager) Get(id string) (TargetAdapter, bool) {
 	defer m.mu.RUnlock()
 	a, ok := m.adapters[id]
 	return a, ok
+}
+
+// TestTarget safely tests reachability and focus on a target, returning a clear
+// human-readable confirmation or actionable error (never silently no-ops).
+func (m *TargetManager) TestTarget(ctx context.Context, id string) (string, error) {
+	a, ok := m.Get(id)
+	if !ok {
+		return "", fmt.Errorf("未找到目标「%s」", id)
+	}
+	rule := a.MatchRule()
+	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" {
+		running, _ := a.DetectRunning(ctx)
+		if !running {
+			return "", fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", a.Name(), reqProc)
+		}
+	}
+	if err := a.ExecuteAction(ctx, ActionFocus, nil); err != nil {
+		return "", fmt.Errorf("测试「%s」失败：%w", a.Name(), err)
+	}
+	return fmt.Sprintf("已测试并聚焦「%s」", a.Name()), nil
 }
 
 // GetStatus returns the latest cached StatusSnapshot for a target.

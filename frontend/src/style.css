@@ -4,9 +4,15 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 140ms;
+  --dur-base: 220ms;
+  --dur-slow: 320ms;
+
   --bg-app: #0a0c12;
   --bg-sidebar: #0e1118;
-  --bg-topbar: rgba(14, 17, 24, 0.88);
+  --bg-topbar: rgba(14, 17, 24, 0.86);
   --bg-surface: #131722;
   --bg-elevated: #1a1f2e;
   --bg-input: #0b0e15;
@@ -25,6 +31,7 @@
   --banner-border: rgba(245, 158, 11, 0.35);
   --banner-text: #fde68a;
   --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.28);
+  --shadow-pill: 0 1px 3px rgba(0, 0, 0, 0.35);
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
 }
 
@@ -32,25 +39,26 @@
   color-scheme: light;
   --bg-app: #f5f6f8;
   --bg-sidebar: #eceef3;
-  --bg-topbar: rgba(245, 246, 248, 0.88);
+  --bg-topbar: rgba(245, 246, 248, 0.86);
   --bg-surface: #ffffff;
-  --bg-elevated: #f1f3f7;
+  --bg-elevated: #eff1f5;
   --bg-input: #ffffff;
   --bg-hover: rgba(15, 23, 42, 0.05);
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-subtle: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.15);
   --text-primary: #111827;
   --text-secondary: #4b5563;
   --text-muted: #6b7280;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
   --accent-soft: rgba(79, 70, 229, 0.10);
-  --accent-border: rgba(79, 70, 229, 0.35);
+  --accent-border: rgba(79, 70, 229, 0.34);
   --accent-text: #3730a3;
   --banner-bg: #fffbeb;
   --banner-border: #fcd34d;
   --banner-text: #92400e;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.04);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.045), 0 6px 18px rgba(15, 23, 42, 0.035);
+  --shadow-pill: 0 1px 3px rgba(15, 23, 42, 0.1);
   --scrollbar-thumb: rgba(15, 23, 42, 0.18);
 }
 
@@ -77,16 +85,22 @@ body,
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
+  transition: border-color var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-base) var(--ease-spring),
+    background-color var(--dur-base) var(--ease-spring);
 }
 
 .studio-input {
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
+  transition: border-color var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy);
 }
 
 .studio-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
   outline: none;
 }
 
@@ -94,10 +108,164 @@ body,
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
+  transition: background-color var(--dur-fast) var(--ease-snappy),
+    border-color var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-fast) var(--ease-snappy);
 }
 
 .studio-btn-secondary:hover {
   border-color: var(--border-strong);
+}
+
+.studio-btn-secondary:active {
+  transform: scale(0.98);
+}
+
+/* Sliding Segmented Control Track & Thumb */
+.seg-track {
+  position: relative;
+  display: grid;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  padding: 3px;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-pill);
+  transition: transform var(--dur-base) var(--ease-spring);
+  pointer-events: none;
+}
+
+/* View Cross-Fade + Gentle Vertical Glide */
+.view-fade-enter-active,
+.view-fade-leave-active {
+  transition: opacity 180ms var(--ease-spring), transform 180ms var(--ease-spring);
+}
+
+.view-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.view-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* Modal Spring Transition */
+.modal-fade-enter-active,
+.modal-fade-leave-active {
+  transition: opacity 200ms var(--ease-spring);
+}
+.modal-fade-enter-active .modal-panel,
+.modal-fade-leave-active .modal-panel {
+  transition: transform 220ms var(--ease-spring), opacity 200ms var(--ease-spring);
+}
+.modal-fade-enter-from,
+.modal-fade-leave-to {
+  opacity: 0;
+}
+.modal-fade-enter-from .modal-panel,
+.modal-fade-leave-to .modal-panel {
+  transform: scale(0.96) translateY(8px);
+  opacity: 0;
+}
+
+/* Activity Feed Slide-In */
+.activity-slide-enter-active,
+.activity-slide-leave-active {
+  transition: opacity 200ms var(--ease-spring), transform 200ms var(--ease-spring);
+}
+.activity-slide-enter-from {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+.activity-slide-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+/* Toast Spring */
+.toast-pop-enter-active,
+.toast-pop-leave-active {
+  transition: opacity 180ms var(--ease-spring), transform 200ms var(--ease-spring);
+}
+.toast-pop-enter-from,
+.toast-pop-leave-to {
+  opacity: 0;
+  transform: translateY(10px) scale(0.96);
+}
+
+/* Organic LED Breathing & PTT Audio Waveform */
+@keyframes led-breathe {
+  0%, 100% {
+    opacity: 0.68;
+    filter: brightness(0.95);
+  }
+  50% {
+    opacity: 1;
+    filter: brightness(1.2);
+  }
+}
+
+@keyframes wave-bar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes key-ripple {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+
+.animate-led-breathe {
+  animation: led-breathe 2.2s ease-in-out infinite;
+}
+
+.ptt-wave-bar {
+  width: 2.5px;
+  border-radius: 999px;
+  background: #34d399;
+  transform-origin: center;
+  animation: wave-bar 0.72s ease-in-out infinite;
+}
+
+.key-ripple-ring {
+  animation: key-ripple 380ms var(--ease-spring) forwards;
+}
+
+/* Full Reduced Motion Respect (OS preference OR in-app reducedMotion toggle) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }
 
 ::-webkit-scrollbar {

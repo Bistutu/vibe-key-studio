@@ -55,6 +55,72 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		writeStateOrErr(w, st, err)
 	})
 
+	mux.HandleFunc("/api/reduced-motion", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.SetReducedMotion(req.Enabled)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/show-hud", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.SetShowHUD(req.Enabled)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/onboarding/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		st, err := svc.DismissOnboarding()
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/layer/reset", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			LayerIndex int `json:"layerIndex"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.ResetLayer(req.LayerIndex)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/self-check", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, svc.RunSelfCheck())
+	})
+
+	mux.HandleFunc("/api/config/export", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := svc.ExportConfig()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"json": raw})
+	})
+
+	mux.HandleFunc("/api/config/import", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSON string `json:"json"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		st, err := svc.ImportConfig(req.JSON)
+		writeStateOrErr(w, st, err)
+	})
+
 	mux.HandleFunc("/api/routing-mode", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Mode string `json:"mode"`

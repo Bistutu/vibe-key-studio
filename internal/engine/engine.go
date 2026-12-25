@@ -20,6 +20,14 @@ const (
 	defaultPTTActivateDelay = 0 // DarwinExecutor.ActivateApp already polls frontmost + 60ms settle
 )
 
+// KeyPreview describes the live, context-resolved keycap presentation for the UI deck.
+type KeyPreview struct {
+	Label    string           `json:"label"`
+	Sublabel string           `json:"sublabel,omitempty"`
+	ActionID targets.ActionID `json:"actionId"`
+	Tone     string           `json:"tone"` // "neutral" | "accent" | "success" | "warning" | "danger"
+}
+
 // ActivityEntry records a single dispatched hardware/UI/hook event for the studio activity feed.
 type ActivityEntry struct {
 	ID          string           `json:"id"`
@@ -228,6 +236,261 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 		return store.Save(cfgCopy)
 	}
 	return nil
+}
+
+// ResetLayer restores a single layer (0..2) back to its clean factory default mapping and persists.
+func (e *ActionEngine) ResetLayer(layerIdx int) error {
+	defaults := config.DefaultLayers()
+	if layerIdx < 0 || layerIdx >= len(defaults) {
+		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, len(defaults))
+	}
+	e.ReleaseActivePTT(context.Background())
+
+	e.mu.Lock()
+	for len(e.cfg.Layers) <= layerIdx {
+		e.cfg.Layers = append(e.cfg.Layers, defaults[len(e.cfg.Layers)])
+	}
+	e.cfg.Layers[layerIdx] = defaults[layerIdx]
+	e.cfg.Normalize()
+	cfgCopy := e.cfg.Clone()
+	store := e.store
+	e.mu.Unlock()
+
+	if store != nil {
+		return store.Save(cfgCopy)
+	}
+	return nil
+}
+
+// ResetAllLayers restores all keymap layers to factory defaults and resets ActiveLayer to 0.
+func (e *ActionEngine) ResetAllLayers() error {
+	e.ReleaseActivePTT(context.Background())
+
+	e.mu.Lock()
+	e.cfg.Layers = config.DefaultLayers()
+	e.activeLayer = 0
+	e.cfg.ActiveLayer = 0
+	e.cfg.Normalize()
+	cfgCopy := e.cfg.Clone()
+	store := e.store
+	e.mu.Unlock()
+
+	if store != nil {
+		return store.Save(cfgCopy)
+	}
+	return nil
+}
+
+// ResolveKeyPreview computes the dynamic, context-aware label, sublabel, resolved action, and visual tone
+// for a single physical keycap (keyIdx 0..2) on layerIdx (pass <0 for ActiveLayer).
+func (e *ActionEngine) ResolveKeyPreview(layerIdx, keyIdx int) KeyPreview {
+	e.mu.RLock()
+	if layerIdx < 0 {
+		layerIdx = e.activeLayer
+	}
+	if layerIdx < 0 || layerIdx >= len(e.cfg.Layers) {
+		layerIdx = 0
+	}
+	var layer config.LayerConfig
+	if len(e.cfg.Layers) > 0 {
+		layer = e.cfg.Layers[layerIdx]
+	}
+	pttEnabled := e.cfg.PTT.Enabled
+	pttKeys := append([]string(nil), e.cfg.PTT.TriggerKeys...)
+	pttHeldOnKey := e.activePTT != nil && e.activePTT.control == au05.ControlID(keyIdx)
+	targetMgr := e.targetMgr
+	e.mu.RUnlock()
+
+	if keyIdx < 0 || keyIdx >= len(layer.Keys) {
+		return KeyPreview{
+			Label:    fmt.Sprintf("Key %d", keyIdx+1),
+			ActionID: targets.ActionFocus,
+			Tone:     "neutral",
+		}
+	}
+	slot := layer.Keys[keyIdx]
+
+	// 1. Push-to-Talk keycap preview.
+	if pttEnabled && (strings.EqualFold(strings.TrimSpace(slot.Mode), config.KeyModePushToTalk) ||
+		strings.EqualFold(strings.TrimSpace(slot.Short), string(targets.ActionPushToTalk))) {
+		if pttHeldOnKey {
+			return KeyPreview{
+				Label:    "正在录音...",
+				Sublabel: formatTriggerHint(pttKeys),
+				ActionID: targets.ActionPushToTalk,
+				Tone:     "success",
+			}
+		}
+		return KeyPreview{
+			Label:    "按住说话",
+			Sublabel: formatTriggerHint(pttKeys),
+			ActionID: targets.ActionPushToTalk,
+			Tone:     "accent",
+		}
+	}
+
+	// Determine live status of the target this key acts on.
+	liveStatus := targets.StatusIdle
+	if targetMgr != nil {
+		tid := strings.TrimSpace(slot.ShortTarget)
+		if tid == "" {
+			tid = targetMgr.ActiveTargetID()
+		}
+		if tid != "" {
+			liveStatus = targetMgr.GetStatus(tid).Status
+		}
+	}
+
+	shortAct := targets.ActionID(strings.TrimSpace(slot.Short))
+	longAct := targets.ActionID(strings.TrimSpace(slot.Long))
+	longHint := ""
+	if longAct != "" {
+		longHint = "长按 " + shortActionLabel(longAct)
+	}
+
+	// 2. Context-smart confirm & cancel previews.
+	switch shortAct {
+	case targets.ActionSmartConfirm:
+		if liveStatus == targets.StatusWaitingApproval {
+			return KeyPreview{
+				Label:    "批准操作",
+				Sublabel: "等待审批",
+				ActionID: targets.ActionApprove,
+				Tone:     "warning",
+			}
+		}
+		return KeyPreview{
+			Label:    "发送消息",
+			Sublabel: longHint,
+			ActionID: targets.ActionSend,
+			Tone:     "accent",
+		}
+
+	case targets.ActionSmartCancel:
+		switch liveStatus {
+		case targets.StatusWaitingApproval:
+			return KeyPreview{
+				Label:    "拒绝操作",
+				Sublabel: "等待审批",
+				ActionID: targets.ActionReject,
+				Tone:     "danger",
+			}
+		case targets.StatusRunning:
+			return KeyPreview{
+				Label:    "停止生成",
+				Sublabel: "运行中",
+				ActionID: targets.ActionStop,
+				Tone:     "warning",
+			}
+		default:
+			return KeyPreview{
+				Label:    "新建会话",
+				Sublabel: longHint,
+				ActionID: targets.ActionNewChat,
+				Tone:     "neutral",
+			}
+		}
+	}
+
+	// 3. Static action preview.
+	label := strings.TrimSpace(slot.Label)
+	if label == "" {
+		label = shortActionLabel(shortAct)
+	}
+	tone := "neutral"
+	switch shortAct {
+	case targets.ActionVoiceToggle, targets.ActionDictation, targets.ActionFocus:
+		tone = "accent"
+	case targets.ActionApprove:
+		tone = "success"
+	case targets.ActionStop:
+		tone = "warning"
+	case targets.ActionReject:
+		tone = "danger"
+	}
+	return KeyPreview{
+		Label:    label,
+		Sublabel: longHint,
+		ActionID: shortAct,
+		Tone:     tone,
+	}
+}
+
+// ResolveLayerKeyPreviews returns live KeyPreviews for keys 0..2 on layerIdx (pass <0 for ActiveLayer).
+func (e *ActionEngine) ResolveLayerKeyPreviews(layerIdx int) []KeyPreview {
+	out := make([]KeyPreview, 3)
+	for i := 0; i < 3; i++ {
+		out[i] = e.ResolveKeyPreview(layerIdx, i)
+	}
+	return out
+}
+
+func formatTriggerHint(keys []string) string {
+	if len(keys) == 0 {
+		return "右 Option"
+	}
+	if len(keys) == 1 {
+		switch strings.ToLower(strings.TrimSpace(keys[0])) {
+		case "right_opt", "right_option":
+			return "右 Option"
+		case "left_opt", "left_option":
+			return "左 Option"
+		case "right_cmd", "right_command":
+			return "右 Command"
+		case "left_cmd", "left_command":
+			return "左 Command"
+		case "fn", "globe":
+			return "Fn / Globe"
+		}
+	}
+	return strings.Join(keys, "+")
+}
+
+func shortActionLabel(id targets.ActionID) string {
+	switch id {
+	case targets.ActionPushToTalk:
+		return "按住说话"
+	case targets.ActionVoiceToggle:
+		return "语音"
+	case targets.ActionDictation:
+		return "听写"
+	case targets.ActionSmartConfirm:
+		return "确认/发送"
+	case targets.ActionSmartCancel:
+		return "停止/新建"
+	case targets.ActionSend:
+		return "发送"
+	case targets.ActionApprove:
+		return "批准"
+	case targets.ActionReject:
+		return "拒绝"
+	case targets.ActionStop:
+		return "停止"
+	case targets.ActionNewChat:
+		return "新建会话"
+	case targets.ActionFocus:
+		return "聚焦"
+	case targets.ActionFocusInput:
+		return "输入框"
+	case targets.ActionQuickSwitcher:
+		return "会话切换"
+	case targets.ActionToggleFollowMode:
+		return "跟随/锁定"
+	case targets.ActionLockTarget:
+		return "锁定目标"
+	case targets.ActionToggleSidebar:
+		return "侧边栏"
+	case targets.ActionToggleTerminal:
+		return "终端"
+	case targets.ActionToggleDiff:
+		return "Diff"
+	case targets.ActionToggleMode:
+		return "模式"
+	case targets.ActionCommandPalette:
+		return "命令面板"
+	default:
+		return actionLabel(id)
+	}
 }
 
 // Activities returns a newest-first snapshot of up to 100 recent ActivityEntries.
