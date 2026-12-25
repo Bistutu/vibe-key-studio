@@ -94,8 +94,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install frontend dependencies
-        run: npm --prefix frontend ci
+      - name: Install & build frontend (required for go:embed)
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
 
       - name: Install Playwright Chromium in isolated directory
         run: |
