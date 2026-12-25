@@ -20,29 +20,29 @@ A pure-Go (`CGO_ENABLED=0`) macOS menu-bar studio that speaks directly to the AU
 
 ---
 
-## Preview
+## Preview (`v0.3.0` Meso-Inspired Native macOS UI)
 
-Minimalist Apple / Raycast-inspired interface with **Light / Dark / System** themes, engineered to fit comfortably inside `1120×740` (and down to `940×640`) without horizontal overflow:
+Clean 2-pane floating sheet architecture with **Auto / Light / Dark** appearance, **Solid / Glass / Translucent** native window styles, and optional **Hide Dock Icon on Close**, fitting cleanly inside `880×620` (min `760×540`) with zero clutter:
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/deck-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/images/deck-light.png" />
-    <img src="./docs/images/deck-light.png" alt="Vibe Key Studio Deck Overview" width="900" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/home-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/images/home-light.png" />
+    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.3.0 Home Bento Overview" width="880" />
   </picture>
 </p>
 
 <details>
-<summary>View Light Mode, Dark Dynamic Approval, One-Click Self-Check & AI Targets</summary>
+<summary>View Home Overview, AU05 Device Studio, AI App Profile & General Settings</summary>
 
 <table>
   <tr>
-    <td><img src="./docs/images/deck-light.png" alt="Light Mode Deck Overview with dynamic keycaps and Doubao PTT" /></td>
-    <td><img src="./docs/images/deck-dark.png" alt="Dark Mode Deck showing live amber Approve and rose Reject keys" /></td>
+    <td><img src="./docs/images/home-light.png" alt="Home Bento Overview (Light Mode)" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="AU05 Device Studio with Safe Virtual Preview and Doubao PTT (Dark Mode)" /></td>
   </tr>
   <tr>
-    <td><img src="./docs/images/selfcheck-light.png" alt="One-Click System Self-Check and Permissions Center" /></td>
-    <td><img src="./docs/images/targets-light.png" alt="AI Targets & Custom App Profiles" /></td>
+    <td><img src="./docs/images/targets-light.png" alt="Dedicated AI App Profile (Codex Routing, Hooks & Shortcuts)" /></td>
+    <td><img src="./docs/images/settings-light.png" alt="Settings › General (Window Style, Appearance & Dock Toggle)" /></td>
   </tr>
 </table>
 
@@ -67,8 +67,8 @@ Minimalist Apple / Raycast-inspired interface with **Light / Dark / System** the
   - Built-in localhost-only webhook receiver (`http://127.0.0.1:17865/v1/hook/{targetId}`, fail-open `200 {}`) and one-click idempotent Hook Installers (with `.bak` backups) for Antigravity, Codex, Claude Code, and Cursor.
   - Keycaps dynamically reflect live agent state: glowing amber **Approve** & rose **Reject** when `waiting_approval`, **Stop** while `running`, and **Send / New Chat** when idle.
   - Includes a calm **3-step readiness card**, **One-Click System Self-Check** (permissions, Doubao IME, AI targets, Hook server, probe latency, AU05 hardware), and **Reset Layer Defaults**.
-- **Minimalist Light / Dark / System UI, Spring Animations & 100× Performance**
-  - Features sliding segmented pill indicators, tactile mechanical key travel, live rotary knob rotation, organic LED shimmer, and full **`reducedMotion` / `prefers-reduced-motion`** support.
+- **Meso-Inspired Native macOS UI, Window Styles & 100× Performance**
+  - Supports **Auto / Light / Dark** themes, **Solid / Glass / Translucent** native window vibrancy, **Hide Dock Icon on Close**, safe virtual preview stage, GPU-only micro-animations, and full **`reducedMotion` / `prefers-reduced-motion`** support.
   - Hot-loop subprocess forks eliminated: measured on Apple M1 Pro (`CGO_ENABLED=0`) — `FrontmostApp` **`~3.5 µs`** (**>4,000×** faster than `lsappinfo`), bulk 9-target `PollOnce` **`~3–4 ms`** (`10.5 µs` hot loop), T3 SQLite cache hit **`~6.3 µs`**, AU05 TEA codec **`0 B/op, 0 allocs/op`**, validated by 10,000-event leak-free soak tests.
 
 ---

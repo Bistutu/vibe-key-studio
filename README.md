@@ -20,29 +20,29 @@
 
 ---
 
-## 界面预览
+## 界面预览（`v0.3.0` Meso 原生 macOS 风格）
 
-支持 **浅色 / 深色 / 跟随系统** 三态主题，极简 Apple / Raycast 风格，默认 `1120×740` 窗口无横向截断：
+采用双栏悬浮圆角卡片架构，支持 **自动 / 浅色 / 深色** 外观、**素白 / 玻璃 / 通透** 原生窗口材质与「关闭时隐藏程序坞图标」，默认 `880×620`（最小 `760×540`）零滚动紧凑呈现：
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/deck-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/images/deck-light.png" />
-    <img src="./docs/images/deck-light.png" alt="Vibe Key Studio Deck 总览" width="900" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/images/home-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/images/home-light.png" />
+    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.3.0 首页 Bento 概览" width="880" />
   </picture>
 </p>
 
 <details>
-<summary>展开查看浅色模式、深色动态审批、一键自检与 AI 目标管理截图</summary>
+<summary>展开查看首页概览、AU05 设备配置、AI 应用详情与通用设置截图</summary>
 
 <table>
   <tr>
-    <td><img src="./docs/images/deck-light.png" alt="浅色模式 Deck 总览（动态键帽与豆包 PTT）" /></td>
-    <td><img src="./docs/images/deck-dark.png" alt="深色模式 Deck（等待审批时动态切换为批准/拒绝操作）" /></td>
+    <td><img src="./docs/images/home-light.png" alt="首页 Bento 概览（浅色模式）" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="AU05 Vibe Key 设备配置与豆包 PTT（深色模式）" /></td>
   </tr>
   <tr>
-    <td><img src="./docs/images/selfcheck-light.png" alt="系统一键自检与权限/Hooks 中心" /></td>
-    <td><img src="./docs/images/targets-light.png" alt="AI 目标与自定义应用扩展" /></td>
+    <td><img src="./docs/images/targets-light.png" alt="AI 应用专属配置页（Codex 路由、Hook 与快捷键）" /></td>
+    <td><img src="./docs/images/settings-light.png" alt="设置 › 通用（窗口样式、外观模式与程序坞开关）" /></td>
   </tr>
 </table>
 
@@ -66,8 +66,8 @@
   - 内置仅监听本机回环 `127.0.0.1:17865` 的 Hook 接收器（fail-open 返回 `200 {}`，永不阻塞 Agent），提供 Antigravity、Codex、Claude Code、Cursor 一键安装（自动 `.bak` 备份、幂等无损合并）。
   - 虚拟与实体按键根据 Agent 状态实时切换：**等待审批**时动态高亮琥珀色 **「批准操作」** 与玫瑰红 **「拒绝操作」**，生成中显示 **「停止生成」**，空闲时为 **「发送消息 / 新建会话」**。
   - 内置 **3 步引导就绪卡片**、**系统一键自检**（权限 / 豆包输入法 / AI 应用 / Hook 服务 / 探测耗时 / AU05 硬件）、**一键恢复默认层**。
-- **现代克制 UI、弹簧微动效与极致性能**
-  - 支持 **浅色 / 深色 / 跟随系统** 主题、滑动胶囊指示器、机械按键按压回弹、旋钮真实转角、呼吸灯效与 **减少动效 (`reducedMotion` / `prefers-reduced-motion`)** 开关。
+- **Meso 原生 macOS 界面、窗口材质与极致性能**
+  - 支持 **自动 / 浅色 / 深色** 主题、**素白 / 玻璃 / 通透** 原生材质、`关闭时隐藏程序坞图标`、纯界面安全预览、GPU 微动效与 **减少动效 (`reducedMotion` / `prefers-reduced-motion`)** 开关。
   - 全链路消除热路径子进程 fork：实测（Apple M1 Pro，`CGO_ENABLED=0`）`FrontmostApp` **`~3.5 µs`**（较传统子进程提速 **>4,000×**）、9 目标批量 `PollOnce` **`~3–4 ms`**（热循环仅 **`10.5 µs`**）、T3 SQLite 缓存命中 **`~6.3 µs`**、AU05 TEA 编解码 **`0 B/op, 0 allocs/op`**，并通过 10,000 事件高压零泄漏压测。
 
 ---
