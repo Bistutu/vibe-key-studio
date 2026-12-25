@@ -254,7 +254,7 @@ const simStatuses: { status: AgentStatus; label: string; detail: string }[] = [
           v-for="hook in state.hooks"
           :key="hook.targetId"
           :data-testid="`hook-card-${hook.targetId}`"
-          class="flex flex-col justify-between rounded-[8px] border border-[var(--ui-line)] bg-[var(--ui-paper)] p-3.5"
+          class="ui-surface-card flex flex-col justify-between p-3.5"
         >
           <div>
             <div class="flex items-center justify-between gap-2">

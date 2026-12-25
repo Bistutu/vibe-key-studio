@@ -261,3 +261,34 @@ export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
     rawDetail,
   };
 }
+
+/**
+ * Formats a concise virtual preview hint when the user clicks or holds a
+ * control on the AU05 hardware illustration (pure preview, zero OS side effects).
+ */
+export function formatVirtualPreview(opts: {
+  kind: "ptt_hold" | "ptt_release" | "key_short" | "key_long" | "knob_press" | "knob_long" | "knob_cw" | "knob_ccw";
+  label: string;
+  targetName?: string;
+  triggerKeys?: string[];
+}): string {
+  const target = opts.targetName?.trim() || "当前目标";
+  switch (opts.kind) {
+    case "ptt_hold":
+      return `预览 · 按住将触发豆包语音（${formatTriggerKeys(opts.triggerKeys)}）`;
+    case "ptt_release":
+      return `预览 · 松开即结束语音输入（仅界面预览）`;
+    case "key_short":
+      return `预览 · 短按将对 ${target} 执行「${opts.label}」`;
+    case "key_long":
+      return `预览 · 长按将对 ${target} 执行「${opts.label}」`;
+    case "knob_press":
+      return `预览 · 按下旋钮将执行「${opts.label}」`;
+    case "knob_long":
+      return `预览 · 长按旋钮将执行「${opts.label}」`;
+    case "knob_cw":
+      return `预览 · 顺时针旋转将执行「${opts.label}」`;
+    case "knob_ccw":
+      return `预览 · 逆时针旋转将执行「${opts.label}」`;
+  }
+}

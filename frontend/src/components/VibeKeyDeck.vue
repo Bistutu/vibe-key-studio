@@ -16,7 +16,11 @@ import {
   type PTTConfig,
   type TargetSummary,
 } from "../types/studio";
-import { formatDeviceStatusPill, resolveKeyPreviewClient } from "../lib/studioHelpers";
+import {
+  formatDeviceStatusPill,
+  formatVirtualPreview,
+  resolveKeyPreviewClient,
+} from "../lib/studioHelpers";
 import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
 
@@ -41,16 +45,26 @@ const emit = defineEmits<{
 type SelectedSlot = 0 | 1 | 2 | "knob";
 
 const selectedSlot = ref<SelectedSlot>(0);
-const localPressed = ref<Set<ControlIndex>>(new Set());
-const activePTTHoldIdx = ref<0 | 1 | 2 | null>(null);
+
+// Pure visual preview state on the AU05 illustration (NEVER fires real OS actions)
+const previewPressed = ref<Set<ControlIndex>>(new Set());
+const virtualPTTHoldIdx = ref<0 | 1 | 2 | null>(null);
+const rippleSeq = reactive<Record<number, number>>({ 0: 0, 1: 0, 2: 0 });
 const knobAngle = ref(0);
 const knobPulseDir = ref<"cw" | "ccw" | null>(null);
+const knobTickFlash = ref(false);
+const virtualPreviewMsg = ref("");
+const virtualPreviewTone = ref<"neutral" | "success" | "warning" | "danger">("neutral");
+
+// Explicit real hardware test hold state (ONLY inside Inspector "实机测试" button)
+const realPTTHoldIdx = ref<0 | 1 | 2 | null>(null);
 const savedWhisper = ref(false);
 
 let knobPulseTimer: ReturnType<typeof setTimeout> | null = null;
-const holdTimers = new Map<ControlIndex, ReturnType<typeof setTimeout>>();
-const holdFiredControls = new Set<ControlIndex>();
+let knobTickTimer: ReturnType<typeof setTimeout> | null = null;
+let previewMsgTimer: ReturnType<typeof setTimeout> | null = null;
 let savedTimer: ReturnType<typeof setTimeout> | null = null;
+const previewReleaseTimers = new Map<ControlIndex, ReturnType<typeof setTimeout>>();
 
 function flashSavedWhisper() {
   savedWhisper.value = true;
@@ -60,7 +74,43 @@ function flashSavedWhisper() {
   }, 1600);
 }
 
-// ---- Contextual Doubao PTT Form (Instant Auto-Save) ----
+function showVirtualPreview(
+  msg: string,
+  tone: "neutral" | "success" | "warning" | "danger" = "neutral",
+  persist = false
+) {
+  virtualPreviewMsg.value = msg;
+  virtualPreviewTone.value = tone;
+  if (previewMsgTimer) {
+    clearTimeout(previewMsgTimer);
+    previewMsgTimer = null;
+  }
+  if (!persist) {
+    previewMsgTimer = setTimeout(() => {
+      virtualPreviewMsg.value = "";
+      previewMsgTimer = null;
+    }, 2400);
+  }
+}
+
+function triggerKeycapRipple(idx: 0 | 1 | 2) {
+  rippleSeq[idx] = (rippleSeq[idx] ?? 0) + 1;
+}
+
+function pulsePreviewPress(control: ControlIndex, ms = 170) {
+  const existing = previewReleaseTimers.get(control);
+  if (existing) clearTimeout(existing);
+  previewPressed.value = new Set(previewPressed.value).add(control);
+  const timer = setTimeout(() => {
+    previewReleaseTimers.delete(control);
+    const next = new Set(previewPressed.value);
+    next.delete(control);
+    previewPressed.value = next;
+  }, ms);
+  previewReleaseTimers.set(control, timer);
+}
+
+// ---- Contextual Doubao PTT Form (Async Verified Auto-Save) ----
 const PRESET_TRIGGERS = ["right_opt", "left_opt", "right_cmd", "fn"] as const;
 
 const pttTriggerOptions: MacSelectOption[] = [
@@ -202,28 +252,48 @@ function onSwitchImeToggle(val: boolean) {
   commitPTT();
 }
 
-// ---- Dynamic Visual State ----
+// ---- Dynamic Visual & Ambient Aura State ----
+const anyPTTVisualActive = computed(
+  () => props.pttActive || virtualPTTHoldIdx.value !== null || realPTTHoldIdx.value !== null
+);
+
 const ledGlow = computed(() => {
+  if (anyPTTVisualActive.value) return "var(--ui-done)";
   if (!props.device.connected || props.device.settings.ledMode === "always_off") {
     return "var(--ui-muted)";
   }
-  if (props.pttActive) return "var(--ui-done)";
   const status: AgentStatus = props.activeTarget?.status ?? "idle";
   return getStatusMeta(status).glowColor;
 });
 
+const auraColor = computed(() => {
+  if (anyPTTVisualActive.value) return "var(--aura-done)";
+  const status: AgentStatus = props.activeTarget?.status ?? "idle";
+  if (status === "running") return "var(--aura-doing)";
+  if (status === "waiting_approval") return "var(--aura-waiting)";
+  if (status === "done") return "var(--aura-done)";
+  if (status === "error") return "var(--aura-blocked)";
+  return "var(--aura-idle)";
+});
+
 const ledShouldBreathe = computed(() => {
+  if (anyPTTVisualActive.value) return true;
   if (!props.device.connected || props.device.settings.ledMode === "always_off") return false;
   const st = props.activeTarget?.status;
-  return props.pttActive || st === "running" || st === "waiting_approval";
+  return st === "running" || st === "waiting_approval";
 });
 
 const deviceStatusText = computed(() => formatDeviceStatusPill(props.device));
 
 const isPressed = (idx: ControlIndex) =>
-  localPressed.value.has(idx) || props.device.pressedControls.includes(idx);
+  previewPressed.value.has(idx) || props.device.pressedControls.includes(idx);
 
 const isPTTKey = (idx: 0 | 1 | 2) => props.layer.keys[idx]?.mode === "push_to_talk";
+
+function isKeyRecordingVisual(idx: 0 | 1 | 2): boolean {
+  if (!isPTTKey(idx)) return false;
+  return props.pttActive || virtualPTTHoldIdx.value === idx || realPTTHoldIdx.value === idx;
+}
 
 function getKeyPreview(idx: 0 | 1 | 2): KeyPreview {
   if (props.keyPreviews && props.keyPreviews[idx]) {
@@ -251,186 +321,277 @@ function keycapToneClass(tone: KeyTone, selected: boolean, recording: boolean): 
   return selected ? "is-selected" : "";
 }
 
-function releaseActivePTT() {
-  if (activePTTHoldIdx.value === null) return;
-  const idx = activePTTHoldIdx.value;
-  activePTTHoldIdx.value = null;
-  const next = new Set(localPressed.value);
+function mapPreviewTone(tone: KeyTone): "neutral" | "success" | "warning" | "danger" {
+  if (tone === "success") return "success";
+  if (tone === "warning") return "warning";
+  if (tone === "danger") return "danger";
+  return "neutral";
+}
+
+// ---- PURE VIRTUAL PREVIEW HANDLERS (Deck Illustration Only — Zero OS Side Effects!) ----
+function releaseVirtualPTT(showEndMsg = false) {
+  if (virtualPTTHoldIdx.value === null) return;
+  const idx = virtualPTTHoldIdx.value;
+  virtualPTTHoldIdx.value = null;
+  const next = new Set(previewPressed.value);
   next.delete(idx);
-  localPressed.value = next;
-  emit("keyHold", idx, false);
-}
-
-function clearAllHoldTimers() {
-  for (const timer of holdTimers.values()) {
-    clearTimeout(timer);
-  }
-  holdTimers.clear();
-  holdFiredControls.clear();
-  if (localPressed.value.size > 0) {
-    localPressed.value = new Set();
-  }
-}
-
-function onWindowBlur() {
-  releaseActivePTT();
-  clearAllHoldTimers();
-}
-
-function onVisibilityChange() {
-  if (document.hidden) {
-    releaseActivePTT();
-    clearAllHoldTimers();
+  previewPressed.value = next;
+  if (showEndMsg) {
+    showVirtualPreview(
+      formatVirtualPreview({
+        kind: "ptt_release",
+        label: "按住说话",
+        targetName: props.activeTarget?.name,
+        triggerKeys: pttForm.triggerKeys,
+      }),
+      "neutral"
+    );
   }
 }
 
-function onKeyPointerDown(idx: 0 | 1 | 2, ev: PointerEvent) {
+function onDeckKeyPointerDown(idx: 0 | 1 | 2, ev: PointerEvent) {
   selectedSlot.value = idx;
+  triggerKeycapRipple(idx);
+  const target = ev.currentTarget as HTMLElement | null;
+  try {
+    target?.setPointerCapture(ev.pointerId);
+  } catch {
+    // ignore synthetic events
+  }
+
   if (isPTTKey(idx)) {
-    const target = ev.currentTarget as HTMLElement | null;
-    try {
-      target?.setPointerCapture(ev.pointerId);
-    } catch {
-      // ignore synthetic events
-    }
-    if (activePTTHoldIdx.value !== idx) {
-      if (activePTTHoldIdx.value !== null) releaseActivePTT();
-      localPressed.value = new Set(localPressed.value).add(idx);
-      activePTTHoldIdx.value = idx;
-      emit("keyHold", idx, true);
-    }
+    virtualPTTHoldIdx.value = idx;
+    previewPressed.value = new Set(previewPressed.value).add(idx);
+    showVirtualPreview(
+      formatVirtualPreview({
+        kind: "ptt_hold",
+        label: getKeyPreview(idx).label,
+        targetName: props.activeTarget?.name,
+        triggerKeys: pttForm.triggerKeys,
+      }),
+      "success",
+      true
+    );
     return;
   }
-  startHold(idx, ev);
+
+  pulsePreviewPress(idx, 170);
+  const preview = getKeyPreview(idx);
+  showVirtualPreview(
+    formatVirtualPreview({
+      kind: "key_short",
+      label: preview.label,
+      targetName: props.activeTarget?.name,
+    }),
+    mapPreviewTone(preview.tone)
+  );
 }
 
-function onKeyPointerUp(idx: 0 | 1 | 2, ev: PointerEvent) {
-  if (isPTTKey(idx)) {
-    const target = ev.currentTarget as HTMLElement | null;
-    try {
-      if (target?.hasPointerCapture(ev.pointerId)) {
-        target.releasePointerCapture(ev.pointerId);
-      }
-    } catch {
-      // ignore
+function onDeckKeyPointerUp(idx: 0 | 1 | 2, ev: PointerEvent) {
+  const target = ev.currentTarget as HTMLElement | null;
+  try {
+    if (target?.hasPointerCapture(ev.pointerId)) {
+      target.releasePointerCapture(ev.pointerId);
     }
-    if (activePTTHoldIdx.value === idx) {
-      releaseActivePTT();
-    }
-    return;
+  } catch {
+    // ignore
   }
-  endHold(idx, ev);
-}
-
-function onKeyPointerCancel(idx: 0 | 1 | 2) {
-  if (isPTTKey(idx)) {
-    if (activePTTHoldIdx.value === idx) {
-      releaseActivePTT();
-    }
-    return;
+  if (isPTTKey(idx) && virtualPTTHoldIdx.value === idx) {
+    releaseVirtualPTT(true);
   }
-  cancelHold(idx);
 }
 
-function onKeyKeydown(idx: 0 | 1 | 2, ev: KeyboardEvent) {
+function onDeckKeyPointerCancel(idx: 0 | 1 | 2) {
+  if (isPTTKey(idx) && virtualPTTHoldIdx.value === idx) {
+    releaseVirtualPTT(false);
+  }
+}
+
+function onDeckKeyKeydown(idx: 0 | 1 | 2, ev: KeyboardEvent) {
   if (ev.repeat) return;
   selectedSlot.value = idx;
+  triggerKeycapRipple(idx);
   if (isPTTKey(idx)) {
-    if (activePTTHoldIdx.value !== idx) {
-      if (activePTTHoldIdx.value !== null) releaseActivePTT();
-      localPressed.value = new Set(localPressed.value).add(idx);
-      activePTTHoldIdx.value = idx;
-      emit("keyHold", idx, true);
-    }
+    virtualPTTHoldIdx.value = idx;
+    previewPressed.value = new Set(previewPressed.value).add(idx);
+    showVirtualPreview(
+      formatVirtualPreview({
+        kind: "ptt_hold",
+        label: getKeyPreview(idx).label,
+        targetName: props.activeTarget?.name,
+        triggerKeys: pttForm.triggerKeys,
+      }),
+      "success",
+      true
+    );
     return;
   }
-  emit("trigger", idx, "short_press");
+  pulsePreviewPress(idx, 170);
+  const preview = getKeyPreview(idx);
+  showVirtualPreview(
+    formatVirtualPreview({
+      kind: "key_short",
+      label: preview.label,
+      targetName: props.activeTarget?.name,
+    }),
+    mapPreviewTone(preview.tone)
+  );
 }
 
-function onKeyKeyup(idx: 0 | 1 | 2) {
-  if (isPTTKey(idx) && activePTTHoldIdx.value === idx) {
-    releaseActivePTT();
+function onDeckKeyKeyup(idx: 0 | 1 | 2) {
+  if (isPTTKey(idx) && virtualPTTHoldIdx.value === idx) {
+    releaseVirtualPTT(true);
   }
 }
 
-function startHold(control: 0 | 1 | 2 | 3, ev?: PointerEvent) {
-  if (ev) {
-    const target = ev.currentTarget as HTMLElement | null;
-    try {
-      target?.setPointerCapture(ev.pointerId);
-    } catch {
-      // ignore synthetic events
-    }
-  }
-  holdFiredControls.delete(control);
-  localPressed.value = new Set(localPressed.value).add(control);
-  selectedSlot.value = control === 3 ? "knob" : control;
-  const existing = holdTimers.get(control);
-  if (existing) clearTimeout(existing);
-  const timer = setTimeout(() => {
-    holdTimers.delete(control);
-    holdFiredControls.add(control);
-    emit("trigger", control, "long_press");
-  }, 460);
-  holdTimers.set(control, timer);
+function previewKeyLong(idx: 0 | 1 | 2) {
+  selectedSlot.value = idx;
+  triggerKeycapRipple(idx);
+  pulsePreviewPress(idx, 240);
+  showVirtualPreview(
+    formatVirtualPreview({
+      kind: "key_long",
+      label: actionLabel(props.layer.keys[idx].long),
+      targetName: props.activeTarget?.name,
+    }),
+    "neutral"
+  );
 }
 
-function endHold(control: 0 | 1 | 2 | 3, ev?: PointerEvent) {
-  if (ev) {
-    const target = ev.currentTarget as HTMLElement | null;
-    try {
-      if (target?.hasPointerCapture(ev.pointerId)) {
-        target.releasePointerCapture(ev.pointerId);
-      }
-    } catch {
-      // ignore
-    }
-  }
-  const existing = holdTimers.get(control);
-  if (existing) {
-    clearTimeout(existing);
-    holdTimers.delete(control);
-  }
-  const next = new Set(localPressed.value);
-  const wasPressed = next.delete(control);
-  localPressed.value = next;
-  const firedLong = holdFiredControls.delete(control);
-  if (wasPressed && !firedLong) {
-    emit("trigger", control, "short_press");
-  }
-}
-
-function cancelHold(control: 0 | 1 | 2 | 3) {
-  const existing = holdTimers.get(control);
-  if (existing) {
-    clearTimeout(existing);
-    holdTimers.delete(control);
-  }
-  holdFiredControls.delete(control);
-  const next = new Set(localPressed.value);
-  next.delete(control);
-  localPressed.value = next;
-}
-
-function triggerQuickLong(control: 0 | 1 | 2 | 3) {
-  selectedSlot.value = control === 3 ? "knob" : control;
-  emit("trigger", control, "long_press");
-}
-
-function rotateKnob(dir: "cw" | "ccw") {
+function previewKnobPress() {
   selectedSlot.value = "knob";
-  knobAngle.value += dir === "cw" ? 24 : -24;
+  pulsePreviewPress(3, 170);
+  showVirtualPreview(
+    formatVirtualPreview({
+      kind: "knob_press",
+      label: actionLabel(props.layer.knob.press),
+      targetName: props.activeTarget?.name,
+    }),
+    "neutral"
+  );
+}
+
+function previewKnobLong() {
+  selectedSlot.value = "knob";
+  pulsePreviewPress(3, 240);
+  showVirtualPreview(
+    formatVirtualPreview({
+      kind: "knob_long",
+      label: actionLabel(props.layer.knob.longPress),
+      targetName: props.activeTarget?.name,
+    }),
+    "neutral"
+  );
+}
+
+function previewKnobRotate(dir: "cw" | "ccw") {
+  selectedSlot.value = "knob";
+  knobAngle.value += dir === "cw" ? 28 : -28;
   knobPulseDir.value = dir;
+  knobTickFlash.value = true;
   if (knobPulseTimer) clearTimeout(knobPulseTimer);
   knobPulseTimer = setTimeout(() => {
     knobPulseDir.value = null;
-  }, 240);
-  emit("trigger", dir === "cw" ? 4 : 5, dir === "cw" ? "rotate_cw" : "rotate_ccw");
+  }, 280);
+  if (knobTickTimer) clearTimeout(knobTickTimer);
+  knobTickTimer = setTimeout(() => {
+    knobTickFlash.value = false;
+  }, 220);
+
+  showVirtualPreview(
+    formatVirtualPreview({
+      kind: dir === "cw" ? "knob_cw" : "knob_ccw",
+      label: actionLabel(dir === "cw" ? props.layer.knob.cw : props.layer.knob.ccw),
+      targetName: props.activeTarget?.name,
+    }),
+    "neutral"
+  );
 }
 
 function onKnobWheel(ev: WheelEvent) {
   if (Math.abs(ev.deltaY) < 2) return;
-  rotateKnob(ev.deltaY > 0 ? "cw" : "ccw");
+  previewKnobRotate(ev.deltaY > 0 ? "cw" : "ccw");
+}
+
+// ---- EXPLICIT REAL HARDWARE TEST HANDLERS (Inspector Only!) ----
+function releaseRealPTT() {
+  if (realPTTHoldIdx.value === null) return;
+  const idx = realPTTHoldIdx.value;
+  realPTTHoldIdx.value = null;
+  emit("keyHold", idx, false);
+}
+
+function onRealPTTDown(idx: 0 | 1 | 2, ev: PointerEvent) {
+  const target = ev.currentTarget as HTMLElement | null;
+  try {
+    target?.setPointerCapture(ev.pointerId);
+  } catch {
+    // ignore synthetic events
+  }
+  triggerKeycapRipple(idx);
+  if (realPTTHoldIdx.value !== idx) {
+    if (realPTTHoldIdx.value !== null) releaseRealPTT();
+    realPTTHoldIdx.value = idx;
+    emit("keyHold", idx, true);
+  }
+}
+
+function onRealPTTUp(idx: 0 | 1 | 2, ev: PointerEvent) {
+  const target = ev.currentTarget as HTMLElement | null;
+  try {
+    if (target?.hasPointerCapture(ev.pointerId)) {
+      target.releasePointerCapture(ev.pointerId);
+    }
+  } catch {
+    // ignore
+  }
+  if (realPTTHoldIdx.value === idx) {
+    releaseRealPTT();
+  }
+}
+
+function onRealPTTKeydown(idx: 0 | 1 | 2, ev: KeyboardEvent) {
+  if (ev.repeat) return;
+  if (realPTTHoldIdx.value !== idx) {
+    if (realPTTHoldIdx.value !== null) releaseRealPTT();
+    realPTTHoldIdx.value = idx;
+    emit("keyHold", idx, true);
+  }
+}
+
+function onRealPTTKeyup(idx: 0 | 1 | 2) {
+  if (realPTTHoldIdx.value === idx) {
+    releaseRealPTT();
+  }
+}
+
+function executeRealTrigger(control: ControlIndex, gesture: GestureKind) {
+  if (control === 0 || control === 1 || control === 2) {
+    triggerKeycapRipple(control);
+    pulsePreviewPress(control, 170);
+  } else if (control === 3) {
+    pulsePreviewPress(3, 170);
+  } else if (control === 4 || control === 5) {
+    knobAngle.value += control === 4 ? 28 : -28;
+    knobPulseDir.value = control === 4 ? "cw" : "ccw";
+    if (knobPulseTimer) clearTimeout(knobPulseTimer);
+    knobPulseTimer = setTimeout(() => {
+      knobPulseDir.value = null;
+    }, 280);
+  }
+  emit("trigger", control, gesture);
+}
+
+function onWindowBlur() {
+  releaseVirtualPTT(false);
+  releaseRealPTT();
+}
+
+function onVisibilityChange() {
+  if (document.hidden) {
+    releaseVirtualPTT(false);
+    releaseRealPTT();
+  }
 }
 
 async function updateKeyField(
@@ -480,58 +641,71 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("blur", onWindowBlur);
   document.removeEventListener("visibilitychange", onVisibilityChange);
-  releaseActivePTT();
-  clearAllHoldTimers();
+  releaseVirtualPTT(false);
+  releaseRealPTT();
+  for (const timer of previewReleaseTimers.values()) clearTimeout(timer);
+  previewReleaseTimers.clear();
   if (knobPulseTimer) clearTimeout(knobPulseTimer);
+  if (knobTickTimer) clearTimeout(knobTickTimer);
+  if (previewMsgTimer) clearTimeout(previewMsgTimer);
   if (savedTimer) clearTimeout(savedTimer);
 });
 </script>
 
 <template>
   <div class="grid h-full grid-cols-1 min-[880px]:grid-cols-12">
-    <!-- Left: Apple Configurator / Real Vertical CNC-Aluminum AU05 Stage (Flat Paper Canvas) -->
+    <!-- Left: Luminous Animated Hardware Studio Stage (Pure Virtual Preview on Click) -->
     <section
-      class="flex flex-col justify-between p-5 min-[880px]:col-span-7 min-[880px]:border-r min-[880px]:border-[var(--ui-line)]"
+      class="studio-stage relative flex flex-col px-5 py-4 min-[880px]:col-span-7 min-[880px]:border-r min-[880px]:border-[var(--ui-line)]"
       data-testid="vibe-key-deck"
     >
-      <!-- Quiet Stage Header -->
-      <div class="mb-4 flex items-center justify-between gap-3">
+      <!-- Compact Studio Header -->
+      <div class="relative z-10 flex items-center justify-between gap-3">
         <div class="min-w-0">
-          <h2 class="text-[13px] font-medium text-[var(--ui-ink)]">AU05 Vibe Key</h2>
-          <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
-            键帽随助手状态实时变化 · 按住 K1 语音说话 · 滚轮控制旋钮
+          <div class="flex items-center gap-2">
+            <h2 class="text-[13px] font-medium text-[var(--ui-ink)]">AU05 Vibe Key</h2>
+            <span
+              data-testid="ptt-active-badge"
+              class="status-pill"
+              :class="anyPTTVisualActive ? 'status-pill-done' : 'status-pill-todo'"
+            >
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                :class="anyPTTVisualActive ? 'status-dot-done' : 'status-dot-todo'"
+              />
+              {{ anyPTTVisualActive ? "录音中" : `L${layer.index + 1}` }}
+            </span>
+          </div>
+          <p class="mt-0.5 truncate text-[11px] text-[var(--ui-muted)]">
+            点击按键或滚动旋钮可预览交互与键位，不会触发真实按键
           </p>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5">
+        <div
+          class="inline-flex h-6 max-w-[190px] shrink-0 items-center gap-1.5 rounded-[6px] border border-[var(--ui-line)] bg-[var(--ui-paper)] px-2 text-[11px] text-[var(--ui-ink-secondary)] tabular-nums"
+          style="box-shadow: var(--ui-specular);"
+          :title="deviceStatusText"
+        >
           <span
-            data-testid="ptt-active-badge"
-            class="status-pill"
-            :class="pttActive ? 'status-pill-done' : 'status-pill-todo'"
-          >
-            <span
-              class="h-1.5 w-1.5 rounded-full"
-              :class="pttActive ? 'status-dot-done' : 'status-dot-todo'"
-            />
-            {{ pttActive ? "录音中" : `L${layer.index + 1}` }}
-          </span>
-
-          <div class="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[4px] bg-[var(--ui-control)] px-2 text-[11px] text-[var(--ui-ink-secondary)] tabular-nums">
-            <span
-              class="h-1.5 w-1.5 rounded-full transition-colors"
-              :style="{ backgroundColor: ledGlow }"
-            />
-            <span class="whitespace-nowrap">{{ deviceStatusText }}</span>
-          </div>
+            class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors"
+            :style="{ backgroundColor: ledGlow }"
+          />
+          <span class="truncate">{{ deviceStatusText }}</span>
         </div>
       </div>
 
-      <!-- Vertical Real AU05 Hardware + Horizontally Aligned Callouts -->
-      <div class="my-auto flex items-center justify-center py-1">
+      <!-- Centered Vertical Real AU05 Hardware + Breathing Ambient Aura + Staggered Callouts -->
+      <div class="relative z-10 flex flex-1 flex-col items-center justify-center py-4">
         <div class="au05-stage">
-          <!-- Continuous Vertical CNC-Aluminum Chassis Backdrop (108px wide, exact 1:3.4 real ratio) -->
+          <!-- Soft Breathing Ambient Studio Aura Behind the CNC Aluminum Device -->
+          <div
+            class="au05-ambient-aura animate-aura-breathe"
+            :style="{ background: `radial-gradient(ellipse at center, ${auraColor} 0%, transparent 72%)` }"
+            aria-hidden="true"
+          />
+
+          <!-- Continuous Vertical CNC-Aluminum Chassis Backdrop -->
           <div class="au05-bar-bg" aria-hidden="true">
-            <!-- Top Engraving + Discrete LED + 6 Vertical Pill Microphone Grille Slots -->
             <div class="au05-top-head">
               <div class="flex items-center justify-center gap-1.5">
                 <span class="au05-engraving">VIBE KEY</span>
@@ -550,42 +724,60 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- Subtle Recessed Vertical Keywell Behind Keys 1–3 -->
             <div class="au05-keywell" />
           </div>
 
           <!-- Interactive Aligned Rows (Knob + Key 1 + Key 2 + Key 3) -->
           <div class="au05-rows">
-            <!-- Top Spacer Matching Engraving & Mic Grille (62px) -->
             <div class="h-[62px]" aria-hidden="true" />
 
-            <!-- ROW 0: Flush Circular Machined Rotary Knob + Callout -->
+            <!-- ROW 0: Flush Circular Machined Rotary Knob + Directional Sweep Arc + Callout -->
             <div class="au05-row h-[96px]" @wheel.prevent="onKnobWheel">
-              <!-- Hardware Knob Column (108px) -->
-              <div class="au05-hw-col">
+              <div class="au05-hw-col relative">
+                <!-- Glowing Directional Sweep Arc Around Knob Rim -->
+                <svg
+                  class="au05-knob-arc"
+                  :class="knobPulseDir ? `is-${knobPulseDir}` : ''"
+                  viewBox="0 0 100 100"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    v-if="knobPulseDir === 'cw'"
+                    d="M 50 4 A 46 46 0 0 1 92 31"
+                    stroke="var(--ui-brand)"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
+                  />
+                  <path
+                    v-else-if="knobPulseDir === 'ccw'"
+                    d="M 50 4 A 46 46 0 0 0 8 31"
+                    stroke="var(--ui-brand)"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
+                  />
+                </svg>
+
                 <button
                   type="button"
                   data-testid="deck-knob-press"
-                  aria-label="AU05 旋钮按压"
+                  aria-label="预览 AU05 旋钮按压"
                   :aria-pressed="isPressed(3)"
                   class="au05-knob"
                   :class="[
                     isPressed(3) ? 'is-pressed' : '',
                     selectedSlot === 'knob' || knobPulseDir ? 'is-active' : '',
+                    knobTickFlash ? 'is-tick-flash' : '',
                   ]"
-                  @pointerdown="startHold(3, $event)"
-                  @pointerup="endHold(3, $event)"
-                  @pointercancel="cancelHold(3)"
-                  @pointerleave="cancelHold(3)"
-                  @keydown.enter.prevent="emit('trigger', 3, 'short_press')"
-                  @keydown.space.prevent="emit('trigger', 3, 'short_press')"
+                  @pointerdown="previewKnobPress"
+                  @keydown.enter.prevent="previewKnobPress"
+                  @keydown.space.prevent="previewKnobPress"
                 >
-                  <!-- Rotating Brushed Dial & 4 Cardinal Ticks (N/E/S/W) -->
                   <span
                     class="au05-knob-rotor"
                     :style="{
                       transform: `rotate(${knobAngle}deg)`,
-                      transition: 'transform 0.2s var(--motion-ease)',
+                      transition: 'transform 0.24s var(--motion-ease)',
                     }"
                   >
                     <span class="au05-tick au05-tick-n" />
@@ -603,11 +795,13 @@ onUnmounted(() => {
                 <span class="au05-leader-dot" />
               </div>
 
-              <!-- Right Callout Card + Micro Controls -->
+              <!-- Right Callout Card + Micro Preview Controls (Staggered Layer Morph) -->
               <div
-                class="au05-callout"
+                :key="`${layer.index}-knob`"
+                class="au05-callout animate-layer-stagger"
                 :class="selectedSlot === 'knob' ? 'callout-selected' : 'callout-default'"
-                @click="selectedSlot = 'knob'"
+                style="animation-delay: 0ms;"
+                @click="previewKnobPress"
               >
                 <div class="flex items-center justify-between gap-2">
                   <div class="min-w-0">
@@ -618,7 +812,7 @@ onUnmounted(() => {
                       </span>
                     </div>
                     <div class="mt-0.5 truncate text-[11px] text-[var(--ui-muted)]">
-                      长按 {{ actionLabel(layer.knob.longPress) }} · 滚轮旋转
+                      长按 {{ actionLabel(layer.knob.longPress) }} · 滚轮预览旋转
                     </div>
                   </div>
                 </div>
@@ -628,7 +822,7 @@ onUnmounted(() => {
                     type="button"
                     data-testid="deck-knob-ccw"
                     class="au05-knob-ctrl"
-                    @click="rotateKnob('ccw')"
+                    @click="previewKnobRotate('ccw')"
                   >
                     ↺ {{ actionLabel(layer.knob.ccw) }}
                   </button>
@@ -636,7 +830,7 @@ onUnmounted(() => {
                     type="button"
                     data-testid="deck-knob-long"
                     class="au05-knob-ctrl is-accent"
-                    @click="triggerQuickLong(3)"
+                    @click="previewKnobLong"
                   >
                     切层
                   </button>
@@ -644,7 +838,7 @@ onUnmounted(() => {
                     type="button"
                     data-testid="deck-knob-cw"
                     class="au05-knob-ctrl"
-                    @click="rotateKnob('cw')"
+                    @click="previewKnobRotate('cw')"
                   >
                     {{ actionLabel(layer.knob.cw) }} ↻
                   </button>
@@ -652,48 +846,60 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- Gap Between Knob & Keywell (14px) -->
             <div class="h-[14px]" aria-hidden="true" />
 
-            <!-- ROWS 1-3: 3 Vertically Stacked Square Ivory Mechanical Keycaps + Aligned Callouts -->
+            <!-- ROWS 1-3: 3 Vertically Stacked Square Ivory Keycaps + Staggered Callouts -->
             <div
               v-for="idx in keyIndices"
               :key="idx"
               class="au05-row h-[62px]"
             >
-              <!-- Unified Interactive Keycap + Leader + Callout Button -->
               <button
                 type="button"
                 :data-testid="`deck-key-${idx + 1}`"
-                :aria-pressed="isPressed(idx) || (isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx))"
+                :aria-pressed="isPressed(idx) || isKeyRecordingVisual(idx)"
                 class="au05-key-row-btn"
-                @pointerdown="onKeyPointerDown(idx, $event)"
-                @pointerup="onKeyPointerUp(idx, $event)"
-                @pointercancel="onKeyPointerCancel(idx)"
-                @pointerleave="!isPTTKey(idx) && cancelHold(idx)"
-                @keydown.enter.prevent="onKeyKeydown(idx, $event)"
-                @keydown.space.prevent="onKeyKeydown(idx, $event)"
-                @keyup.enter="onKeyKeyup(idx)"
-                @keyup.space="onKeyKeyup(idx)"
-                @blur="isPTTKey(idx) && activePTTHoldIdx === idx && releaseActivePTT()"
+                @pointerdown="onDeckKeyPointerDown(idx, $event)"
+                @pointerup="onDeckKeyPointerUp(idx, $event)"
+                @pointercancel="onDeckKeyPointerCancel(idx)"
+                @keydown.enter.prevent="onDeckKeyKeydown(idx, $event)"
+                @keydown.space.prevent="onDeckKeyKeydown(idx, $event)"
+                @keyup.enter="onDeckKeyKeyup(idx)"
+                @keyup.space="onDeckKeyKeyup(idx)"
+                @blur="isPTTKey(idx) && virtualPTTHoldIdx === idx && releaseVirtualPTT(false)"
               >
-                <!-- Left Hardware Column: Sculpted 56x56 Square Ivory Keycap -->
-                <span class="au05-hw-col">
+                <!-- Left Hardware Column: Sculpted 58x58 Square Keycap + Ripple + PTT Halo -->
+                <span class="au05-hw-col relative">
+                  <!-- Expanding PTT Halo Rings while holding PTT -->
+                  <span
+                    v-if="isKeyRecordingVisual(idx)"
+                    class="au05-ptt-halo animate-ptt-halo"
+                    aria-hidden="true"
+                  />
+
+                  <!-- Luminous Keycap Press Ripple Ring -->
+                  <span
+                    v-if="rippleSeq[idx] > 0"
+                    :key="`ripple-${idx}-${rippleSeq[idx]}`"
+                    class="au05-keycap-ripple animate-keycap-ripple"
+                    :style="{
+                      borderColor: isKeyRecordingVisual(idx) ? 'var(--ui-done)' : 'var(--ui-brand)',
+                    }"
+                    aria-hidden="true"
+                  />
+
                   <span
                     class="au05-keycap"
                     :class="[
                       keycapToneClass(
                         getKeyPreview(idx).tone,
                         selectedSlot === idx,
-                        isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx)
+                        isKeyRecordingVisual(idx)
                       ),
-                      isPressed(idx) || (isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx))
-                        ? 'is-pressed'
-                        : '',
+                      isPressed(idx) || isKeyRecordingVisual(idx) ? 'is-pressed' : '',
                     ]"
                   >
                     <span class="au05-keycap-dish">
-                      <!-- Key 1: Minimalist Microphone Glyph -->
                       <svg
                         v-if="idx === 0"
                         class="h-[17px] w-[17px]"
@@ -705,7 +911,6 @@ onUnmounted(() => {
                         <path d="M5 9.75C5 12.5114 7.23858 14.75 10 14.75C12.7614 14.75 15 12.5114 15 9.75" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
                         <path d="M10 14.75V17.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
                       </svg>
-                      <!-- Key 2: Minimalist Confirm Check-Circle Glyph -->
                       <svg
                         v-else-if="idx === 1"
                         class="h-[17px] w-[17px]"
@@ -716,7 +921,6 @@ onUnmounted(() => {
                         <path d="M15.75 10.6C15.45 13.65 12.95 16 9.9 16C6.65 16 4 13.35 4 10.1C4 6.85 6.65 4.2 9.9 4.2C11.1 4.2 12.2 4.55 13.15 5.18" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
                         <path d="M7.6 9.95L9.75 12.1L15.6 6.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
                       </svg>
-                      <!-- Key 3: Minimalist Cancel X-Circle Glyph -->
                       <svg
                         v-else
                         class="h-[17px] w-[17px]"
@@ -734,26 +938,24 @@ onUnmounted(() => {
                 <!-- Horizontal Hairline Leader -->
                 <span
                   class="au05-leader"
-                  :class="
-                    selectedSlot === idx || (isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx))
-                      ? 'is-active'
-                      : ''
-                  "
+                  :class="selectedSlot === idx || isKeyRecordingVisual(idx) ? 'is-active' : ''"
                 >
                   <span class="au05-leader-line" />
                   <span class="au05-leader-dot" />
                 </span>
 
-                <!-- Live Semantic Callout -->
+                <!-- Live Semantic Callout (Staggered Layer Morph) -->
                 <span
-                  class="au05-callout"
+                  :key="`${layer.index}-k-${idx}`"
+                  class="au05-callout animate-layer-stagger"
                   :class="
                     calloutToneClass(
                       getKeyPreview(idx).tone,
                       selectedSlot === idx,
-                      isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx)
+                      isKeyRecordingVisual(idx)
                     )
                   "
+                  :style="{ animationDelay: `${(idx + 1) * 32}ms` }"
                 >
                   <span class="flex min-w-0 items-center justify-between gap-2">
                     <span class="min-w-0">
@@ -771,12 +973,12 @@ onUnmounted(() => {
                           :data-testid="`deck-key-${idx + 1}-ptt-badge`"
                           class="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] px-1.5 text-[10px] font-medium"
                           :class="
-                            pttActive || activePTTHoldIdx === idx
+                            isKeyRecordingVisual(idx)
                               ? 'status-pill-done'
                               : 'bg-[var(--ui-selection)] text-[var(--ui-brand)]'
                           "
                         >
-                          <template v-if="pttActive || activePTTHoldIdx === idx">
+                          <template v-if="isKeyRecordingVisual(idx)">
                             <span class="inline-flex h-2 items-center gap-0.5">
                               <span class="ptt-wave-bar h-1.5" style="animation-delay: 0ms" />
                               <span class="ptt-wave-bar h-2" style="animation-delay: 140ms" />
@@ -797,7 +999,7 @@ onUnmounted(() => {
                       class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors"
                       :style="{
                         backgroundColor:
-                          isPTTKey(idx) && (pttActive || activePTTHoldIdx === idx)
+                          isKeyRecordingVisual(idx)
                             ? 'var(--ui-done)'
                             : getKeyPreview(idx).tone === 'warning'
                               ? 'var(--ui-waiting)'
@@ -812,29 +1014,46 @@ onUnmounted(() => {
                 </span>
               </button>
 
-              <!-- Compact 24px Quick Long-Press Trigger Beside Non-PTT Callout -->
+              <!-- Compact 24px Virtual Long-Press Preview Trigger -->
               <button
                 v-if="!isPTTKey(idx)"
                 type="button"
                 :data-testid="`deck-key-${idx + 1}-long`"
-                title="触发长按"
+                title="预览长按动作"
                 class="ui-btn-compact ml-1.5 shrink-0"
-                @click="triggerQuickLong(idx)"
+                @click="previewKeyLong(idx)"
               >
                 长按
               </button>
             </div>
 
-            <!-- Bottom Chassis Margin (14px) -->
             <div class="h-[14px]" aria-hidden="true" />
           </div>
+        </div>
+
+        <!-- Floating Virtual Preview Feedback Pill (Zero OS Side Effects) -->
+        <div class="mt-3 flex h-7 items-center justify-center">
+          <Transition name="preview-pill" mode="out-in">
+            <div
+              v-if="virtualPreviewMsg"
+              :key="virtualPreviewMsg"
+              data-testid="deck-virtual-preview"
+              role="status"
+              aria-live="polite"
+              class="au05-preview-pill"
+              :class="`is-${virtualPreviewTone}`"
+            >
+              <span class="au05-preview-dot" />
+              <span class="truncate">{{ virtualPreviewMsg }}</span>
+            </div>
+          </Transition>
         </div>
       </div>
     </section>
 
-    <!-- Right: Clean Hairline Contextual Inspector (Zero Nested Boxes) -->
+    <!-- Right: Clean Contextual Inspector + Smooth Slot Glide + Explicit Real Test -->
     <section
-      class="flex flex-col border-t border-[var(--ui-line)] p-5 min-[880px]:col-span-5 min-[880px]:border-t-0"
+      class="flex flex-col border-t border-[var(--ui-line)] bg-[var(--ui-paper)] p-5 min-[880px]:col-span-5 min-[880px]:border-t-0"
       data-testid="keymap-editor"
     >
       <div class="flex items-center justify-between gap-2 border-b border-[var(--ui-line-subtle)] pb-2.5">
@@ -891,274 +1110,401 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Selected Key Inspector -->
-      <div v-if="selectedSlot !== 'knob'" class="mt-3.5 space-y-3.5">
-        <!-- Compact 28px Mode Segmented Control -->
-        <div class="seg-track h-7 grid-cols-2" role="radiogroup" aria-label="按键触发模式">
-          <span
-            class="seg-thumb"
-            :style="{
-              width: 'calc(50% - 2px)',
-              transform: `translateX(${isPTTKey(selectedSlot) ? '100%' : '0%'})`,
-            }"
-          />
-          <button
-            type="button"
-            role="radio"
-            :aria-checked="!isPTTKey(selectedSlot)"
-            data-testid="keymap-mode-tap-hold"
-            class="relative z-10 flex items-center justify-center rounded-[4px] text-[12px] transition-colors"
-            :class="!isPTTKey(selectedSlot) ? 'font-medium text-[var(--ui-ink)]' : 'text-[var(--ui-muted)]'"
-            @click="updateKeyField(selectedSlot, 'mode', 'tap_hold')"
-          >
-            短按 / 长按
-          </button>
-          <button
-            type="button"
-            role="radio"
-            :aria-checked="isPTTKey(selectedSlot)"
-            data-testid="keymap-mode-ptt"
-            class="relative z-10 flex items-center justify-center rounded-[4px] text-[12px] transition-colors"
-            :class="isPTTKey(selectedSlot) ? 'font-medium text-[var(--ui-brand)]' : 'text-[var(--ui-muted)]'"
-            @click="updateKeyField(selectedSlot, 'mode', 'push_to_talk')"
-          >
-            按住说话 (PTT)
-          </button>
-        </div>
-
-        <!-- Contextual Doubao PTT Inspector (Instant Auto-Save, Zero Nested Box) -->
-        <div v-if="isPTTKey(selectedSlot)" class="space-y-3" data-testid="ptt-config-card">
-          <div>
-            <label for="ptt-trigger-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">
-              语音触发热键
-            </label>
-            <MacSelect
-              id="ptt-trigger-select"
-              test-id="ptt-trigger-select"
-              aria-label="语音触发热键"
-              :model-value="triggerPreset"
-              :options="pttTriggerOptions"
-              @update:model-value="onPresetChange"
-            />
-          </div>
-
-          <div v-if="triggerPreset === 'custom'">
-            <label for="ptt-custom-keys-input" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">
-              自定义组合键（用 + 分隔）
-            </label>
-            <div class="flex items-center gap-1.5">
-              <input
-                id="ptt-custom-keys-input"
-                v-model="customKeysText"
-                data-testid="ptt-custom-keys-input"
-                placeholder="ctrl+shift+space"
-                class="ui-input w-full font-mono"
-                @blur="commitPTT"
-                @keydown.enter.prevent="commitPTT"
+      <!-- Animated Slot Inspector Body -->
+      <Transition name="inspector-glide" mode="out-in">
+        <!-- Selected Key Inspector -->
+        <div v-if="selectedSlot !== 'knob'" :key="`slot-${selectedSlot}`" class="mt-3.5 flex flex-1 flex-col justify-between gap-4">
+          <div class="space-y-3.5">
+            <!-- Compact 28px Mode Segmented Control -->
+            <div class="seg-track h-7 grid-cols-2" role="radiogroup" aria-label="按键触发模式">
+              <span
+                class="seg-thumb"
+                :style="{
+                  width: 'calc(50% - 2px)',
+                  transform: `translateX(${isPTTKey(selectedSlot) ? '100%' : '0%'})`,
+                }"
               />
               <button
                 type="button"
-                data-testid="ptt-save-btn"
-                class="ui-btn-secondary shrink-0"
-                @click="commitPTT"
+                role="radio"
+                :aria-checked="!isPTTKey(selectedSlot)"
+                data-testid="keymap-mode-tap-hold"
+                class="relative z-10 flex items-center justify-center rounded-[4px] text-[12px] transition-colors"
+                :class="!isPTTKey(selectedSlot) ? 'font-medium text-[var(--ui-ink)]' : 'text-[var(--ui-muted)]'"
+                @click="updateKeyField(selectedSlot, 'mode', 'tap_hold')"
               >
-                保存
+                短按 / 长按
+              </button>
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="isPTTKey(selectedSlot)"
+                data-testid="keymap-mode-ptt"
+                class="relative z-10 flex items-center justify-center rounded-[4px] text-[12px] transition-colors"
+                :class="isPTTKey(selectedSlot) ? 'font-medium text-[var(--ui-brand)]' : 'text-[var(--ui-muted)]'"
+                @click="updateKeyField(selectedSlot, 'mode', 'push_to_talk')"
+              >
+                按住说话 (PTT)
               </button>
             </div>
-          </div>
 
-          <!-- Hairline-Divided Native macOS Toggle Rows -->
-          <div class="divide-y divide-[var(--ui-line-subtle)] border-y border-[var(--ui-line-subtle)]">
-            <label class="flex cursor-pointer items-center justify-between gap-3 py-2 text-[12px]">
-              <span class="text-[var(--ui-ink)]">自动定位聊天输入框</span>
-              <MacSwitch
-                test-id="ptt-auto-focus-toggle"
-                aria-label="自动定位聊天输入框"
-                :model-value="pttForm.autoFocusInput"
-                @update:model-value="onAutoFocusToggle"
-              />
-            </label>
+            <!-- Contextual Doubao PTT Inspector -->
+            <div v-if="isPTTKey(selectedSlot)" class="space-y-3" data-testid="ptt-config-card">
+              <div>
+                <label for="ptt-trigger-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">
+                  语音触发热键
+                </label>
+                <MacSelect
+                  id="ptt-trigger-select"
+                  test-id="ptt-trigger-select"
+                  aria-label="语音触发热键"
+                  :model-value="triggerPreset"
+                  :options="pttTriggerOptions"
+                  @update:model-value="onPresetChange"
+                />
+              </div>
 
-            <div class="flex items-center justify-between gap-2 py-2 text-[12px]">
-              <label for="ptt-auto-send-input" class="cursor-pointer text-[var(--ui-ink)]">
-                松开后自动回车发送
-              </label>
-              <div class="flex items-center gap-2">
-                <div v-if="pttForm.autoSendOnRelease" class="w-[74px]">
-                  <MacSelect
-                    size="xs"
-                    aria-label="自动发送延迟"
-                    :model-value="pttForm.autoSendDelayMs"
-                    :options="autoSendDelayOptions"
-                    @update:model-value="onAutoSendDelayChange"
+              <div v-if="triggerPreset === 'custom'">
+                <label for="ptt-custom-keys-input" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">
+                  自定义组合键（用 + 分隔）
+                </label>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    id="ptt-custom-keys-input"
+                    v-model="customKeysText"
+                    data-testid="ptt-custom-keys-input"
+                    placeholder="ctrl+shift+space"
+                    class="ui-input w-full font-mono"
+                    @blur="commitPTT"
+                    @keydown.enter.prevent="commitPTT"
+                  />
+                  <button
+                    type="button"
+                    data-testid="ptt-save-btn"
+                    class="ui-btn-secondary shrink-0"
+                    @click="commitPTT"
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+
+              <div class="divide-y divide-[var(--ui-line-subtle)] border-y border-[var(--ui-line-subtle)]">
+                <label class="flex cursor-pointer items-center justify-between gap-3 py-2 text-[12px]">
+                  <span class="text-[var(--ui-ink)]">自动定位聊天输入框</span>
+                  <MacSwitch
+                    test-id="ptt-auto-focus-toggle"
+                    aria-label="自动定位聊天输入框"
+                    :model-value="pttForm.autoFocusInput"
+                    @update:model-value="onAutoFocusToggle"
+                  />
+                </label>
+
+                <div class="flex items-center justify-between gap-2 py-2 text-[12px]">
+                  <label for="ptt-auto-send-input" class="cursor-pointer text-[var(--ui-ink)]">
+                    松开后自动回车发送
+                  </label>
+                  <div class="flex items-center gap-2">
+                    <div v-if="pttForm.autoSendOnRelease" class="w-[74px]">
+                      <MacSelect
+                        size="xs"
+                        aria-label="自动发送延迟"
+                        :model-value="pttForm.autoSendDelayMs"
+                        :options="autoSendDelayOptions"
+                        @update:model-value="onAutoSendDelayChange"
+                      />
+                    </div>
+                    <MacSwitch
+                      id="ptt-auto-send-input"
+                      test-id="ptt-auto-send-toggle"
+                      aria-label="松开后自动回车发送"
+                      :model-value="pttForm.autoSendOnRelease"
+                      @update:model-value="onAutoSendToggle"
+                    />
+                  </div>
+                </div>
+
+                <div class="py-2">
+                  <label class="flex cursor-pointer items-center justify-between gap-3 text-[12px]">
+                    <span class="text-[var(--ui-ink)]">按下时自动切到豆包输入法</span>
+                    <MacSwitch
+                      test-id="ptt-switch-ime-toggle"
+                      aria-label="按下时自动切到豆包输入法"
+                      :model-value="pttForm.switchInputSource"
+                      @update:model-value="onSwitchImeToggle"
+                    />
+                  </label>
+
+                  <input
+                    v-if="pttForm.switchInputSource"
+                    v-model="pttForm.inputSourceId"
+                    type="text"
+                    class="ui-input mt-2 w-full font-mono text-[11px]"
+                    placeholder="com.bytedance.inputmethod.doubaoime"
+                    @blur="commitPTT"
+                    @keydown.enter.prevent="commitPTT"
                   />
                 </div>
-                <MacSwitch
-                  id="ptt-auto-send-input"
-                  test-id="ptt-auto-send-toggle"
-                  aria-label="松开后自动回车发送"
-                  :model-value="pttForm.autoSendOnRelease"
-                  @update:model-value="onAutoSendToggle"
-                />
+              </div>
+
+              <div class="flex h-4 items-center justify-between text-[11px]">
+                <span class="text-[var(--ui-muted)]">修改即时生效</span>
+                <span
+                  class="transition-opacity duration-200"
+                  :style="{ color: 'var(--ui-done)', opacity: savedWhisper ? 1 : 0 }"
+                  data-testid="inspector-saved-whisper"
+                >
+                  ✓ 已保存
+                </span>
               </div>
             </div>
 
-            <div class="py-2">
-              <label class="flex cursor-pointer items-center justify-between gap-3 text-[12px]">
-                <span class="text-[var(--ui-ink)]">按下时自动切到豆包输入法</span>
-                <MacSwitch
-                  test-id="ptt-switch-ime-toggle"
-                  aria-label="按下时自动切到豆包输入法"
-                  :model-value="pttForm.switchInputSource"
-                  @update:model-value="onSwitchImeToggle"
+            <!-- Tap / Hold Inspector -->
+            <div v-else class="space-y-3">
+              <div>
+                <label for="keymap-short-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">短按动作</label>
+                <MacSelect
+                  id="keymap-short-select"
+                  test-id="keymap-short-select"
+                  aria-label="短按动作"
+                  :model-value="layer.keys[selectedSlot].short"
+                  :options="actionOptions"
+                  @update:model-value="updateKeyField(selectedSlot, 'short', $event)"
                 />
-              </label>
+              </div>
 
-              <input
-                v-if="pttForm.switchInputSource"
-                v-model="pttForm.inputSourceId"
-                type="text"
-                class="ui-input mt-2 w-full font-mono text-[11px]"
-                placeholder="com.bytedance.inputmethod.doubaoime"
-                @blur="commitPTT"
-                @keydown.enter.prevent="commitPTT"
-              />
+              <div>
+                <label for="keymap-long-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">长按动作</label>
+                <MacSelect
+                  id="keymap-long-select"
+                  test-id="keymap-long-select"
+                  aria-label="长按动作"
+                  :model-value="layer.keys[selectedSlot].long"
+                  :options="actionOptions"
+                  @update:model-value="updateKeyField(selectedSlot, 'long', $event)"
+                />
+              </div>
+
+              <div>
+                <label for="keymap-target-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">指定应用</label>
+                <MacSelect
+                  id="keymap-target-select"
+                  aria-label="指定应用"
+                  :model-value="layer.keys[selectedSlot].targetOverride ?? ''"
+                  :options="targetOverrideOptions"
+                  @update:model-value="updateKeyField(selectedSlot, 'targetOverride', $event)"
+                />
+              </div>
+
+              <div class="flex h-4 items-center justify-end text-[11px]">
+                <span
+                  class="transition-opacity duration-200"
+                  :style="{ color: 'var(--ui-done)', opacity: savedWhisper ? 1 : 0 }"
+                >
+                  ✓ 已保存
+                </span>
+              </div>
             </div>
           </div>
 
-          <div class="flex h-4 items-center justify-between text-[11px]">
-            <span class="text-[var(--ui-muted)]">修改即时生效</span>
-            <span
-              class="transition-opacity duration-200"
-              :style="{ color: 'var(--ui-done)', opacity: savedWhisper ? 1 : 0 }"
-              data-testid="inspector-saved-whisper"
+          <!-- Explicit Real-Action Test Footer (Opt-In Only!) -->
+          <div class="border-t border-[var(--ui-line-subtle)] pt-3">
+            <div class="mb-2 flex items-center justify-between text-[11px] text-[var(--ui-muted)]">
+              <span>实机测试触发</span>
+              <span>向 {{ activeTarget?.name ?? "目标应用" }} 发送真实动作</span>
+            </div>
+
+            <button
+              v-if="isPTTKey(selectedSlot)"
+              type="button"
+              data-testid="inspector-test-hold"
+              :aria-pressed="realPTTHoldIdx === selectedSlot || pttActive"
+              class="flex h-7 w-full items-center justify-center gap-1.5 rounded-[6px] border text-[11.5px] font-medium transition-colors select-none touch-none cursor-pointer"
+              :class="
+                realPTTHoldIdx === selectedSlot || pttActive
+                  ? 'border-[var(--ui-done)] bg-[var(--ui-card-done)] text-[var(--ui-done)]'
+                  : 'border-[var(--ui-line)] bg-[var(--ui-control)] text-[var(--ui-ink)] hover:bg-[var(--ui-hover)]'
+              "
+              @pointerdown="onRealPTTDown(selectedSlot, $event)"
+              @pointerup="onRealPTTUp(selectedSlot, $event)"
+              @pointercancel="releaseRealPTT"
+              @keydown.enter.prevent="onRealPTTKeydown(selectedSlot, $event)"
+              @keydown.space.prevent="onRealPTTKeydown(selectedSlot, $event)"
+              @keyup.enter="onRealPTTKeyup(selectedSlot)"
+              @keyup.space="onRealPTTKeyup(selectedSlot)"
+              @blur="releaseRealPTT"
             >
-              ✓ 已保存
-            </span>
+              <template v-if="realPTTHoldIdx === selectedSlot || pttActive">
+                <span class="inline-flex h-2.5 items-center gap-0.5">
+                  <span class="ptt-wave-bar h-1.5" style="animation-delay: 0ms" />
+                  <span class="ptt-wave-bar h-2.5" style="animation-delay: 140ms" />
+                  <span class="ptt-wave-bar h-1.5" style="animation-delay: 280ms" />
+                </span>
+                松开结束实机说话测试
+              </template>
+              <template v-else>按住实机测试说话</template>
+            </button>
+
+            <div v-else class="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="inspector-test-trigger"
+                class="ui-btn-secondary flex-1"
+                @click="executeRealTrigger(selectedSlot, 'short_press')"
+              >
+                实机测试短按（{{ getKeyPreview(selectedSlot).label }}）
+              </button>
+              <button
+                type="button"
+                data-testid="inspector-test-long"
+                class="ui-btn-secondary shrink-0"
+                @click="executeRealTrigger(selectedSlot, 'long_press')"
+              >
+                测试长按
+              </button>
+            </div>
           </div>
         </div>
 
-        <!-- Tap / Hold Inspector -->
-        <div v-else class="space-y-3">
-          <div>
-            <label for="keymap-short-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">短按动作</label>
-            <MacSelect
-              id="keymap-short-select"
-              test-id="keymap-short-select"
-              aria-label="短按动作"
-              :model-value="layer.keys[selectedSlot].short"
-              :options="actionOptions"
-              @update:model-value="updateKeyField(selectedSlot, 'short', $event)"
-            />
+        <!-- Knob Inspector -->
+        <div v-else key="slot-knob" class="mt-3.5 flex flex-1 flex-col justify-between gap-4">
+          <div class="space-y-3">
+            <div>
+              <label for="keymap-knob-cw-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">顺时针旋转 (CW)</label>
+              <MacSelect
+                id="keymap-knob-cw-select"
+                test-id="keymap-knob-cw-select"
+                aria-label="顺时针旋转"
+                :model-value="layer.knob.cw"
+                :options="actionOptions"
+                @update:model-value="updateKnobField('cw', $event)"
+              />
+            </div>
+
+            <div>
+              <label for="keymap-knob-ccw-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">逆时针旋转 (CCW)</label>
+              <MacSelect
+                id="keymap-knob-ccw-select"
+                test-id="keymap-knob-ccw-select"
+                aria-label="逆时针旋转"
+                :model-value="layer.knob.ccw"
+                :options="actionOptions"
+                @update:model-value="updateKnobField('ccw', $event)"
+              />
+            </div>
+
+            <div>
+              <label for="keymap-knob-press-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">旋钮短按</label>
+              <MacSelect
+                id="keymap-knob-press-select"
+                aria-label="旋钮短按"
+                :model-value="layer.knob.press"
+                :options="actionOptions"
+                @update:model-value="updateKnobField('press', $event)"
+              />
+            </div>
+
+            <div>
+              <label for="keymap-knob-long-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">旋钮长按</label>
+              <MacSelect
+                id="keymap-knob-long-select"
+                aria-label="旋钮长按"
+                :model-value="layer.knob.longPress"
+                :options="actionOptions"
+                @update:model-value="updateKnobField('longPress', $event)"
+              />
+            </div>
+
+            <div class="flex h-4 items-center justify-end text-[11px]">
+              <span
+                class="transition-opacity duration-200"
+                :style="{ color: 'var(--ui-done)', opacity: savedWhisper ? 1 : 0 }"
+              >
+                ✓ 已保存
+              </span>
+            </div>
           </div>
 
-          <div>
-            <label for="keymap-long-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">长按动作</label>
-            <MacSelect
-              id="keymap-long-select"
-              test-id="keymap-long-select"
-              aria-label="长按动作"
-              :model-value="layer.keys[selectedSlot].long"
-              :options="actionOptions"
-              @update:model-value="updateKeyField(selectedSlot, 'long', $event)"
-            />
+          <!-- Explicit Real-Action Test Footer for Knob -->
+          <div class="border-t border-[var(--ui-line-subtle)] pt-3">
+            <div class="mb-2 flex items-center justify-between text-[11px] text-[var(--ui-muted)]">
+              <span>实机测试触发</span>
+              <span>向 {{ activeTarget?.name ?? "目标应用" }} 发送真实动作</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="inspector-test-trigger"
+                class="ui-btn-secondary flex-1"
+                @click="executeRealTrigger(3, 'short_press')"
+              >
+                实机测试按压
+              </button>
+              <button
+                type="button"
+                data-testid="inspector-test-long"
+                class="ui-btn-secondary shrink-0"
+                @click="executeRealTrigger(3, 'long_press')"
+              >
+                测试长按
+              </button>
+              <button
+                type="button"
+                title="实机测试逆时针旋转"
+                class="ui-btn-secondary shrink-0 px-2"
+                @click="executeRealTrigger(5, 'rotate_ccw')"
+              >
+                ↺
+              </button>
+              <button
+                type="button"
+                title="实机测试顺时针旋转"
+                class="ui-btn-secondary shrink-0 px-2"
+                @click="executeRealTrigger(4, 'rotate_cw')"
+              >
+                ↻
+              </button>
+            </div>
           </div>
-
-          <div>
-            <label for="keymap-target-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">指定应用</label>
-            <MacSelect
-              id="keymap-target-select"
-              aria-label="指定应用"
-              :model-value="layer.keys[selectedSlot].targetOverride ?? ''"
-              :options="targetOverrideOptions"
-              @update:model-value="updateKeyField(selectedSlot, 'targetOverride', $event)"
-            />
-          </div>
-
-          <div class="flex h-4 items-center justify-end text-[11px]">
-            <span
-              class="transition-opacity duration-200"
-              :style="{ color: 'var(--ui-done)', opacity: savedWhisper ? 1 : 0 }"
-            >
-              ✓ 已保存
-            </span>
-          </div>
         </div>
-      </div>
-
-      <!-- Knob Inspector -->
-      <div v-else class="mt-3.5 space-y-3">
-        <div>
-          <label for="keymap-knob-cw-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">顺时针旋转 (CW)</label>
-          <MacSelect
-            id="keymap-knob-cw-select"
-            test-id="keymap-knob-cw-select"
-            aria-label="顺时针旋转"
-            :model-value="layer.knob.cw"
-            :options="actionOptions"
-            @update:model-value="updateKnobField('cw', $event)"
-          />
-        </div>
-
-        <div>
-          <label for="keymap-knob-ccw-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">逆时针旋转 (CCW)</label>
-          <MacSelect
-            id="keymap-knob-ccw-select"
-            test-id="keymap-knob-ccw-select"
-            aria-label="逆时针旋转"
-            :model-value="layer.knob.ccw"
-            :options="actionOptions"
-            @update:model-value="updateKnobField('ccw', $event)"
-          />
-        </div>
-
-        <div>
-          <label for="keymap-knob-press-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">旋钮短按</label>
-          <MacSelect
-            id="keymap-knob-press-select"
-            aria-label="旋钮短按"
-            :model-value="layer.knob.press"
-            :options="actionOptions"
-            @update:model-value="updateKnobField('press', $event)"
-          />
-        </div>
-
-        <div>
-          <label for="keymap-knob-long-select" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">旋钮长按</label>
-          <MacSelect
-            id="keymap-knob-long-select"
-            aria-label="旋钮长按"
-            :model-value="layer.knob.longPress"
-            :options="actionOptions"
-            @update:model-value="updateKnobField('longPress', $event)"
-          />
-        </div>
-
-        <div class="flex h-4 items-center justify-end text-[11px]">
-          <span
-            class="transition-opacity duration-200"
-            :style="{ color: 'var(--ui-done)', opacity: savedWhisper ? 1 : 0 }"
-          >
-            ✓ 已保存
-          </span>
-        </div>
-      </div>
+      </Transition>
     </section>
   </div>
 </template>
 
 <style scoped>
 /* ============================================================================
-   Real Vertical CNC-Aluminum Ulanzi AU05 Silhouette + Hairline Callout Stage
+   Luminous Modern macOS Hardware Studio Stage (Apple Sequoia × Teenage Eng.)
    ============================================================================ */
+
+.studio-stage {
+  background-image:
+    radial-gradient(var(--studio-grid-dot) 1px, transparent 1px),
+    var(--studio-stage-bg);
+  background-size: 18px 18px, 100% 100%;
+}
 
 .au05-stage {
   position: relative;
   width: 100%;
-  max-width: 470px;
+  max-width: 472px;
 }
 
-/* Continuous vertical machined aluminum body positioned behind left 108px column */
+/* Soft Breathing Ambient Aura Halo Behind the CNC-Aluminum Device */
+.au05-ambient-aura {
+  position: absolute;
+  left: -34px;
+  top: -12px;
+  width: 176px;
+  height: 400px;
+  border-radius: 9999px;
+  filter: blur(22px);
+  pointer-events: none;
+  z-index: 0;
+  transition: background 0.45s var(--motion-ease);
+}
+
+/* Continuous Vertical CNC-Aluminum Body */
 .au05-bar-bg {
   position: absolute;
   top: 0;
@@ -1175,6 +1521,7 @@ onUnmounted(() => {
   );
   box-shadow: var(--hw-alu-shadow);
   pointer-events: none;
+  z-index: 1;
 }
 
 .au05-top-head {
@@ -1198,7 +1545,7 @@ onUnmounted(() => {
   width: 5px;
   height: 5px;
   border-radius: 9999px;
-  transition: background-color 0.2s var(--motion-ease), opacity 0.2s var(--motion-ease);
+  transition: background-color 0.24s var(--motion-ease), opacity 0.24s var(--motion-ease);
 }
 
 /* 6 Vertical Pill-Shaped Microphone Grille Slots (||||||) */
@@ -1226,12 +1573,12 @@ onUnmounted(() => {
   height: 188px;
   border-radius: 7px;
   background: var(--hw-keywell-bg);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.34);
 }
 
 .au05-rows {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
   flex-direction: column;
 }
@@ -1250,6 +1597,21 @@ onUnmounted(() => {
   justify-content: center;
 }
 
+/* Glowing Directional Sweep Arc Around Knob */
+.au05-knob-arc {
+  position: absolute;
+  width: 96px;
+  height: 96px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s var(--motion-ease);
+}
+
+.au05-knob-arc.is-cw,
+.au05-knob-arc.is-ccw {
+  opacity: 0.9;
+}
+
 /* Flush Circular Machined Aluminum Rotary Knob */
 .au05-knob {
   position: relative;
@@ -1264,7 +1626,9 @@ onUnmounted(() => {
   box-shadow: var(--hw-knob-shadow);
   cursor: pointer;
   user-select: none;
-  transition: transform 0.1s var(--motion-ease), border-color 0.18s var(--motion-ease);
+  transition: transform 0.12s var(--motion-ease),
+    border-color 0.18s var(--motion-ease),
+    box-shadow 0.18s var(--motion-ease);
 }
 
 .au05-knob:hover {
@@ -1281,7 +1645,7 @@ onUnmounted(() => {
 }
 
 .au05-knob.is-pressed {
-  transform: scale(0.96);
+  transform: scale(0.955);
 }
 
 .au05-knob-rotor {
@@ -1295,6 +1659,11 @@ onUnmounted(() => {
   position: absolute;
   background: var(--hw-knob-tick);
   border-radius: 999px;
+  transition: background-color 0.16s var(--motion-ease);
+}
+
+.au05-knob.is-tick-flash .au05-tick {
+  background: var(--ui-brand);
 }
 
 .au05-tick-n {
@@ -1338,7 +1707,7 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--hw-alu-top) 60%, transparent);
 }
 
-/* Unified Key Row Button (Physical Keycap + Leader + Callout) */
+/* Unified Key Row Button */
 .au05-key-row-btn {
   display: flex;
   flex: 1 1 auto;
@@ -1362,8 +1731,32 @@ onUnmounted(() => {
   outline-offset: 1px;
 }
 
-/* Sculpted Square Ivory/Cream Mechanical Keycap */
+/* Keycap Press Ripple Ring & PTT Pulse Halo */
+.au05-keycap-ripple {
+  position: absolute;
+  width: 58px;
+  height: 58px;
+  border-radius: var(--ui-radius-card);
+  border: 2px solid var(--ui-brand);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.au05-ptt-halo {
+  position: absolute;
+  width: 60px;
+  height: 60px;
+  border-radius: var(--ui-radius-card);
+  border: 1.5px solid var(--ui-done);
+  background: color-mix(in srgb, var(--ui-done) 14%, transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Sculpted Square Ivory/Cream Mechanical Keycap with Rich Tactile Travel */
 .au05-keycap {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1375,8 +1768,8 @@ onUnmounted(() => {
   box-shadow: var(--hw-keycap-shadow);
   padding: 5px;
   color: var(--hw-keycap-ink);
-  transition: transform 0.1s var(--motion-ease),
-    box-shadow 0.1s var(--motion-ease),
+  transition: transform 0.11s var(--motion-ease),
+    box-shadow 0.11s var(--motion-ease),
     border-color 0.16s var(--motion-ease);
 }
 
@@ -1392,7 +1785,7 @@ onUnmounted(() => {
 }
 
 .au05-keycap.is-pressed {
-  transform: translateY(1.5px);
+  transform: translateY(2.5px) scale(0.965);
   box-shadow: var(--hw-keycap-pressed);
 }
 
@@ -1446,7 +1839,7 @@ onUnmounted(() => {
   background: var(--ui-brand);
 }
 
-/* Right-Side Flat Weave Callout Selector */
+/* Right-Side Elevated Weave Callout Selector */
 .au05-callout {
   display: block;
   flex: 1 1 auto;
@@ -1454,16 +1847,20 @@ onUnmounted(() => {
   border-radius: var(--ui-radius-card);
   border: 1px solid var(--ui-line);
   background: var(--ui-paper);
+  box-shadow: var(--ui-shadow-card), var(--ui-specular);
   padding: 7px 10px;
   cursor: pointer;
   transition: border-color 0.16s var(--motion-ease),
-    background-color 0.16s var(--motion-ease);
+    background-color 0.16s var(--motion-ease),
+    box-shadow 0.2s var(--motion-ease),
+    transform 0.14s var(--motion-ease);
 }
 
 .au05-key-row-btn:hover .au05-callout,
 .au05-callout:hover {
   background: var(--ui-surface-subtle);
   border-color: color-mix(in srgb, var(--ui-brand) 42%, var(--ui-line));
+  box-shadow: var(--ui-shadow-card-hover), var(--ui-specular);
 }
 
 .callout-selected {
@@ -1501,7 +1898,7 @@ onUnmounted(() => {
   line-height: 1;
 }
 
-/* Compact 24px Integrated Knob Micro Controls */
+/* Compact 22px Integrated Knob Micro Preview Controls */
 .au05-knob-controls {
   display: inline-flex;
   align-items: center;
@@ -1539,5 +1936,60 @@ onUnmounted(() => {
 
 .au05-knob-ctrl.is-accent {
   color: var(--ui-brand);
+}
+
+/* Floating Virtual Preview Feedback Pill */
+.au05-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--ui-line);
+  background: var(--ui-paper);
+  color: var(--ui-ink);
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: var(--ui-shadow-menu), var(--ui-specular);
+}
+
+.au05-preview-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background: var(--ui-brand);
+}
+
+.au05-preview-pill.is-success {
+  border-color: color-mix(in srgb, var(--ui-done) 45%, var(--ui-line));
+  background: var(--ui-card-done);
+  color: var(--ui-done);
+}
+
+.au05-preview-pill.is-success .au05-preview-dot {
+  background: var(--ui-done);
+}
+
+.au05-preview-pill.is-warning {
+  border-color: color-mix(in srgb, var(--ui-waiting) 45%, var(--ui-line));
+  background: var(--ui-card-waiting);
+  color: var(--ui-waiting);
+}
+
+.au05-preview-pill.is-warning .au05-preview-dot {
+  background: var(--ui-waiting);
+}
+
+.au05-preview-pill.is-danger {
+  border-color: color-mix(in srgb, var(--ui-blocked) 45%, var(--ui-line));
+  background: var(--ui-card-blocked);
+  color: var(--ui-blocked);
+}
+
+.au05-preview-pill.is-danger .au05-preview-dot {
+  background: var(--ui-blocked);
 }
 </style>

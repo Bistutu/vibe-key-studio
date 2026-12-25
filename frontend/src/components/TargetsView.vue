@@ -162,11 +162,11 @@ async function handleSave(profile: CustomProfileInput) {
         v-for="target in filteredTargets"
         :key="target.id"
         :data-testid="`target-card-${target.id}`"
-        class="flex flex-col justify-between rounded-[8px] border p-3.5 transition-colors"
+        class="ui-surface-card flex flex-col justify-between p-3.5"
         :class="
           state.activeTargetId === target.id
-            ? 'border-[var(--ui-brand)] bg-[var(--ui-surface-subtle)]'
-            : 'border-[var(--ui-line)] bg-[var(--ui-paper)] hover:border-[color-mix(in_srgb,var(--ui-focus)_45%,var(--ui-line))]'
+            ? '!border-[var(--ui-brand)] !bg-[var(--ui-surface-subtle)]'
+            : ''
         "
       >
         <div>

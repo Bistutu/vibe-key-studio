@@ -88,7 +88,7 @@ func main() {
 	}
 
 	mygo.Bind(svc)
-	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
 	mygo.App.OnWindowAllClosed(func() {})
 
 	var (

@@ -7,7 +7,7 @@ import type {
   PTTConfig,
   StudioState,
 } from "../types/studio";
-import { formatHumanActivity, shouldShowReadinessStrip } from "../lib/studioHelpers";
+import { formatHumanActivity } from "../lib/studioHelpers";
 import VibeKeyDeck from "./VibeKeyDeck.vue";
 
 const props = defineProps<{
@@ -22,9 +22,6 @@ const emit = defineEmits<{
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
   clearActivities: [];
-  requestAccessibility: [];
-  enableVirtualMode: [];
-  dismissOnboarding: [];
 }>();
 
 const historyExpanded = ref(false);
@@ -39,8 +36,6 @@ const activeTarget = computed(
     props.state.targets[0] ??
     null
 );
-
-const showReadiness = computed(() => shouldShowReadinessStrip(props.state));
 
 const shortLayerTitles = ["Layer 1 助手", "Layer 2 切换", "Layer 3 工作区"];
 
@@ -57,61 +52,8 @@ const visibleActivities = computed(() => {
 
 <template>
   <div class="flex min-h-full flex-col">
-    <!-- Optional Calm Readiness Bar (flat hairline strip, auto-hides when ready) -->
-    <section
-      v-if="showReadiness"
-      data-testid="onboarding-card"
-      class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-5 py-2"
-    >
-      <div class="flex flex-wrap items-center gap-2 text-[11px]">
-        <span class="font-medium text-[var(--ui-ink)]">快速就绪</span>
-
-        <button
-          type="button"
-          class="inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors"
-          :class="
-            state.permissions.accessibility
-              ? 'status-pill-done'
-              : 'status-pill-waiting hover:opacity-90 cursor-pointer'
-          "
-          @click="!state.permissions.accessibility && emit('requestAccessibility')"
-        >
-          <span>{{ state.permissions.accessibility ? "✓" : "1." }}</span>
-          <span>授权辅助功能</span>
-        </button>
-
-        <button
-          type="button"
-          class="inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors"
-          :class="
-            state.device.connected || state.device.transportMode === 'virtual'
-              ? 'status-pill-done'
-              : 'border border-[var(--ui-line)] bg-[var(--ui-paper)] text-[var(--ui-ink)] hover:bg-[var(--ui-hover)] cursor-pointer'
-          "
-          @click="!(state.device.connected || state.device.transportMode === 'virtual') && emit('enableVirtualMode')"
-        >
-          <span>{{ state.device.connected || state.device.transportMode === 'virtual' ? "✓" : "2." }}</span>
-          <span>连接 AU05 或开启模拟</span>
-        </button>
-
-        <span class="inline-flex h-6 items-center gap-1 rounded-[4px] bg-[var(--ui-control)] px-2 text-[11px] text-[var(--ui-muted)]">
-          <span>3.</span>
-          <span>按住 Key 1 试说豆包语音</span>
-        </span>
-      </div>
-
-      <button
-        type="button"
-        data-testid="onboarding-dismiss-btn"
-        class="ui-btn-ghost"
-        @click="emit('dismissOnboarding')"
-      >
-        不再提示
-      </button>
-    </section>
-
-    <!-- Layer Switcher Bar (Hairline Bottom Divider) -->
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-line)] px-5 py-2.5">
+    <!-- Single Clean Layer Switcher Bar (Zero Stacked Top Clutter) -->
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-line)] bg-[var(--ui-paper)] px-5 py-2.5">
       <div
         class="seg-track h-7"
         role="tablist"
@@ -150,7 +92,7 @@ const visibleActivities = computed(() => {
       </span>
     </div>
 
-    <!-- Edge-to-Edge 2-Column Hardware Deck + Contextual Inspector -->
+    <!-- Edge-to-Edge 2-Column Luminous Hardware Studio + Contextual Inspector -->
     <div class="flex flex-1 flex-col">
       <VibeKeyDeck
         class="flex-1"
@@ -169,7 +111,7 @@ const visibleActivities = computed(() => {
       />
     </div>
 
-    <!-- Clean Human-Readable Activity Footer (Hairline Divided, Zero Nested Cards) -->
+    <!-- Clean Human-Readable Activity Footer -->
     <section
       class="border-t border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-5 py-3"
       data-testid="activity-feed"
@@ -203,8 +145,8 @@ const visibleActivities = computed(() => {
         </div>
       </div>
 
-      <div v-if="state.activities.length === 0" class="pt-2 text-[11px] text-[var(--ui-muted)]">
-        点击或按住上方 AU05 按键，即可在此查看实时执行记录。
+      <div v-if="state.activities.length === 0" class="pt-1.5 text-[11px] text-[var(--ui-muted)]">
+        点击硬件图可预览手感与动作，如需发送真实操作请使用右侧「实机测试」或直接按下 AU05 实体按键。
       </div>
 
       <TransitionGroup

@@ -5,6 +5,7 @@ import {
   formatHumanActivity,
   formatSidebarBattery,
   formatTriggerKeys,
+  formatVirtualPreview,
   resolveKeyPreviewClient,
   resolveLayerPreviews,
   shouldApplyRevision,
@@ -209,5 +210,32 @@ describe("studioHelpers", () => {
     assert.equal(getStatusMeta("running").label, "运行中");
     assert.equal(getStatusMeta("unknown_future_status").label, "空闲待命");
     assert.equal(getStatusMeta(undefined).label, "空闲待命");
+  });
+
+  it("formats virtual hardware preview feedback cleanly without raw codes", () => {
+    assert.equal(
+      formatVirtualPreview({
+        kind: "ptt_hold",
+        label: "按住说话",
+        targetName: "Antigravity",
+        triggerKeys: ["right_opt"],
+      }),
+      "预览 · 按住将触发豆包语音（右 Option）"
+    );
+    assert.equal(
+      formatVirtualPreview({
+        kind: "key_short",
+        label: "发送消息",
+        targetName: "Antigravity",
+      }),
+      "预览 · 短按将对 Antigravity 执行「发送消息」"
+    );
+    assert.equal(
+      formatVirtualPreview({
+        kind: "knob_cw",
+        label: "下滚",
+      }),
+      "预览 · 顺时针旋转将执行「下滚」"
+    );
   });
 });

@@ -104,6 +104,11 @@ const navItems: { id: TabID; label: string; testId: string }[] = [
   { id: "hardware", label: "AU05 硬件", testId: "tab-hardware" },
 ];
 
+const activeNavIndex = computed(() => {
+  const idx = navItems.findIndex((item) => item.id === activeTab.value);
+  return idx >= 0 ? idx : 0;
+});
+
 const themeOptions: { id: ThemeMode; label: string; testId: string }[] = [
   { id: "light", label: "浅色", testId: "theme-light" },
   { id: "dark", label: "深色", testId: "theme-dark" },
@@ -237,10 +242,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ui-paper)] text-[var(--ui-ink)]">
-    <!-- Native Compact macOS Titlebar (38px, pl-[76px] clears traffic lights) -->
+  <div class="flex h-full w-full flex-col overflow-hidden bg-[var(--ui-paper)] text-[var(--ui-ink)]">
+    <!-- Native Compact macOS Titlebar (38px, pl-[86px] cleanly clears red/yellow/green traffic lights) -->
     <header
-      class="macos-drag flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-line)] bg-[var(--ui-sidebar)] pl-[76px] pr-3.5"
+      class="macos-drag flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-line)] pl-[86px] pr-3.5 backdrop-blur-md"
+      style="background: var(--ui-topbar);"
       data-testid="top-status-bar"
     >
       <div class="macos-no-drag flex min-w-0 items-center gap-2">
@@ -284,7 +290,20 @@ onUnmounted(() => {
         </span>
       </div>
 
-      <div v-if="state" class="macos-no-drag flex shrink-0 items-center gap-2">
+      <div v-if="state" class="macos-no-drag flex shrink-0 items-center gap-1.5">
+        <!-- Single Quiet Interactive Accessibility Pill (Replaces stacked top banners) -->
+        <button
+          v-if="!state.permissions.accessibility"
+          type="button"
+          data-testid="topbar-accessibility-pill"
+          title="点击请求「辅助功能」权限，以向 AI 助手发送快捷键与豆包右 Option"
+          class="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-[var(--ui-warn-border)] bg-[var(--ui-card-waiting)] px-2 text-[11px] font-medium text-[var(--ui-waiting)] transition-opacity hover:opacity-90 cursor-pointer"
+          @click="runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
+        >
+          <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
+          <span>需授权辅助功能</span>
+        </button>
+
         <button
           type="button"
           data-testid="transport-quick-toggle"
@@ -306,104 +325,87 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- Compact Accessibility Permission Strip -->
-    <div
-      v-if="state && !state.permissions.accessibility"
-      data-testid="accessibility-banner"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-warn-border)] bg-[var(--ui-card-waiting)] px-4 py-1.5 text-[11px] text-[var(--ui-waiting)]"
-    >
-      <div class="flex min-w-0 items-center gap-2 font-medium">
-        <span class="h-1.5 w-1.5 shrink-0 rounded-full status-dot-waiting" />
-        <span class="truncate">需要「辅助功能」权限才能控制 AI 助手或触发豆包右 Option 语音</span>
-      </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          data-testid="banner-request-accessibility"
-          class="inline-flex h-6 items-center rounded-[4px] bg-[var(--ui-brand)] px-2 text-[11px] font-medium text-[var(--ui-on-brand)] hover:bg-[var(--ui-brand-strong)] transition-colors"
-          @click="runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
-        >
-          立即授权
-        </button>
-        <button
-          type="button"
-          data-testid="banner-open-settings"
-          class="inline-flex h-6 items-center rounded-[4px] border border-[var(--ui-warn-border)] bg-[var(--ui-paper)] px-2 text-[11px] font-medium text-[var(--ui-waiting)] hover:bg-[var(--ui-hover)] transition-colors"
-          @click="handleOpenSystemSettings('accessibility')"
-        >
-          打开系统设置
-        </button>
-      </div>
-    </div>
+    <!-- Main Edge-to-Edge Split: Compact 188px Frosted Sidebar (Zero Bottom Clipping) + Studio Workspace -->
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <aside class="flex h-full min-h-0 w-[188px] shrink-0 flex-col border-r border-[var(--ui-line)] bg-[var(--ui-sidebar)] p-2">
+        <nav class="relative min-h-0 flex-1 overflow-y-auto" aria-label="主导航">
+          <!-- Silky Sliding Active Indicator Pill -->
+          <span
+            class="pointer-events-none absolute left-0 right-0 top-0 h-[30px] rounded-[6px] bg-[var(--ui-selection)]"
+            :style="{
+              transform: `translateY(${activeNavIndex * 32}px)`,
+              transition: 'transform 0.24s var(--motion-ease)',
+              boxShadow: 'var(--ui-specular)',
+            }"
+            aria-hidden="true"
+          />
 
-    <!-- Main Edge-to-Edge Split: Compact 184px Sidebar + Pure Paper Workspace -->
-    <div class="flex min-h-0 flex-1">
-      <aside class="flex w-[184px] shrink-0 flex-col justify-between border-r border-[var(--ui-line)] bg-[var(--ui-sidebar)] p-2">
-        <nav class="space-y-0.5" aria-label="主导航">
-          <button
-            v-for="item in navItems"
-            :key="item.id"
-            type="button"
-            :data-testid="item.testId"
-            :aria-current="activeTab === item.id ? 'page' : undefined"
-            class="flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12px] transition-colors"
-            :class="
-              activeTab === item.id
-                ? 'bg-[var(--ui-selection)] font-medium text-[var(--ui-brand)]'
-                : 'text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-ink)]'
-            "
-            @click="activeTab = item.id"
-          >
-            <!-- Crisp 13px monochrome nav glyphs -->
-            <svg
-              v-if="item.id === 'deck'"
-              class="h-3.5 w-3.5 shrink-0 opacity-80"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
+          <div class="relative z-10 flex flex-col gap-[2px]">
+            <button
+              v-for="item in navItems"
+              :key="item.id"
+              type="button"
+              :data-testid="item.testId"
+              :aria-current="activeTab === item.id ? 'page' : undefined"
+              class="flex h-[30px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12px] transition-colors"
+              :class="
+                activeTab === item.id
+                  ? 'font-medium text-[var(--ui-brand)]'
+                  : 'text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-ink)]'
+              "
+              @click="activeTab = item.id"
             >
-              <rect x="1.75" y="3" width="12.5" height="10" rx="2" stroke="currentColor" stroke-width="1.3" />
-              <path d="M4.25 6H7.25M4.25 8.25H7.25M4.25 10.5H7.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-              <circle cx="11.25" cy="8.25" r="1.75" stroke="currentColor" stroke-width="1.3" />
-            </svg>
-            <svg
-              v-else-if="item.id === 'targets'"
-              class="h-3.5 w-3.5 shrink-0 opacity-80"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-              <rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-              <rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-              <rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-            </svg>
-            <svg
-              v-else-if="item.id === 'integrations'"
-              class="h-3.5 w-3.5 shrink-0 opacity-80"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path d="M8 2L13 4.2V7.8C13 11 10.8 13.4 8 14.2C5.2 13.4 3 11 3 7.8V4.2L8 2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-              <path d="M5.8 8.1L7.3 9.6L10.3 6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <svg
-              v-else
-              class="h-3.5 w-3.5 shrink-0 opacity-80"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <circle cx="8" cy="8" r="5.25" stroke="currentColor" stroke-width="1.3" />
-              <path d="M8 5.25V8L10 9.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <span class="truncate">{{ item.label }}</span>
-          </button>
+              <!-- Crisp 14px monochrome nav glyphs -->
+              <svg
+                v-if="item.id === 'deck'"
+                class="h-3.5 w-3.5 shrink-0 opacity-85"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect x="4.5" y="1.75" width="7" height="12.5" rx="1.75" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="8" cy="5.75" r="1.4" stroke="currentColor" stroke-width="1.2" />
+                <path d="M6.5 9.25H9.5M6.5 11.25H9.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              </svg>
+              <svg
+                v-else-if="item.id === 'targets'"
+                class="h-3.5 w-3.5 shrink-0 opacity-85"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+                <rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+                <rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+                <rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+              </svg>
+              <svg
+                v-else-if="item.id === 'integrations'"
+                class="h-3.5 w-3.5 shrink-0 opacity-85"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M8 2L13 4.2V7.8C13 11 10.8 13.4 8 14.2C5.2 13.4 3 11 3 7.8V4.2L8 2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                <path d="M5.8 8.1L7.3 9.6L10.3 6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <svg
+                v-else
+                class="h-3.5 w-3.5 shrink-0 opacity-85"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="5.25" stroke="currentColor" stroke-width="1.3" />
+                <path d="M8 5.25V8L10 9.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span class="truncate">{{ item.label }}</span>
+            </button>
+          </div>
         </nav>
 
-        <!-- Sidebar Footer: Compact Theme Control + Tabular-Nums Status -->
-        <div class="space-y-2.5 border-t border-[var(--ui-line)] pt-2.5">
+        <!-- Pinned Sidebar Footer (shrink-0 guarantees zero bottom clipping) -->
+        <div class="shrink-0 space-y-2 border-t border-[var(--ui-line)] pt-2.5">
           <div class="seg-track h-7 grid-cols-3" role="radiogroup" aria-label="界面主题">
             <span
               class="seg-thumb"
@@ -451,7 +453,7 @@ onUnmounted(() => {
         </div>
       </aside>
 
-      <!-- Edge-to-Edge Paper Workspace -->
+      <!-- Edge-to-Edge Studio Workspace -->
       <main class="min-w-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--ui-paper)]">
         <div
           v-if="!state"
@@ -486,9 +488,6 @@ onUnmounted(() => {
             @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
             @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
             @clear-activities="() => runUpdate(() => studioBridge.clearActivities(), '已清空活动记录')"
-            @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
-            @enable-virtual-mode="() => runUpdate(() => studioBridge.setTransportMode('virtual'), '已开启虚拟模拟器模式')"
-            @dismiss-onboarding="() => runUpdate(() => studioBridge.dismissOnboarding())"
           />
 
           <TargetsView
@@ -539,7 +538,7 @@ onUnmounted(() => {
         aria-live="polite"
         data-testid="studio-toast"
         class="pointer-events-none fixed bottom-3.5 right-3.5 z-50 rounded-[8px] border border-[var(--ui-line)] bg-[var(--ui-paper)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--ui-ink)]"
-        style="box-shadow: var(--ui-shadow-menu);"
+        style="box-shadow: var(--ui-shadow-menu), var(--ui-specular);"
       >
         {{ toast }}
       </div>

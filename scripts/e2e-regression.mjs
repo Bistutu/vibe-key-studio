@@ -571,10 +571,15 @@ async function main() {
     await driver.goto(appUrl);
     await driver.waitVisible("vibe-key-deck");
 
-    // 1. Restrained topbar (no engineering bridge-mode badge) & zero horizontal overflow at 1120x740.
+    // 1. Restrained topbar (no engineering bridge-mode badge), zero horizontal overflow,
+    //    and sidebar footer pinned cleanly inside the viewport (no bottom clipping) at 1120x740.
     assert.equal(await driver.count("bridge-mode"), 0, "bridge-mode engineering badge must not appear in topbar");
     const overflow1120 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
     assert.equal(overflow1120, false, "unexpected horizontal overflow at 1120x740");
+    const footerInView1120 = await driver.evalExpr(
+      '(() => { const el = document.querySelector(\'[data-testid="sidebar-version"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
+    );
+    assert.equal(footerInView1120, true, "sidebar footer (sidebar-version) must not clip below viewport at 1120x740");
 
     // 2. Theme switching (Light / Dark).
     await driver.click("theme-light");
@@ -616,16 +621,46 @@ async function main() {
     const key3Approval = await driver.innerText("deck-key-3");
     assert.match(key3Approval, /拒绝操作/, `expected Key 3 (deck-key-3) to show 拒绝操作 on PermissionRequest, got: ${key3Approval}`);
 
-    // Trigger Key 2 short press -> smart_confirm resolves to approve.
+    // 3b. Safe virtual preview check on AU05 hardware stage:
+    //     Clicking deck-key-2 / deck-knob-press / holding deck-key-1 MUST only select & show virtual preview
+    //     WITHOUT triggering real backend OS actions or incrementing activity-item count!
+    const beforePreviewCount = await driver.count("activity-item");
+    await driver.click("deck-knob-press");
+    await driver.waitVisible("deck-virtual-preview");
+    await driver.sleep(120);
+    assert.equal(
+      await driver.count("activity-item"),
+      beforePreviewCount,
+      "clicking deck-knob-press must only show virtual preview, not execute real action"
+    );
+
     await driver.click("deck-key-2");
+    await driver.waitVisible("deck-virtual-preview");
+    await driver.sleep(120);
+    assert.equal(
+      await driver.count("activity-item"),
+      beforePreviewCount,
+      "clicking deck-key-2 must only select + show virtual preview, not execute real action"
+    );
+
+    // Explicit opt-in real execution from Inspector panel -> smart_confirm resolves to approve!
+    await driver.click("inspector-test-trigger");
     await driver.waitExpr(
       '(document.querySelector(\'[data-testid="activity-feed"]\')?.textContent || "").includes("批准")'
     );
 
-    // 4. Push-to-Talk hold/release on Key 1 (deck-key-1).
+    // 4. Push-to-Talk: holding deck-key-1 on stage is safe virtual preview (no topbar-ptt-badge);
+    //    holding explicit inspector-test-hold fires real backend PTT!
     await driver.pointerDown("deck-key-1");
-    await driver.waitVisible("topbar-ptt-badge");
+    await driver.waitVisible("deck-virtual-preview");
+    await driver.sleep(100);
+    assert.equal(await driver.count("topbar-ptt-badge"), 0, "holding deck-key-1 on stage must NOT fire real PTT");
     await driver.pointerUp("deck-key-1");
+
+    await driver.waitVisible("inspector-test-hold");
+    await driver.pointerDown("inspector-test-hold");
+    await driver.waitVisible("topbar-ptt-badge");
+    await driver.pointerUp("inspector-test-hold");
     await driver.waitHiddenOrDetached("topbar-ptt-badge");
 
     // 5. Layer switching (layer-tab-0/1/2) & real Key 2 mutation + Reset Default Layer assertion.
@@ -708,13 +743,17 @@ async function main() {
     );
     if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "04-hardware-config.png"));
 
-    // 9. Compact viewport check (940x640 minimum window size) across all 4 tabs.
+    // 9. Compact viewport check (940x640 minimum window size) across all 4 tabs + sidebar footer visibility.
     await driver.setViewport(940, 640);
     for (const tab of ["tab-deck", "tab-targets", "tab-integrations", "tab-hardware"]) {
       await driver.click(tab);
       await driver.sleep(150);
       const overflow940 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
       assert.equal(overflow940, false, `unexpected horizontal overflow at 940x640 on ${tab}`);
+      const footerInView940 = await driver.evalExpr(
+        '(() => { const el = document.querySelector(\'[data-testid="sidebar-version"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
+      );
+      assert.equal(footerInView940, true, `sidebar footer clipped below viewport at 940x640 on ${tab}`);
     }
 
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
