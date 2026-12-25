@@ -36,8 +36,8 @@ const smartFlowPreviews = computed(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-7 py-5" data-testid="recipes-view">
-    <div class="mx-auto max-w-[640px] space-y-6">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-5" data-testid="recipes-view">
+    <div class="meso-content-container space-y-6">
       <!-- Section 1: 3-Layer Keymap Recipes -->
       <section>
         <div class="meso-section-title">按键层配方</div>

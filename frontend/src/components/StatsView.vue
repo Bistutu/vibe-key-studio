@@ -33,8 +33,8 @@ const humanActivities = computed(() =>
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-7 py-5" data-testid="stats-view">
-    <div class="mx-auto max-w-[640px] space-y-6">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-5" data-testid="stats-view">
+    <div class="meso-content-container space-y-6">
       <!-- Top 3 Bento Metric Cards -->
       <div class="grid grid-cols-3 gap-3">
         <div class="meso-bento px-4 py-3.5">

@@ -8,8 +8,8 @@
  * zero-orphan teardown, and executes full Meso shell, zero-surprise sidebar app switching,
  * virtual hardware preview vs opt-in real trigger, live HTTP Hook dynamic key previews,
  * Push-to-Talk, Layer Reset mutation, Custom Profile CRUD, Settings (General/WindowStyle/
- * HideDock/Device/Integrations/Permissions/Data), and compact viewport checks at both
- * 880x620 (default) and 760x540 (min) viewports.
+ * HideDock/Device/Integrations/Permissions/Data), and proportional scaling checks at
+ * 780x550 (min), 880x620 (default), and 1080x760 (max) viewports.
  *
  * Driver resolution:
  *   1. Playwright (`PLAYWRIGHT_MODULE`, `playwright`, or `playwright-core`) — primary (used in CI).
@@ -893,25 +893,81 @@ async function main() {
       assert.equal(reconnected, true, "device-reconnect-btn must reconnect virtual AU05");
     }
 
-    // 10. Minimum viewport check (760x540) across Settings & Main Mode views.
-    await driver.setViewport(760, 540);
-    await driver.sleep(120);
+    // 10. Proportional viewport checks across Min (780x550), Default (880x620), and Max (1080x760).
+    //     Verifies zero horizontal overflow, zero vertical scroll on HomeView, sidebar footer in view,
+    //     and strictly monotonic upward scaling of the AU05 Hero chassis height across sizes.
+    const measureHomeHeroHeight = async () => {
+      await driver.click("nav-home");
+      await driver.waitVisible("home-au05-hero");
+      await driver.sleep(180);
+      const metrics = await driver.evalExpr(`(() => {
+        const hero = document.querySelector('[data-testid="home-au05-hero"] .au05-chassis');
+        const view = document.querySelector('[data-testid="home-view"]');
+        const footer = document.querySelector('[data-testid="open-settings-btn"]');
+        return {
+          heroH: hero ? Math.round(hero.getBoundingClientRect().height * 10) / 10 : 0,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          homeScrollY: view ? view.scrollHeight > view.clientHeight + 2 : false,
+          footerOk: !!footer && footer.getBoundingClientRect().bottom <= window.innerHeight,
+        };
+      })()`);
+      assert.equal(metrics.overflowX, false, "unexpected horizontal overflow on HomeView");
+      assert.equal(metrics.homeScrollY, false, "unexpected vertical scrollbar on HomeView");
+      assert.equal(metrics.footerOk, true, "sidebar footer clipped below viewport on HomeView");
+      return metrics.heroH;
+    };
+
+    // Switch back to Light theme so proportional Home & Studio screenshots showcase crisp Light framing.
+    await driver.click("settings-tab-general");
+    await driver.click("theme-light");
+    await driver.waitExpr('document.documentElement.dataset.theme === "light"');
+    await driver.click("settings-back-btn");
+    await driver.waitVisible("home-view");
+
+    // Default viewport (880x620)
+    const heroH880 = await measureHomeHeroHeight();
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "home-880x620.png"));
+
+    // Min viewport (780x550)
+    await driver.setViewport(780, 550);
+    const heroH780 = await measureHomeHeroHeight();
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "home-780x550.png"));
+    for (const navId of ["nav-device", "nav-recipes", "nav-stats"]) {
+      await driver.click(navId);
+      await driver.sleep(140);
+      assert.equal(
+        await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth"),
+        false,
+        `unexpected horizontal overflow at 780x550 on ${navId}`
+      );
+      assert.equal(
+        await driver.evalExpr(
+          '(() => { const el = document.querySelector(\'[data-testid="open-settings-btn"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
+        ),
+        true,
+        `sidebar footer clipped below viewport at 780x550 on ${navId}`
+      );
+    }
+
+    // Max viewport (1080x760)
+    await driver.setViewport(1080, 760);
+    const heroH1080 = await measureHomeHeroHeight();
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "home-1080x760.png"));
+    await driver.click("nav-device");
+    await driver.waitVisible("device-studio-view");
+    await driver.sleep(180);
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "studio-1080x760.png"));
     assert.equal(
       await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth"),
       false,
-      "unexpected horizontal overflow at 760x540 in Settings"
+      "unexpected horizontal overflow at 1080x760 on DeviceStudioView"
     );
-    await driver.click("settings-back-btn");
-    for (const navId of ["nav-home", "nav-device", "nav-recipes", "nav-stats"]) {
-      await driver.click(navId);
-      await driver.sleep(140);
-      const overflow760 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
-      assert.equal(overflow760, false, `unexpected horizontal overflow at 760x540 on ${navId}`);
-      const footerInView760 = await driver.evalExpr(
-        '(() => { const el = document.querySelector(\'[data-testid="open-settings-btn"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
-      );
-      assert.equal(footerInView760, true, `sidebar footer clipped below viewport at 760x540 on ${navId}`);
-    }
+
+    console.log(`[e2e] proportional AU05 Hero heights: 780x550=${heroH780}px, 880x620=${heroH880}px, 1080x760=${heroH1080}px`);
+    assert.ok(
+      heroH780 > 0 && heroH780 < heroH880 && heroH880 < heroH1080,
+      `expected proportional AU05 Hero scaling 780<880<1080, got ${heroH780} / ${heroH880} / ${heroH1080}`
+    );
 
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);

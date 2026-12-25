@@ -322,11 +322,11 @@ function openQuickSelfCheck() {
 
 <template>
   <div class="meso-shell fixed inset-0 flex overflow-hidden select-none">
-    <!-- Left Collapsible Monochrome Sidebar (196px at min / 208px at default) -->
+    <!-- Left Collapsible Monochrome Sidebar (Proportional 192px..232px) -->
     <aside
       v-if="!sidebarCollapsed"
       data-testid="meso-sidebar"
-      class="flex h-full w-[196px] shrink-0 flex-col overflow-hidden min-[840px]:w-[208px]"
+      class="meso-sidebar-pane flex h-full shrink-0 flex-col overflow-hidden"
     >
       <!-- Top 44px Drag Header (Clears macOS Traffic Lights X:16 Y:16) -->
       <div class="macos-drag flex h-[44px] shrink-0 items-center justify-end gap-1 px-2.5 pl-[74px]">
@@ -589,9 +589,9 @@ function openQuickSelfCheck() {
           </section>
         </div>
 
-        <!-- Pinned Meso Brand Footer -->
+        <!-- Pinned Meso Brand Footer (Comfortable Bottom Padding) -->
         <div
-          class="flex h-[44px] shrink-0 items-center justify-between px-3"
+          class="flex min-h-[50px] shrink-0 items-center justify-between px-3 pt-2 pb-2.5"
           style="border-top: 1px solid var(--p-line-subtle);"
         >
           <div class="flex min-w-0 items-center gap-2">
@@ -754,8 +754,8 @@ function openQuickSelfCheck() {
         </div>
       </header>
 
-      <!-- Main Sheet Content -->
-      <main class="min-h-0 flex-1 overflow-hidden">
+      <!-- Main Sheet Content (CSS Container Query Size Context) -->
+      <main class="meso-sheet-viewport min-h-0 flex-1 overflow-hidden">
         <!-- Loading -->
         <div v-if="loading && !state" class="flex h-full items-center justify-center text-[12.5px] text-[var(--p-text-2)]">
           正在连接 Vibe Key Studio...

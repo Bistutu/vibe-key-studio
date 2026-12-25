@@ -380,8 +380,8 @@ func ParseAntigravityTranscript(tail []byte, modTime time.Time, now time.Time) (
 		snap.Status = targets.StatusRunning
 		if toolName != "" {
 			snap.Detail = "执行中: " + toolName
-		} else if eventType != "" {
-			snap.Detail = "运行中 (" + eventType + ")"
+		} else {
+			snap.Detail = "处理中"
 		}
 		return snap, true
 	}

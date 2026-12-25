@@ -177,7 +177,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Lower Vertical Stack: Recessed Keywell (R=11px) -> 3 Sculpted Square Keycaps (R=8px -> Dish R=4px) -->
+      <!-- Lower Vertical Stack: Recessed Keywell -> 3 Sculpted Square Keycaps (Exact Concentric Radii) -->
       <div class="au05-keywell">
         <template v-for="idx in ([0, 1, 2] as const)" :key="idx">
           <button
@@ -209,14 +209,14 @@ onUnmounted(() => {
               aria-hidden="true"
             />
             <span class="au05-keycap-dish">
-              <svg v-if="idx === 0" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <svg v-if="idx === 0" class="au05-key-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <rect x="7.5" y="3" width="5" height="9" rx="2.5" stroke="currentColor" stroke-width="1.5" />
                 <path d="M5 9.8a5 5 0 0010 0M10 14.8V17.5M7.5 17.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
               </svg>
-              <svg v-else-if="idx === 1" width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <svg v-else-if="idx === 1" class="au05-key-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path d="M5 10.6l3.3 3.3 6.7-7.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-              <svg v-else width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <svg v-else class="au05-key-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
               </svg>
             </span>
@@ -224,14 +224,14 @@ onUnmounted(() => {
 
           <div v-else class="au05-keycap is-static" aria-hidden="true">
             <span class="au05-keycap-dish">
-              <svg v-if="idx === 0" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <svg v-if="idx === 0" class="au05-key-icon" viewBox="0 0 20 20" fill="none">
                 <rect x="7.5" y="3" width="5" height="9" rx="2.5" stroke="currentColor" stroke-width="1.5" />
                 <path d="M5 9.8a5 5 0 0010 0M10 14.8V17.5M7.5 17.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
               </svg>
-              <svg v-else-if="idx === 1" width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <svg v-else-if="idx === 1" class="au05-key-icon" viewBox="0 0 20 20" fill="none">
                 <path d="M5 10.6l3.3 3.3 6.7-7.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-              <svg v-else width="15" height="15" viewBox="0 0 20 20" fill="none">
+              <svg v-else class="au05-key-icon" viewBox="0 0 20 20" fill="none">
                 <path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
               </svg>
             </span>
@@ -243,16 +243,23 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* Crisp proportional sizing driven by container-query unit --au05-u (no blurry raster scaling) */
 .au05-root {
+  --au05-u: var(--au05-scale, 1px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
 .au05-root.is-overview {
+  --au05-u: var(--au05-scale, clamp(0.84px, 0.178cqh, 1.24px));
   cursor: pointer;
-  border-radius: var(--r-chassis);
+  border-radius: calc(15 * var(--au05-u));
   transition: transform var(--dur-base) var(--ease-meso);
+}
+
+.au05-root.is-studio {
+  --au05-u: var(--au05-scale, clamp(0.90px, 0.175cqh, 1.18px));
 }
 
 .au05-root.is-overview:hover {
@@ -263,11 +270,12 @@ onUnmounted(() => {
   transform: scale(0.985);
 }
 
+/* Studio Mode Chassis (Base 84 x 280) */
 .au05-chassis {
-  width: 84px;
-  height: 280px;
-  padding: 9px 0 10px;
-  border-radius: var(--r-chassis);
+  width: calc(84 * var(--au05-u));
+  height: calc(280 * var(--au05-u));
+  padding: calc(9 * var(--au05-u)) 0 calc(10 * var(--au05-u));
+  border-radius: calc(17 * var(--au05-u));
   background: linear-gradient(178deg, var(--hw-alu-top) 0%, var(--hw-alu-mid) 46%, var(--hw-alu-bot) 100%);
   box-shadow: var(--hw-alu-shadow);
   display: flex;
@@ -276,35 +284,12 @@ onUnmounted(() => {
   justify-content: space-between;
 }
 
+/* Overview Hero Chassis (Base 72 x 214 at 880x620 -> 63x187 at 780x550 -> 89x265 at 1080x760) */
 .is-overview .au05-chassis {
-  width: 72px;
-  height: 214px;
-  padding: 7px 0 8px;
-  border-radius: 15px;
-}
-
-.is-overview .au05-head {
-  gap: 5px;
-  padding: 0 9px;
-}
-
-.is-overview .au05-brand-engrave {
-  font-size: 6.5px;
-  letter-spacing: 0.12em;
-}
-
-.is-overview .au05-led {
-  width: 4.5px;
-  height: 4.5px;
-}
-
-.is-overview .au05-grille {
-  gap: 3.5px;
-}
-
-.is-overview .au05-grille-slot {
-  width: 2.5px;
-  height: 10px;
+  width: calc(72 * var(--au05-u));
+  height: calc(214 * var(--au05-u));
+  padding: calc(7 * var(--au05-u)) 0 calc(8 * var(--au05-u));
+  border-radius: calc(15 * var(--au05-u));
 }
 
 /* Head: Engraving + LED + 6 Vertical Mic Slots */
@@ -313,8 +298,13 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
-  padding: 0 12px;
+  gap: calc(6.5 * var(--au05-u));
+  padding: 0 calc(11 * var(--au05-u));
+}
+
+.is-overview .au05-head {
+  gap: calc(5 * var(--au05-u));
+  padding: 0 calc(9 * var(--au05-u));
 }
 
 .au05-head-top {
@@ -326,55 +316,75 @@ onUnmounted(() => {
 
 .au05-brand-engrave {
   font-family: var(--ui-mono);
-  font-size: 7.5px;
+  font-size: calc(7.5 * var(--au05-u));
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.13em;
   color: var(--hw-engrave);
+  line-height: 1;
+}
+
+.is-overview .au05-brand-engrave {
+  font-size: calc(6.5 * var(--au05-u));
+  letter-spacing: 0.12em;
 }
 
 .au05-led {
-  width: 5.5px;
-  height: 5.5px;
+  width: calc(5.5 * var(--au05-u));
+  height: calc(5.5 * var(--au05-u));
   border-radius: 999px;
   flex-shrink: 0;
   transition: background-color var(--dur-fast) var(--ease-meso);
+}
+
+.is-overview .au05-led {
+  width: calc(4.5 * var(--au05-u));
+  height: calc(4.5 * var(--au05-u));
 }
 
 .au05-grille {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: calc(4.5 * var(--au05-u));
+}
+
+.is-overview .au05-grille {
+  gap: calc(3.5 * var(--au05-u));
 }
 
 .au05-grille-slot {
-  width: 3px;
-  height: 14px;
+  width: calc(2.8 * var(--au05-u));
+  height: calc(13 * var(--au05-u));
   border-radius: 999px;
   background: var(--hw-grille-slot);
   box-shadow: 0 0.5px 0 var(--hw-grille-edge);
 }
 
+.is-overview .au05-grille-slot {
+  width: calc(2.4 * var(--au05-u));
+  height: calc(10 * var(--au05-u));
+}
+
 /* Rotary Knob */
 .au05-knob-zone {
   position: relative;
-  width: 72px;
-  height: 72px;
+  width: calc(70 * var(--au05-u));
+  height: calc(70 * var(--au05-u));
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .is-overview .au05-knob-zone {
-  width: 54px;
-  height: 54px;
+  width: calc(54 * var(--au05-u));
+  height: calc(54 * var(--au05-u));
 }
 
 .au05-knob-arc {
   position: absolute;
-  inset: -4px;
-  width: 80px;
-  height: 80px;
+  inset: calc(-4 * var(--au05-u));
+  width: calc(78 * var(--au05-u));
+  height: calc(78 * var(--au05-u));
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease-meso);
@@ -390,8 +400,8 @@ onUnmounted(() => {
 
 .au05-knob {
   position: relative;
-  width: 66px;
-  height: 66px;
+  width: calc(64 * var(--au05-u));
+  height: calc(64 * var(--au05-u));
   border-radius: 999px;
   border: 1px solid var(--hw-knob-ring);
   background: var(--hw-knob-face);
@@ -405,13 +415,8 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-knob {
-  width: 50px;
-  height: 50px;
-}
-
-.is-overview .au05-knob-rotor {
-  width: 40px;
-  height: 40px;
+  width: calc(50 * var(--au05-u));
+  height: calc(50 * var(--au05-u));
 }
 
 .au05-knob.is-static {
@@ -429,11 +434,16 @@ onUnmounted(() => {
 
 .au05-knob-rotor {
   position: relative;
-  width: 56px;
-  height: 56px;
+  width: calc(52 * var(--au05-u));
+  height: calc(52 * var(--au05-u));
   border-radius: 999px;
   transition: transform var(--dur-base) var(--ease-out-quint);
   pointer-events: none;
+}
+
+.is-overview .au05-knob-rotor {
+  width: calc(40 * var(--au05-u));
+  height: calc(40 * var(--au05-u));
 }
 
 .au05-tick {
@@ -443,37 +453,37 @@ onUnmounted(() => {
   opacity: 0.72;
 }
 
-.au05-tick-n { width: 2px; height: 6px; top: 3px; left: 50%; transform: translateX(-50%); opacity: 1; }
-.au05-tick-s { width: 1.5px; height: 4px; bottom: 3px; left: 50%; transform: translateX(-50%); }
-.au05-tick-e { height: 1.5px; width: 4px; right: 3px; top: 50%; transform: translateY(-50%); }
-.au05-tick-w { height: 1.5px; width: 4px; left: 3px; top: 50%; transform: translateY(-50%); }
+.au05-tick-n { width: 2px; height: calc(5.5 * var(--au05-u)); top: calc(3 * var(--au05-u)); left: 50%; transform: translateX(-50%); opacity: 1; }
+.au05-tick-s { width: 1.5px; height: calc(3.8 * var(--au05-u)); bottom: calc(3 * var(--au05-u)); left: 50%; transform: translateX(-50%); }
+.au05-tick-e { height: 1.5px; width: calc(3.8 * var(--au05-u)); right: calc(3 * var(--au05-u)); top: 50%; transform: translateY(-50%); }
+.au05-tick-w { height: 1.5px; width: calc(3.8 * var(--au05-u)); left: calc(3 * var(--au05-u)); top: 50%; transform: translateY(-50%); }
 
-/* Recessed Keywell (11px = 8px keycap + 3px pad) -> Keycap (8px = 4px dish + 4px wall) */
+/* Recessed Keywell -> Sculpted Keycap -> Concave Dish (Exact Concentric Ratios) */
 .au05-keywell {
-  width: 54px;
-  padding: 3px;
-  border-radius: 11px;
+  width: calc(54 * var(--au05-u));
+  padding: calc(3 * var(--au05-u));
+  border-radius: calc(11 * var(--au05-u));
   background: var(--hw-keywell-bg);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: calc(4 * var(--au05-u));
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 .is-overview .au05-keywell {
-  width: 42px;
-  padding: 2.5px;
-  border-radius: 9px;
-  gap: 3px;
+  width: calc(42 * var(--au05-u));
+  padding: calc(2.5 * var(--au05-u));
+  border-radius: calc(9 * var(--au05-u));
+  gap: calc(3 * var(--au05-u));
 }
 
 .au05-keycap {
   position: relative;
-  width: 48px;
-  height: 46px;
-  padding: 4px;
-  border-radius: 8px;
+  width: calc(48 * var(--au05-u));
+  height: calc(46 * var(--au05-u));
+  padding: calc(4 * var(--au05-u));
+  border-radius: calc(8 * var(--au05-u));
   border: 0.5px solid var(--hw-keycap-border);
   background: var(--hw-keycap-bg);
   box-shadow: var(--hw-keycap-shadow);
@@ -487,19 +497,10 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-keycap {
-  width: 37px;
-  height: 34px;
-  padding: 3px;
-  border-radius: 6.5px;
-}
-
-.is-overview .au05-keycap-dish {
-  border-radius: 3.5px;
-}
-
-.is-overview .au05-keycap-dish svg {
-  width: 13px;
-  height: 13px;
+  width: calc(37 * var(--au05-u));
+  height: calc(34 * var(--au05-u));
+  padding: calc(3 * var(--au05-u));
+  border-radius: calc(6.5 * var(--au05-u));
 }
 
 .au05-keycap.is-static {
@@ -538,17 +539,31 @@ onUnmounted(() => {
 .au05-keycap-dish {
   width: 100%;
   height: 100%;
-  border-radius: 4px;
+  border-radius: calc(4 * var(--au05-u));
   background: var(--hw-keycap-dish);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
+.is-overview .au05-keycap-dish {
+  border-radius: calc(3.5 * var(--au05-u));
+}
+
+.au05-key-icon {
+  width: calc(15.5 * var(--au05-u));
+  height: calc(15.5 * var(--au05-u));
+}
+
+.is-overview .au05-key-icon {
+  width: calc(13 * var(--au05-u));
+  height: calc(13 * var(--au05-u));
+}
+
 .au05-keycap-ripple {
   position: absolute;
   inset: -4px;
-  border-radius: 10px;
+  border-radius: calc(10 * var(--au05-u));
   border: 1.5px solid var(--p-accent);
   pointer-events: none;
 }
@@ -556,7 +571,7 @@ onUnmounted(() => {
 .au05-ptt-halo {
   position: absolute;
   inset: -5px;
-  border-radius: 11px;
+  border-radius: calc(11 * var(--au05-u));
   border: 1.5px solid var(--p-green);
   pointer-events: none;
 }

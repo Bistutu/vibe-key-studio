@@ -298,15 +298,20 @@ func main() {
 			Title:                "Vibe Key Studio",
 			Width:                880,
 			Height:               620,
-			MinWidth:             760,
-			MinHeight:            540,
+			MinWidth:             780,
+			MinHeight:            550,
+			MaxWidth:             1080,
+			MaxHeight:            760,
+			DisableMaximize:      true,
+			DisableFullScreen:    true,
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
 			BackgroundColor:      "light-dark(#f4f4f3, #252627)",
 			Vibrancy:             vibrancyForWindowStyle(initialSnap.WindowStyle),
-			StateKey:             "main-v3-meso",
+			StateKey:             "main-v3-meso-prop",
 			URL:                  "/",
 		})
+		mainWin.SetAspectRatio(880.0 / 620.0)
 
 		app.SetWindowStyleSyncCallback(svc, func(style string) {
 			if quitting.Load() || mainWin == nil {

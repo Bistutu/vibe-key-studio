@@ -346,9 +346,13 @@ const activeSlotLegend = computed(() => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden" data-testid="device-studio-view">
-    <!-- Top Layer Switcher Sub-bar -->
-    <div class="flex shrink-0 items-center justify-between gap-2.5 px-5 pt-2 pb-2.5">
+  <div class="flex h-full flex-col justify-center overflow-hidden" data-testid="device-studio-view">
+    <div
+      class="meso-studio-container flex min-h-0 flex-1 flex-col overflow-hidden"
+      style="max-height: clamp(460px, 96cqh, 610px);"
+    >
+      <!-- Top Layer Switcher Sub-bar -->
+      <div class="flex shrink-0 items-center justify-between gap-2.5 px-5 pt-2 pb-2.5">
       <div
         class="seg-track h-[28px] w-[216px] min-[840px]:w-[240px]"
         style="--seg-count: 3;"
@@ -397,18 +401,21 @@ const activeSlotLegend = computed(() => {
     </div>
 
     <!-- Main 2-Column Studio Body -->
-    <div class="flex min-h-0 flex-1 gap-4 overflow-hidden px-5 pb-4">
-      <!-- Left Hardware Plinth (100% Pure Virtual Preview) -->
+    <div
+      class="flex min-h-0 flex-1 gap-4 overflow-hidden px-5 pb-4"
+      style="--au05-scale: clamp(0.90px, 0.175cqh, 1.18px);"
+    >
+      <!-- Left Hardware Plinth (100% Pure Virtual Preview, Scales Proportionally) -->
       <div
-        class="flex w-[216px] shrink-0 flex-col items-center justify-between rounded-[14px] px-3 py-3.5 min-[840px]:w-[252px]"
-        style="background: var(--p-card);"
+        class="flex shrink-0 flex-col items-center justify-between rounded-[14px] px-3 py-3.5"
+        style="width: clamp(216px, 37.5cqw, 312px); background: var(--p-card);"
       >
         <div class="flex w-full items-center justify-between text-[11px] text-[var(--p-text-2)]">
           <span class="font-medium text-[var(--p-text)]">AU05 预览</span>
           <span class="truncate tabular-nums">{{ activeTarget?.name ?? "未选目标" }}</span>
         </div>
 
-        <div class="my-1 flex items-center gap-2.5 min-[840px]:gap-3.5">
+        <div class="my-1 flex items-center" style="gap: clamp(10px, 1.8cqw, 16px);">
           <Au05Hardware
             mode="studio"
             :layer="currentLayer"
@@ -430,8 +437,16 @@ const activeSlotLegend = computed(() => {
             @preview-knob-rotate="onPreviewKnobRotate"
           />
 
-          <!-- Clean Inline Slot Legend Strip aligned to Knob + K1/K2/K3 -->
-          <div class="flex h-[280px] w-[100px] flex-col justify-between pt-[50px] pb-[12px] min-[840px]:w-[116px]">
+          <!-- Clean Inline Slot Legend Strip proportionally aligned to Knob + K1/K2/K3 -->
+          <div
+            class="flex flex-col justify-between"
+            style="
+              height: calc(280 * var(--au05-scale));
+              width: clamp(98px, 16.5cqw, 134px);
+              padding-top: calc(48 * var(--au05-scale));
+              padding-bottom: calc(10 * var(--au05-scale));
+            "
+          >
             <!-- Knob Callout -->
             <div
               class="ui-pressable flex flex-col gap-1 rounded-[8px] px-2 py-1.5 text-left cursor-pointer"
@@ -474,8 +489,9 @@ const activeSlotLegend = computed(() => {
               <div
                 v-for="idx in ([0, 1, 2] as const)"
                 :key="idx"
-                class="ui-pressable flex h-[48px] flex-col justify-center rounded-[8px] px-2 text-left cursor-pointer"
+                class="ui-pressable flex flex-col justify-center rounded-[8px] px-2 text-left cursor-pointer"
                 :style="{
+                  height: 'calc(46 * var(--au05-scale))',
                   background: selectedSlot === `key${idx}` ? 'var(--p-elevated)' : 'transparent',
                   boxShadow: selectedSlot === `key${idx}` ? 'var(--p-ring-strong)' : 'none',
                 }"
@@ -890,6 +906,7 @@ const activeSlotLegend = computed(() => {
           </div>
         </Transition>
       </div>
+    </div>
     </div>
   </div>
 </template>

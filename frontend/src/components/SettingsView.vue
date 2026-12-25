@@ -262,7 +262,7 @@ onUnmounted(() => {
 
 <template>
   <div class="h-full overflow-y-auto overscroll-contain px-6 py-5" data-testid="settings-view">
-    <div class="mx-auto max-w-[620px] space-y-6">
+    <div class="meso-content-container space-y-6">
       <!-- 1. 通用 (Pixel-Fidelity Meso Settings Layout) -->
       <template v-if="section === 'general'">
         <section>

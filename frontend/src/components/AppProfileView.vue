@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { formatShortcutGlyphs } from "../lib/studioHelpers";
+import { formatCleanStatusDetail, formatShortcutGlyphs } from "../lib/studioHelpers";
 import {
   ACTION_BY_ID,
   getStatusMeta,
@@ -28,6 +28,12 @@ const emit = defineEmits<{
 }>();
 
 const statusMeta = computed(() => getStatusMeta(props.target.status));
+const cleanStatusSubtitle = computed(() =>
+  formatCleanStatusDetail(props.target, {
+    runningFallback: "当前正在运行",
+    offlineFallback: "未检测到运行实例",
+  })
+);
 
 const isLockedHere = computed(
   () => props.state.routingMode === "locked" && props.state.activeTargetId === props.target.id
@@ -90,8 +96,8 @@ function onToggleHook(enabled: boolean) {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-7 py-5" data-testid="app-profile-view">
-    <div class="mx-auto max-w-[640px] space-y-6">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-5" data-testid="app-profile-view">
+    <div class="meso-content-container space-y-6">
       <!-- App Identity Header -->
       <div class="flex items-start justify-between gap-4">
         <div class="flex min-w-0 items-center gap-3.5">
@@ -122,7 +128,7 @@ function onToggleHook(enabled: boolean) {
               </span>
             </div>
             <p class="mt-0.5 truncate text-[12px] text-[var(--p-text-2)]">
-              {{ target.statusDetail || (target.running ? "当前正在运行" : "未检测到运行实例") }}
+              {{ cleanStatusSubtitle }}
             </p>
           </div>
         </div>

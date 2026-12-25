@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   computeUsageStatsClient,
+  formatCleanStatusDetail,
   formatCompactDeviceBadge,
   formatDeviceStatusPill,
   formatHumanActivity,
@@ -332,5 +333,24 @@ describe("studioHelpers", () => {
     assert.equal(formatShortcutGlyphs(["cmd", "shift", "o"]), "⌘ ⇧ O");
     assert.equal(formatShortcutGlyphs(["opt", "return"]), "⌥ ↩");
     assert.equal(formatShortcutGlyphs([]), "—");
+  });
+
+  it("strips internal probe tags like (generic) from user-facing status subtitles", () => {
+    assert.equal(
+      formatCleanStatusDetail({ running: true, status: "running", statusDetail: "运行中 (generic)" }),
+      "运行中 · 点击查看键位与 Hook 同步"
+    );
+    assert.equal(
+      formatCleanStatusDetail({ running: false, status: "offline", statusDetail: "未检测到运行实例 (process)" }),
+      "未运行 · 点击查看键位与 Hook 同步"
+    );
+    assert.equal(
+      formatCleanStatusDetail({ running: true, status: "done", statusDetail: "上次任务已完成 (HTTP Hook)" }),
+      "上次任务已完成"
+    );
+    assert.equal(
+      formatCleanStatusDetail({ running: true, status: "waiting_approval", statusDetail: "等待批准命令: npm run build" }),
+      "等待批准命令: npm run build"
+    );
   });
 });

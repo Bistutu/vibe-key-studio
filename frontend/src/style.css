@@ -337,6 +337,37 @@ body {
   box-shadow: var(--p-sheet-shadow);
 }
 
+/* CSS Container Query Viewport for Proportional Scaling (780x550 -> 880x620 -> 1080x760) */
+.meso-sheet-viewport {
+  container-type: size;
+  container-name: sheet;
+}
+
+.meso-sidebar-pane {
+  width: clamp(192px, 23.2vw, 232px);
+}
+
+.meso-content-container {
+  width: 100%;
+  max-width: clamp(540px, 84cqw, 760px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.meso-home-container {
+  width: 100%;
+  max-width: clamp(520px, 84cqw, 740px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.meso-studio-container {
+  width: 100%;
+  max-width: clamp(560px, 94cqw, 840px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
 .meso-section-title {
   font-size: 12.5px;
   font-weight: 600;

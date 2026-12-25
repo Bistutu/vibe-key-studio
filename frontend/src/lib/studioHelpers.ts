@@ -401,3 +401,35 @@ export function formatShortcutGlyphs(keys?: string[]): string {
     .map((k) => KEY_CAP_MAP[k.toLowerCase()] ?? k.toUpperCase())
     .join(" ");
 }
+
+/**
+ * Strips raw internal detection source tags like "(generic)", "(process)",
+ * "(HTTP Hook)", "(sqlite)", or "(api)" from TargetSummary.statusDetail so
+ * user-facing subtitles stay clean and natural.
+ */
+export function formatCleanStatusDetail(
+  target: { running: boolean; status?: string; statusDetail?: string } | null | undefined,
+  options?: { runningFallback?: string; offlineFallback?: string }
+): string {
+  const runningFallback = options?.runningFallback ?? "运行中 · 点击查看键位与 Hook 同步";
+  const offlineFallback = options?.offlineFallback ?? "未运行 · 点击查看键位与 Hook 同步";
+  if (!target) return offlineFallback;
+
+  const cleaned = (target.statusDetail ?? "")
+    .replace(/\s*[(\[（]\s*(?:generic|process|http\s*hook|hook|sqlite|api|poll)\s*[)\]）]/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (
+    !cleaned ||
+    cleaned === "运行中" ||
+    cleaned === "未运行" ||
+    cleaned === "空闲" ||
+    cleaned === "空闲待命" ||
+    cleaned === "未检测到运行实例"
+  ) {
+    return target.running && target.status !== "offline" ? runningFallback : offlineFallback;
+  }
+
+  return cleaned;
+}

@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import {
   computeUsageStatsClient,
+  formatCleanStatusDetail,
   formatCompactDeviceBadge,
   getTimeGreeting,
 } from "../lib/studioHelpers";
@@ -64,15 +65,19 @@ const ringOffset = computed(() => {
 });
 
 const activeStatusMeta = computed(() => getStatusMeta(props.activeTarget?.status));
+const activeStatusSubtitle = computed(() => formatCleanStatusDetail(props.activeTarget));
 const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
 const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device));
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-6 py-3.5" data-testid="home-view">
-    <div class="mx-auto flex max-w-[600px] flex-col items-center">
-      <!-- Time-Aware Greeting (Meso Home Signature) -->
-      <div class="flex items-center gap-2 text-[18px] font-semibold tracking-[-0.02em] text-[var(--p-text)]">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-2.5" data-testid="home-view">
+    <div class="meso-home-container flex min-h-full flex-col items-center justify-center">
+      <!-- Time-Aware Greeting (Proportional Scale) -->
+      <div
+        class="flex items-center gap-2 font-semibold tracking-[-0.02em] text-[var(--p-text)]"
+        style="font-size: clamp(16.5px, 3.2cqh, 22px);"
+      >
         <svg
           v-if="greeting.period === 'morning'"
           width="20"
@@ -122,8 +127,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         <span data-testid="home-greeting">{{ greeting.label }}</span>
       </div>
 
-      <!-- Centered Hero Vertical CNC AU05 Hardware (Sized so entire Bento fits above the fold at 880x620) -->
-      <div class="mt-2.5 flex flex-col items-center">
+      <!-- Centered Hero Vertical CNC AU05 Hardware (Proportionally Scales Across 780x550 -> 1080x760) -->
+      <div class="flex flex-col items-center" style="margin-top: clamp(8px, 1.8cqh, 16px);">
         <Au05Hardware
           mode="overview"
           :active-status="activeTarget?.status ?? 'idle'"
@@ -133,7 +138,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
 
         <button
           type="button"
-          class="ui-pressable mt-2 flex flex-col items-center rounded-[10px] px-3 py-0.5 hover:bg-[var(--p-hover)]"
+          class="ui-pressable flex flex-col items-center rounded-[10px] px-3 py-0.5 hover:bg-[var(--p-hover)]"
+          style="margin-top: clamp(6px, 1.4cqh, 12px);"
           data-testid="home-open-device-btn"
           @click="emit('openDevice')"
         >
@@ -158,8 +164,11 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         </button>
       </div>
 
-      <!-- Apple Bento Grid (100% Above the Fold at 880x620) -->
-      <div class="mt-3.5 grid w-full grid-cols-12 gap-2.5">
+      <!-- Apple Bento Grid (100% Above the Fold & Vertically Centered Across 780x550 -> 1080x760) -->
+      <div
+        class="grid w-full grid-cols-12"
+        style="margin-top: clamp(10px, 2.3cqh, 20px); gap: clamp(9px, 1.8cqh, 14px);"
+      >
         <!-- Bento Row 1: Active AI App + Auto-Follow Switch -->
         <div class="meso-bento col-span-12 flex items-center justify-between gap-4 px-3.5 py-2.5">
           <button
@@ -188,7 +197,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
                 </span>
               </div>
               <p class="mt-0.5 truncate text-[11.5px] text-[var(--p-text-2)]">
-                {{ activeTarget.statusDetail || "点击查看应用键位与 Hook 同步" }}
+                {{ activeStatusSubtitle }}
               </p>
             </div>
           </button>
@@ -239,7 +248,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
 
           <!-- 24-Slot Hourly Activity Bar Chart -->
           <div class="mt-2.5">
-            <div class="flex h-[42px] items-end gap-[3px]">
+            <div class="flex items-end gap-[3px]" style="height: clamp(36px, 7.6cqh, 60px);">
               <div
                 v-for="(val, hour) in usageStats.hourlyActivity"
                 :key="hour"
@@ -280,8 +289,11 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
             AU05 电池
           </div>
 
-          <div class="relative my-1 flex h-[54px] w-[54px] items-center justify-center">
-            <svg width="54" height="54" viewBox="0 0 54 54" class="-rotate-90" aria-hidden="true">
+          <div
+            class="relative my-1 flex items-center justify-center"
+            style="width: clamp(50px, 9.6cqh, 66px); height: clamp(50px, 9.6cqh, 66px);"
+          >
+            <svg width="100%" height="100%" viewBox="0 0 54 54" class="-rotate-90" aria-hidden="true">
               <circle
                 cx="27"
                 cy="27"
