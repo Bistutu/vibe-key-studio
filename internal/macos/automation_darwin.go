@@ -524,6 +524,12 @@ func isEditableAXElement(elem uintptr) bool {
 }
 
 func isMainThread() bool {
+	switch testIsMainThreadMode.Load() {
+	case 1:
+		return false
+	case 2:
+		return true
+	}
 	if !darwinLib.objcReady || darwinLib.clsNSThread == 0 || darwinLib.selIsMainThread == 0 {
 		return false
 	}

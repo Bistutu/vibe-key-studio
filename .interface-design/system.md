@@ -84,6 +84,8 @@ Never place raw `1px solid` bordered white boxes on a white background. Use **4 
   --ui-surface: #ffffff;
   --ui-paper: #ffffff;
   --ui-elevated: #ffffff;
+  --ui-thumb-bg: #ffffff;
+  --ui-range-track: rgba(23, 35, 53, 0.13);
   --ui-topbar: rgba(246, 248, 251, 0.86);
   --ui-control: #eceff4;
   --ui-hover: rgba(31, 38, 43, 0.045);
@@ -237,6 +239,8 @@ Never place raw `1px solid` bordered white boxes on a white background. Use **4 
   --ui-surface: #181d27;
   --ui-paper: #161b24;
   --ui-elevated: #1e2431;
+  --ui-thumb-bg: #283142;
+  --ui-range-track: rgba(255, 255, 255, 0.14);
   --ui-topbar: rgba(18, 22, 30, 0.86);
   --ui-control: #131720;
   --ui-hover: rgba(232, 237, 244, 0.06);
@@ -480,7 +484,7 @@ Fixes the old `calc(33.333% - 1.5px)` alignment drift!
   left: 2px;
   width: calc((100% - 4px) / var(--seg-count));
   border-radius: var(--r-xs); /* 4px = 6px - 2px */
-  background: var(--ui-surface);
+  background: var(--ui-thumb-bg);
   box-shadow: var(--ui-shadow-thumb);
   transform: translate3d(calc(var(--seg-index) * 100%), 0, 0);
   transition: transform var(--dur-base) var(--ease-out-quint);

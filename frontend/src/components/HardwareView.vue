@@ -390,6 +390,9 @@ const ledModeOptions: MacSelectOption[] = [
               max="100"
               step="5"
               class="ui-range"
+              :style="{
+                background: `linear-gradient(to right, var(--ui-brand) 0%, var(--ui-brand) ${localSettings.ledBrightness}%, var(--ui-range-track) ${localSettings.ledBrightness}%, var(--ui-range-track) 100%)`,
+              }"
             />
           </div>
         </div>

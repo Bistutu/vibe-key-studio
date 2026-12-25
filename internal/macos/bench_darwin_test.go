@@ -119,6 +119,10 @@ func TestDarwinZeroLeak1000Calls(t *testing.T) {
 }
 
 func TestRound2CDarwinTISDroppedCallbackAndEditableAX(t *testing.T) {
+	// Force deterministic non-main-thread view so Go test scheduler placement on OS thread 0 cannot flake dispatch tests.
+	testIsMainThreadMode.Store(1)
+	defer testIsMainThreadMode.Store(0)
+
 	// 1. Dropped main-thread callback must NOT hang forever; returns context.Canceled promptly.
 	SetMainThreadDispatcher(func(_ func()) {
 		// Intentionally drop callback without running it (simulates quit teardown).
@@ -146,6 +150,17 @@ func TestRound2CDarwinTISDroppedCallbackAndEditableAX(t *testing.T) {
 	if err2 != context.DeadlineExceeded {
 		t.Fatalf("expected DeadlineExceeded on blocked dispatch, got %v", err2)
 	}
+
+	// 2b. When already on the main thread, runWithTISLock executes inline without re-entering the dispatcher.
+	testIsMainThreadMode.Store(2)
+	SetMainThreadDispatcher(func(_ func()) {
+		t.Error("dispatcher should not be invoked when already on main thread")
+	})
+	ranInline := false
+	if err3 := runWithTISLock(context.Background(), func() { ranInline = true }); err3 != nil || !ranInline {
+		t.Fatalf("expected inline execution on main thread, err=%v ranInline=%v", err3, ranInline)
+	}
+	testIsMainThreadMode.Store(0)
 
 	// 3. evaluateEditableAX trusts AXEditable=true for Electron contenteditable even when AXValue settable is false/unknown.
 	if !evaluateEditableAX("AXTextArea", "", true, true, false, true, false, false) {

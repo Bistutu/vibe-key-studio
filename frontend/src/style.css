@@ -22,8 +22,10 @@
   --ui-surface: #ffffff;
   --ui-paper: #ffffff;
   --ui-elevated: #ffffff;
+  --ui-thumb-bg: #ffffff;
   --ui-topbar: #f5f7fa;
   --ui-control: #eceff4;
+  --ui-range-track: rgba(23, 35, 53, 0.13);
   --ui-hover: rgba(29, 36, 41, 0.048);
   --ui-active-tint: rgba(50, 78, 120, 0.09);
   --ui-selection: rgba(50, 78, 120, 0.11);
@@ -175,8 +177,10 @@
   --ui-surface: #181d27;
   --ui-paper: #161b24;
   --ui-elevated: #1e2431;
+  --ui-thumb-bg: #283142;
   --ui-topbar: #141821;
   --ui-control: #131720;
+  --ui-range-track: rgba(255, 255, 255, 0.14);
   --ui-hover: rgba(232, 237, 244, 0.06);
   --ui-active-tint: rgba(122, 162, 227, 0.14);
   --ui-selection: rgba(122, 162, 227, 0.16);
@@ -208,8 +212,9 @@
     0 4px 14px rgba(0, 0, 0, 0.42),
     inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --ui-shadow-thumb:
-    0 0 0 0.5px rgba(255, 255, 255, 0.10),
-    0 1px 3px rgba(0, 0, 0, 0.45);
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
   --ui-shadow-menu:
     0 0 0 1px rgba(255, 255, 255, 0.10),
     0 12px 32px rgba(0, 0, 0, 0.58),
@@ -606,7 +611,7 @@ body {
   left: 2px;
   width: calc((100% - 4px) / var(--seg-count));
   border-radius: var(--r-xs);
-  background: var(--ui-surface);
+  background: var(--ui-thumb-bg);
   box-shadow: var(--ui-shadow-thumb);
   transform: translate3d(calc(var(--seg-index) * 100%), 0, 0);
   transition: transform var(--dur-base) var(--ease-out-quint);
@@ -686,8 +691,7 @@ body {
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: var(--ui-control);
-  box-shadow: inset 0 0 0 1px var(--ui-divider-subtle);
+  background: var(--ui-range-track);
   outline: none;
   cursor: pointer;
 }

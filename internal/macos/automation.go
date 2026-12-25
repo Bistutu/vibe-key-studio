@@ -58,6 +58,10 @@ var (
 	headlessMode          atomic.Bool
 	mainThreadDispatchMu  sync.RWMutex
 	mainThreadDispatchFn  func(func())
+	// testIsMainThreadMode overrides isMainThread() in unit tests so Go scheduler
+	// placement on OS thread 0 cannot flake main-thread dispatcher tests:
+	// 0 = real NSThread.isMainThread (default), 1 = force non-main, 2 = force main.
+	testIsMainThreadMode atomic.Int32
 )
 
 // SetHeadlessMode disables AppKit NSWorkspace caching (which requires a running main NSRunLoop)

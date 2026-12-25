@@ -20,6 +20,19 @@ func TestStudioService_Phase7FeaturesAndDirtyCheck(t *testing.T) {
 	svc, mockExec := newTestStudioService(t)
 	mockExec.InputSources = []string{"com.apple.keylayout.ABC", "com.bytedance.inputmethod.doubaoime.pinyin"}
 
+	// Wait for VirtualTransport's initial async startup telemetry (firmware/battery/online) to settle
+	// and flush any pending coalesced broadcast before asserting idle dirty-check silence.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		snap := svc.GetSnapshot()
+		if snap.Device.Connected && snap.Device.BodyOnline && snap.Device.BatteryLevel >= 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	svc.broadcastState()
+
 	// 1. Structural dirty-check must emit 0 broadcasts on identical state and bump Revision only on change.
 	var broadcasts atomic.Int64
 	unsub := SubscribeState(svc, func(StudioState) {

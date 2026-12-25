@@ -613,7 +613,7 @@ onUnmounted(() => {
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="pointer-events-none fixed bottom-3 right-3 z-50 rounded-[8px] bg-[var(--ui-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--ui-ink)]"
+        class="pointer-events-none fixed bottom-10 right-3.5 z-50 rounded-[8px] bg-[var(--ui-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--ui-ink)]"
         style="box-shadow: var(--ui-shadow-menu); transform-origin: bottom right;"
       >
         {{ toast }}

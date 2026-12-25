@@ -442,6 +442,8 @@ func TestRound2AMacOSRegressions(t *testing.T) {
 	SetHeadlessMode(prev)
 
 	if runtime.GOOS == "darwin" {
+		testIsMainThreadMode.Store(1)
+		defer testIsMainThreadMode.Store(0)
 		dispatched := false
 		SetMainThreadDispatcher(func(fn func()) {
 			dispatched = true

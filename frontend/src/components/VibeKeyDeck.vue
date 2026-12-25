@@ -1245,20 +1245,22 @@ onUnmounted(() => {
               data-testid="inspector-test-hold"
               :aria-pressed="realPTTHoldIdx === selectedSlot || pttActive"
               class="ui-pressable flex h-7 w-full items-center justify-center gap-1.5 rounded-[6px] text-[11.5px] font-medium select-none touch-none cursor-pointer"
-              :style="{
-                background:
-                  realPTTHoldIdx === selectedSlot || pttActive
-                    ? 'var(--ui-card-done)'
-                    : 'var(--ui-control)',
-                color:
-                  realPTTHoldIdx === selectedSlot || pttActive
-                    ? 'var(--ui-done)'
-                    : 'var(--ui-ink)',
-                boxShadow:
-                  realPTTHoldIdx === selectedSlot || pttActive
-                    ? '0 0 0 1px var(--ui-done)'
-                    : 'var(--ui-shadow-control)',
-              }"
+              :class="
+                realPTTHoldIdx === selectedSlot || pttActive
+                  ? ''
+                  : 'bg-[var(--ui-surface)] text-[var(--ui-ink)] hover:bg-[var(--ui-hover)]'
+              "
+              :style="
+                realPTTHoldIdx === selectedSlot || pttActive
+                  ? {
+                      background: 'var(--ui-card-done)',
+                      color: 'var(--ui-done)',
+                      boxShadow: '0 0 0 1px var(--ui-done)',
+                    }
+                  : {
+                      boxShadow: 'var(--ui-shadow-control)',
+                    }
+              "
               @pointerdown="onRealPTTDown(selectedSlot, $event)"
               @pointerup="onRealPTTUp(selectedSlot, $event)"
               @pointercancel="releaseRealPTT"
@@ -1276,7 +1278,14 @@ onUnmounted(() => {
                 </span>
                 松开结束实机说话
               </template>
-              <template v-else>按住实机测试说话</template>
+              <template v-else>
+                <svg class="h-[13px] w-[13px] shrink-0 opacity-75" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect x="7.5" y="3.25" width="5" height="8.5" rx="2.5" stroke="currentColor" stroke-width="1.5" />
+                  <path d="M5 9.75C5 12.5114 7.23858 14.75 10 14.75C12.7614 14.75 15 12.5114 15 9.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  <path d="M10 14.75V17.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+                <span>按住实机测试说话</span>
+              </template>
             </button>
 
             <div v-else class="flex items-center gap-1.5">
