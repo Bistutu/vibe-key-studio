@@ -383,9 +383,9 @@ function openQuickSelfCheck() {
           <!-- Meso Pill Search Bar -->
           <div class="relative">
             <svg
-              class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--p-text-3)]"
-              width="12"
-              height="12"
+              class="pointer-events-none absolute left-2.5 top-1/2 z-10 -translate-y-1/2 text-[var(--p-text-2)]"
+              width="13"
+              height="13"
               viewBox="0 0 14 14"
               fill="none"
               aria-hidden="true"
@@ -399,7 +399,7 @@ function openQuickSelfCheck() {
               type="search"
               placeholder="搜索"
               aria-label="搜索设置"
-              class="ui-input w-full pl-7 pr-2.5 text-[12px]"
+              class="ui-input ui-input-search w-full text-[12px]"
             />
           </div>
         </div>
@@ -414,10 +414,11 @@ function openQuickSelfCheck() {
             :class="currentRoute.kind === 'settings' && currentRoute.section === item.id ? 'is-active' : ''"
             @click="navigateTo({ kind: 'settings', section: item.id })"
           >
-            <!-- Clean Monochrome SF-Style Settings Icons -->
+            <!-- Crisp Meso Two-Slider Settings Glyph -->
             <svg v-if="item.id === 'general'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3" />
-              <path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              <path d="M2.5 5h3.3M9.8 5h3.7M2.5 11h7.3M13.2 11h.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              <circle cx="7.8" cy="5" r="1.9" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="11.5" cy="11" r="1.9" stroke="currentColor" stroke-width="1.3" />
             </svg>
             <svg v-else-if="item.id === 'voice'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <rect x="6" y="2.2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.3" />
@@ -627,13 +628,9 @@ function openQuickSelfCheck() {
               @click="navigateTo({ kind: 'settings', section: 'general' })"
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3" />
-                <path
-                  d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"
-                  stroke="currentColor"
-                  stroke-width="1.25"
-                  stroke-linecap="round"
-                />
+                <path d="M2.5 5h3.3M9.8 5h3.7M2.5 11h7.3M13.2 11h.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                <circle cx="7.8" cy="5" r="1.9" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="11.5" cy="11" r="1.9" stroke="currentColor" stroke-width="1.3" />
               </svg>
             </button>
             <button
@@ -713,11 +710,23 @@ function openQuickSelfCheck() {
             </svg>
           </button>
 
-          <span
-            data-testid="sheet-breadcrumb"
-            class="ml-1 truncate text-[13px] font-medium text-[var(--p-text)]"
-          >
-            {{ breadcrumbText }}
+          <span class="ml-1 flex min-w-0 items-center gap-1.5 text-[var(--p-text-2)]">
+            <svg v-if="currentRoute.kind === 'settings'" width="13" height="13" viewBox="0 0 16 16" fill="none" class="shrink-0" aria-hidden="true">
+              <path d="M2.5 5h3.3M9.8 5h3.7M2.5 11h7.3M13.2 11h.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              <circle cx="7.8" cy="5" r="1.9" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="11.5" cy="11" r="1.9" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+            <svg v-else-if="currentRoute.kind === 'device'" width="12" height="14" viewBox="0 0 14 16" fill="none" class="shrink-0" aria-hidden="true">
+              <rect x="3" y="1" width="8" height="14" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+              <circle cx="7" cy="5.5" r="1.6" stroke="currentColor" stroke-width="1.15" />
+              <path d="M5.4 9.5h3.2M5.4 11.6h3.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+            </svg>
+            <span
+              data-testid="sheet-breadcrumb"
+              class="truncate text-[13px] font-medium text-[var(--p-text)]"
+            >
+              {{ breadcrumbText }}
+            </span>
           </span>
         </div>
 

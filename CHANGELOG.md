@@ -4,6 +4,20 @@ All notable changes to **Vibe Key Studio** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-26
+
+### Changed & Added
+
+- **Meso-Inspired Native macOS 2-Pane Floating Sheet UI (`frontend/`, `.interface-design/system.md`)**:
+  - Re-architected the studio around a calm `880×620` (`760×540` min) 2-pane floating sheet shell (`#f4f4f3` / `#252627` collapsible monochrome sidebar + inset `14px` rounded main sheet with `< >` breadcrumb navigation, subtle `0.5px` sub-pixel rings, and Light/Dark parity).
+  - Upgraded native macOS controls to Apple system blue (`#1a7cff` / `#3d8bff`) `36×20px` switches, compact `⌃⌄` pop-up selects, borderless grouped settings cards, and GPU-only interruptible motion (`transform`/`opacity`, zero `transition-all`).
+  - Added the above-the-fold **Home Bento Dashboard** (time-aware greeting, vertical CNC AU05 showcase, active AI target card, live 24-hour tap & voice `UsageStats` histogram, and Apple Green battery ring) alongside dedicated **Device Studio**, **Recipes**, **Stats**, **AI App Profile**, and **Settings** sidebar views.
+  - Enforced zero-surprise product behavior: clicking any app in the `AI 应用` sidebar opens its in-app profile without focusing/popping external macOS windows (`POST /api/locked-target`), and clicking/holding the on-screen AU05 chassis runs pure virtual preview separate from explicit opt-in Inspector test triggers.
+- **Native macOS Window Material, Dragging, Dock Policy & CI Reliability (`main.go`, `internal/config/`, `internal/app/`, `.github/workflows/ci.yml`)**:
+  - Fixed real macOS `.app` titlebar dragging (`--app-region: drag` / `--app-region: no-drag` for `mygo@v0.11.1`) and switched to `TitleBarHidden` + `TrafficLightPosition {16, 16}` + fresh `StateKey: "main-v3-meso"` for clean native traffic-light placement without an invisible `NSToolbar` overlay.
+  - Added persisted **Window Style** (`素白 solid` / `玻璃 glass` / `通透 translucent` mapped to `VibrancyNone` / `VibrancyGlass` / `VibrancyHUD`) and **Hide Dock Icon on Close** (`关闭时隐藏程序坞图标`, switching `ActivationPolicyAccessory` on hide and `ActivationPolicyRegular` on show).
+  - Pinned `.github/workflows/ci.yml` `e2e` job to `ubuntu-24.04` (fixing Playwright Chromium installation on GitHub's `ubuntu-latest` Ubuntu 26.04 rollover) and updated `scripts/e2e-regression.mjs` for full Meso `880×620` & `760×540` coverage.
+
 ## [0.2.0] - 2026-12-25
 
 ### Changed & Added

@@ -436,8 +436,8 @@ const activeSlotLegend = computed(() => {
             <div
               class="ui-pressable flex flex-col gap-1 rounded-[8px] px-2 py-1.5 text-left cursor-pointer"
               :style="{
-                background: selectedSlot === 'knob' ? 'var(--p-canvas)' : 'transparent',
-                boxShadow: selectedSlot === 'knob' ? 'var(--p-bento-shadow)' : 'none',
+                background: selectedSlot === 'knob' ? 'var(--p-elevated)' : 'transparent',
+                boxShadow: selectedSlot === 'knob' ? 'var(--p-ring-strong)' : 'none',
               }"
               @click="onPreviewKnobPress"
             >
@@ -476,8 +476,8 @@ const activeSlotLegend = computed(() => {
                 :key="idx"
                 class="ui-pressable flex h-[48px] flex-col justify-center rounded-[8px] px-2 text-left cursor-pointer"
                 :style="{
-                  background: selectedSlot === `key${idx}` ? 'var(--p-canvas)' : 'transparent',
-                  boxShadow: selectedSlot === `key${idx}` ? 'var(--p-bento-shadow)' : 'none',
+                  background: selectedSlot === `key${idx}` ? 'var(--p-elevated)' : 'transparent',
+                  boxShadow: selectedSlot === `key${idx}` ? 'var(--p-ring-strong)' : 'none',
                 }"
                 @click="onPreviewKeyClick(idx)"
               >
@@ -497,7 +497,7 @@ const activeSlotLegend = computed(() => {
                     v-else
                     type="button"
                     :data-testid="`deck-key-${idx + 1}-long`"
-                    class="ui-pressable rounded-[4px] px-1 text-[9.5px] text-[var(--p-text-3)] hover:bg-[var(--p-field)] hover:text-[var(--p-text)]"
+                    class="ui-pressable rounded-[4px] px-1 text-[10px] font-medium text-[var(--p-text-2)] hover:bg-[var(--p-field)] hover:text-[var(--p-text)]"
                     @click.stop="previewKeyLong(idx)"
                   >
                     长按

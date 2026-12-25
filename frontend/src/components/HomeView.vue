@@ -57,7 +57,7 @@ const batterySubtitle = computed(() => {
   return d.charging ? "充电中" : "无线在线";
 });
 
-const ringCircumference = 2 * Math.PI * 25;
+const ringCircumference = 2 * Math.PI * 22;
 const ringOffset = computed(() => {
   const pct = batteryPercent.value / 100;
   return ringCircumference * (1 - pct);
@@ -69,10 +69,10 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-7 py-5" data-testid="home-view">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-3.5" data-testid="home-view">
     <div class="mx-auto flex max-w-[600px] flex-col items-center">
       <!-- Time-Aware Greeting (Meso Home Signature) -->
-      <div class="flex items-center gap-2 text-[20px] font-semibold tracking-[-0.02em] text-[var(--p-text)]">
+      <div class="flex items-center gap-2 text-[18px] font-semibold tracking-[-0.02em] text-[var(--p-text)]">
         <svg
           v-if="greeting.period === 'morning'"
           width="20"
@@ -122,8 +122,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         <span data-testid="home-greeting">{{ greeting.label }}</span>
       </div>
 
-      <!-- Centered Hero Vertical CNC AU05 Hardware -->
-      <div class="mt-5 flex flex-col items-center">
+      <!-- Centered Hero Vertical CNC AU05 Hardware (Sized so entire Bento fits above the fold at 880x620) -->
+      <div class="mt-2.5 flex flex-col items-center">
         <Au05Hardware
           mode="overview"
           :active-status="activeTarget?.status ?? 'idle'"
@@ -133,14 +133,14 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
 
         <button
           type="button"
-          class="ui-pressable mt-3.5 flex flex-col items-center rounded-[10px] px-3 py-1 hover:bg-[var(--p-hover)]"
+          class="ui-pressable mt-2 flex flex-col items-center rounded-[10px] px-3 py-0.5 hover:bg-[var(--p-hover)]"
           data-testid="home-open-device-btn"
           @click="emit('openDevice')"
         >
-          <span class="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--p-text)]">
+          <span class="text-[13px] font-semibold tracking-[-0.01em] text-[var(--p-text)]">
             AU05 Vibe Key
           </span>
-          <span class="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--p-text-2)] tabular-nums">
+          <span class="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--p-text-2)] tabular-nums">
             <svg width="14" height="10" viewBox="0 0 16 10" fill="none" aria-hidden="true">
               <rect x="0.75" y="1" width="12.5" height="8" rx="2" stroke="currentColor" stroke-width="1.2" />
               <rect
@@ -158,10 +158,10 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         </button>
       </div>
 
-      <!-- Apple Bento Grid -->
-      <div class="mt-5 grid w-full grid-cols-12 gap-3.5">
+      <!-- Apple Bento Grid (100% Above the Fold at 880x620) -->
+      <div class="mt-3.5 grid w-full grid-cols-12 gap-2.5">
         <!-- Bento Row 1: Active AI App + Auto-Follow Switch -->
-        <div class="meso-bento col-span-12 flex items-center justify-between gap-4 px-4 py-3.5">
+        <div class="meso-bento col-span-12 flex items-center justify-between gap-4 px-3.5 py-2.5">
           <button
             v-if="activeTarget"
             type="button"
@@ -212,17 +212,17 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         <!-- Bento Row 2 Left: Today's Taps & Voice + 24h Histogram (Meso Signature Card) -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col justify-between p-4 text-left sm:col-span-8"
+          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-3 text-left sm:col-span-8"
           data-testid="home-stats-card"
           @click="emit('openStats')"
         >
           <div class="flex items-start justify-between gap-2">
             <div>
-              <div class="text-[12px] font-medium text-[var(--p-text-2)]">今日点按</div>
+              <div class="text-[11.5px] font-medium text-[var(--p-text-2)]">今日点按</div>
               <div class="mt-1 flex items-baseline gap-2">
                 <span
                   data-testid="home-today-taps"
-                  class="text-[26px] font-semibold leading-none tracking-[-0.025em] text-[var(--p-text)] tabular-nums"
+                  class="text-[22px] font-semibold leading-none tracking-[-0.025em] text-[var(--p-text)] tabular-nums"
                 >
                   {{ usageStats.todayTaps }}
                 </span>
@@ -238,8 +238,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
 
           <!-- 24-Slot Hourly Activity Bar Chart -->
-          <div class="mt-4">
-            <div class="flex h-[52px] items-end gap-[3px]">
+          <div class="mt-2.5">
+            <div class="flex h-[42px] items-end gap-[3px]">
               <div
                 v-for="(val, hour) in usageStats.hourlyActivity"
                 :key="hour"
@@ -249,7 +249,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
                 <div
                   class="w-full rounded-[2px]"
                   :style="{
-                    height: val > 0 ? `${Math.max(14, Math.round((val / maxHourCount) * 100))}%` : '3px',
+                    height: val > 0 ? `${Math.max(16, Math.round((val / maxHourCount) * 100))}%` : '3px',
                     backgroundColor:
                       val > 0
                         ? hour % 3 === 0
@@ -261,7 +261,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
                 />
               </div>
             </div>
-            <div class="mt-1.5 flex items-center justify-between text-[10px] text-[var(--p-text-3)] tabular-nums">
+            <div class="mt-1 flex items-center justify-between text-[10px] text-[var(--p-text-3)] tabular-nums">
               <span>0</span>
               <span>12</span>
               <span>24</span>
@@ -272,31 +272,31 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         <!-- Bento Row 2 Right: Circular Battery Ring (Meso Signature Card) -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between p-4 text-center sm:col-span-4"
+          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-3 text-center sm:col-span-4"
           data-testid="home-battery-card"
           @click="emit('openDevice')"
         >
-          <div class="w-full text-left text-[12px] font-medium text-[var(--p-text-2)]">
+          <div class="w-full text-left text-[11.5px] font-medium text-[var(--p-text-2)]">
             AU05 电池
           </div>
 
-          <div class="relative my-2 flex h-[64px] w-[64px] items-center justify-center">
-            <svg width="64" height="64" viewBox="0 0 64 64" class="-rotate-90" aria-hidden="true">
+          <div class="relative my-1 flex h-[54px] w-[54px] items-center justify-center">
+            <svg width="54" height="54" viewBox="0 0 54 54" class="-rotate-90" aria-hidden="true">
               <circle
-                cx="32"
-                cy="32"
-                r="25"
+                cx="27"
+                cy="27"
+                r="22"
                 fill="none"
                 stroke="var(--p-field-hover)"
-                stroke-width="5"
+                stroke-width="4.5"
               />
               <circle
-                cx="32"
-                cy="32"
-                r="25"
+                cx="27"
+                cy="27"
+                r="22"
                 fill="none"
                 :stroke="state.device.connected ? 'var(--p-green)' : 'var(--p-text-3)'"
-                stroke-width="5"
+                stroke-width="4.5"
                 stroke-linecap="round"
                 :stroke-dasharray="ringCircumference"
                 :stroke-dashoffset="ringOffset"
@@ -305,8 +305,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
             <!-- Miniature vertical AU05 glyph inside ring -->
             <svg
               class="absolute text-[var(--p-text)]"
-              width="14"
-              height="24"
+              width="12"
+              height="20"
               viewBox="0 0 14 24"
               fill="none"
               aria-hidden="true"
@@ -322,7 +322,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           <div>
             <div
               data-testid="home-battery-percent"
-              class="text-[15px] font-semibold text-[var(--p-text)] tabular-nums"
+              class="text-[14px] font-semibold leading-tight text-[var(--p-text)] tabular-nums"
             >
               {{ batteryLabel }}
             </div>

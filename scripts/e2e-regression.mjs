@@ -664,7 +664,10 @@ async function main() {
 
     await driver.click("theme-light");
     await driver.waitExpr('document.documentElement.dataset.theme === "light"');
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "01-settings-light.png"));
+    if (screenshotDir) {
+      await driver.sleep(260);
+      await driver.screenshot(path.join(screenshotDir, "01-settings-light.png"));
+    }
 
     await driver.click("window-style-glass");
     await driver.waitExpr('document.documentElement.dataset.windowStyle === "glass"');
@@ -693,7 +696,10 @@ async function main() {
     await driver.waitVisible("settings-view");
     await driver.click("theme-dark");
     await driver.waitExpr('document.documentElement.dataset.theme === "dark"');
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "03-settings-dark.png"));
+    if (screenshotDir) {
+      await driver.sleep(260);
+      await driver.screenshot(path.join(screenshotDir, "03-settings-dark.png"));
+    }
 
     await driver.click("settings-back-btn");
     await driver.waitVisible("home-view");

@@ -516,6 +516,10 @@ body {
   transition: background-color var(--dur-instant) var(--ease-out-quart);
 }
 
+.ui-input-search {
+  padding-left: 28px;
+}
+
 .ui-input::placeholder {
   color: var(--p-text-3);
 }
@@ -694,7 +698,7 @@ body {
   background: var(--p-thumb-bg);
   box-shadow: var(--p-thumb-shadow);
   transform: translate3d(calc(var(--seg-index) * 100%), 0, 0);
-  transition: transform var(--dur-base) var(--ease-meso);
+  transition: transform 150ms var(--ease-meso);
   pointer-events: none;
 }
 

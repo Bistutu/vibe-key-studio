@@ -277,8 +277,34 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-chassis {
-  width: 94px;
-  height: 302px;
+  width: 72px;
+  height: 214px;
+  padding: 7px 0 8px;
+  border-radius: 15px;
+}
+
+.is-overview .au05-head {
+  gap: 5px;
+  padding: 0 9px;
+}
+
+.is-overview .au05-brand-engrave {
+  font-size: 6.5px;
+  letter-spacing: 0.12em;
+}
+
+.is-overview .au05-led {
+  width: 4.5px;
+  height: 4.5px;
+}
+
+.is-overview .au05-grille {
+  gap: 3.5px;
+}
+
+.is-overview .au05-grille-slot {
+  width: 2.5px;
+  height: 10px;
 }
 
 /* Head: Engraving + LED + 6 Vertical Mic Slots */
@@ -340,8 +366,8 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-knob-zone {
-  width: 76px;
-  height: 76px;
+  width: 54px;
+  height: 54px;
 }
 
 .au05-knob-arc {
@@ -379,8 +405,13 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-knob {
-  width: 72px;
-  height: 72px;
+  width: 50px;
+  height: 50px;
+}
+
+.is-overview .au05-knob-rotor {
+  width: 40px;
+  height: 40px;
 }
 
 .au05-knob.is-static {
@@ -431,7 +462,10 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-keywell {
-  width: 58px;
+  width: 42px;
+  padding: 2.5px;
+  border-radius: 9px;
+  gap: 3px;
 }
 
 .au05-keycap {
@@ -453,8 +487,19 @@ onUnmounted(() => {
 }
 
 .is-overview .au05-keycap {
-  width: 52px;
-  height: 50px;
+  width: 37px;
+  height: 34px;
+  padding: 3px;
+  border-radius: 6.5px;
+}
+
+.is-overview .au05-keycap-dish {
+  border-radius: 3.5px;
+}
+
+.is-overview .au05-keycap-dish svg {
+  width: 13px;
+  height: 13px;
 }
 
 .au05-keycap.is-static {
