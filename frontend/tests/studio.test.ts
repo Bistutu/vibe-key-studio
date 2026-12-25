@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  computeUsageStatsClient,
   formatCompactDeviceBadge,
   formatDeviceStatusPill,
   formatHumanActivity,
+  formatShortcutGlyphs,
   formatSidebarBattery,
   formatTriggerKeys,
   formatVirtualPreview,
+  getTimeGreeting,
   resolveKeyPreviewClient,
   resolveLayerPreviews,
   shouldApplyRevision,
@@ -242,5 +245,92 @@ describe("studioHelpers", () => {
       }),
       "预览 · 顺时针旋转将执行「下滚」"
     );
+  });
+
+  it("computes time-aware greeting, 24-hour usage histogram, and macOS shortcut glyphs", () => {
+    assert.deepEqual(getTimeGreeting(new Date(2026, 11, 26, 8, 30)), {
+      period: "morning",
+      label: "早上好",
+    });
+    assert.deepEqual(getTimeGreeting(new Date(2026, 11, 26, 14, 15)), {
+      period: "afternoon",
+      label: "下午好",
+    });
+    assert.deepEqual(getTimeGreeting(new Date(2026, 11, 26, 22, 0)), {
+      period: "evening",
+      label: "晚上好",
+    });
+
+    const refNow = new Date(2026, 11, 26, 15, 0, 0);
+    const entries: ActivityEntry[] = [
+      {
+        id: "u1",
+        timestamp: new Date(2026, 11, 26, 10, 5, 0).toISOString(),
+        source: "hardware",
+        control: "key1",
+        gesture: "ptt_stop",
+        layerIndex: 0,
+        targetId: "antigravity",
+        targetName: "Antigravity",
+        actionId: "push_to_talk",
+        actionLabel: "按住说话",
+        ok: true,
+        message: "ok",
+      },
+      {
+        id: "u2",
+        timestamp: new Date(2026, 11, 26, 14, 20, 0).toISOString(),
+        source: "simulator",
+        control: "Key 2",
+        gesture: "短按",
+        layerIndex: 0,
+        targetId: "antigravity",
+        targetName: "Antigravity",
+        actionId: "send",
+        actionLabel: "发送消息",
+        ok: true,
+        message: "ok",
+      },
+      {
+        id: "u3",
+        timestamp: new Date(2026, 11, 26, 14, 25, 0).toISOString(),
+        source: "hook",
+        control: "Hook",
+        gesture: "PreToolUse",
+        layerIndex: 0,
+        targetId: "codex",
+        targetName: "Codex",
+        actionId: "approve",
+        actionLabel: "状态更新",
+        ok: true,
+        message: "ignored hook",
+      },
+      {
+        id: "u4",
+        timestamp: new Date(2026, 11, 25, 9, 0, 0).toISOString(),
+        source: "hardware",
+        control: "Key 2",
+        gesture: "短按",
+        layerIndex: 0,
+        targetId: "codex",
+        targetName: "Codex",
+        actionId: "send",
+        actionLabel: "发送消息",
+        ok: true,
+        message: "yesterday",
+      },
+    ];
+
+    const stats = computeUsageStatsClient(entries, refNow);
+    assert.equal(stats.todayTaps, 2);
+    assert.equal(stats.todayVoice, 1);
+    assert.equal(stats.totalActions, 3);
+    assert.equal(stats.hourlyActivity.length, 24);
+    assert.equal(stats.hourlyActivity[10], 1);
+    assert.equal(stats.hourlyActivity[14], 1);
+
+    assert.equal(formatShortcutGlyphs(["cmd", "shift", "o"]), "⌘ ⇧ O");
+    assert.equal(formatShortcutGlyphs(["opt", "return"]), "⌥ ↩");
+    assert.equal(formatShortcutGlyphs([]), "—");
   });
 });

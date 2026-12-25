@@ -2,161 +2,142 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* ============================================================================
-   Vibe Key Studio — Design Engineering System (.interface-design/system.md)
-   Weave Calm Paper & Steel Blue × macOS Sequoia × Emil Kowalski / Rauno Motion
-   - 4-Tier Surfaces + Multi-Layer Soft Shadows + Alpha Hairline Rings
-   - Concentric Border-Radius Math (R_outer = R_inner + padding)
-   - GPU-Only Interruptible Motion (transform / opacity / clip-path, <= 240ms)
-   - Zero transition-all, Zero box-shadow/blur hot loops, Zero font-weight shift
+   Vibe Key Studio v0.3.0 — Meso × Native macOS Sequoia Design System
+   - Calibrated Meso --p-* neutral palette + Apple System Accent
+   - Floating Inset Sheet architecture (14px outer sheet / 12px grouped cards)
+   - Sub-pixel 0.5px rings (ZERO heavy wireframe borders)
+   - MyGo native drag regions (--app-region: drag / no-drag)
+   - 100% GPU-composited interruptible motion (transform / opacity / clip-path)
    ============================================================================ */
 
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
-  --ui-font: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Noto Sans CJK SC", system-ui, sans-serif;
+  --ui-font: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Noto Sans CJK SC", system-ui, sans-serif;
   --ui-mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
 
-  /* 4-Tier Surface Hierarchy */
-  --ui-sidebar: #f2f4f7;
-  --ui-canvas: #f7f8fa;
-  --ui-surface: #ffffff;
-  --ui-paper: #ffffff;
-  --ui-elevated: #ffffff;
-  --ui-thumb-bg: #ffffff;
-  --ui-topbar: #f5f7fa;
-  --ui-control: #eceff4;
-  --ui-range-track: rgba(23, 35, 53, 0.13);
-  --ui-hover: rgba(29, 36, 41, 0.048);
-  --ui-active-tint: rgba(50, 78, 120, 0.09);
-  --ui-selection: rgba(50, 78, 120, 0.11);
+  /* Meso Calibrated Neutral Surfaces */
+  --p-chrome: #f4f4f3;
+  --p-canvas: #ffffff;
+  --p-card: #f7f7f7;
+  --p-card-bento: #ffffff;
+  --p-elevated: #ffffff;
+  --p-thumb-bg: #ffffff;
+  --p-text: #1a1a1a;
+  --p-text-2: #6b6b6b;
+  --p-text-3: #9e9e9e;
+  --p-line: rgba(0, 0, 0, 0.085);
+  --p-line-subtle: rgba(0, 0, 0, 0.055);
+  --p-field: rgba(0, 0, 0, 0.047);
+  --p-field-hover: rgba(0, 0, 0, 0.075);
+  --p-picked: rgba(0, 0, 0, 0.075);
+  --p-hover: rgba(0, 0, 0, 0.042);
+  --p-scrollbar: rgba(0, 0, 0, 0.18);
+  --p-scrim: rgba(0, 0, 0, 0.24);
 
-  /* Structural Dividers ONLY */
-  --ui-divider: rgba(23, 35, 53, 0.085);
-  --ui-divider-subtle: rgba(23, 35, 53, 0.055);
-  --ui-line: rgba(23, 35, 53, 0.10);
-  --ui-line-subtle: rgba(23, 35, 53, 0.06);
-  --ui-scrollbar: rgba(29, 36, 41, 0.22);
-  --ui-scrim: rgba(18, 28, 44, 0.26);
-
-  /* Multi-Layer Soft Shadows + Alpha Hairline Rings */
-  --ui-ring: 0 0 0 1px rgba(23, 35, 53, 0.085);
-  --ui-ring-hover: 0 0 0 1px rgba(50, 78, 120, 0.24);
-  --ui-ring-brand: 0 0 0 1.5px rgba(50, 78, 120, 0.72);
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-
-  --ui-shadow-control:
-    0 0 0 1px rgba(23, 35, 53, 0.09),
-    0 1px 1px rgba(23, 35, 53, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --ui-shadow-card:
-    0 0 0 1px rgba(23, 35, 53, 0.068),
-    0 1px 2px rgba(23, 35, 53, 0.04),
-    0 3px 8px rgba(23, 35, 53, 0.03);
-  --ui-shadow-card-hover:
-    0 0 0 1px rgba(50, 78, 120, 0.18),
-    0 2px 5px rgba(23, 35, 53, 0.06),
-    0 8px 18px rgba(23, 35, 53, 0.05);
-  --ui-shadow-thumb:
-    0 0 0 0.5px rgba(23, 35, 53, 0.06),
-    0 1px 2px rgba(23, 35, 53, 0.09),
-    0 0.5px 1px rgba(23, 35, 53, 0.06);
-  --ui-shadow-menu:
-    0 0 0 1px rgba(23, 35, 53, 0.085),
-    0 8px 22px rgba(23, 35, 53, 0.12),
-    0 2px 5px rgba(23, 35, 53, 0.06);
-  --ui-shadow-dialog:
-    0 0 0 1px rgba(23, 35, 53, 0.09),
-    0 20px 54px rgba(23, 35, 53, 0.20),
-    0 4px 12px rgba(23, 35, 53, 0.08);
-  --ui-shadow-primary:
-    0 1px 2px rgba(24, 42, 70, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
-
-  /* Stage Backdrop */
-  --studio-stage-bg: radial-gradient(ellipse 74% 68% at 34% 48%, #f1f4f9 0%, #f7f9fc 55%, #ffffff 100%);
-  --studio-grid-dot: rgba(50, 78, 120, 0.075);
-
-  /* Ink & Weave Steel Blue Brand */
-  --ui-ink: #1d2429;
-  --ui-ink-secondary: #3b4650;
-  --ui-muted: #5e6a75;
-  --ui-brand: #324e78;
-  --ui-brand-strong: #263d60;
-  --ui-brand-thread: #8171b2;
-  --ui-brand-wash: #edf2fb;
-  --ui-on-brand: #ffffff;
-  --ui-focus: #5f82b5;
+  /* Meso / Apple System Accents */
+  --p-accent: #1a7cff;
+  --p-accent-strong: #0d6efd;
+  --p-accent-soft: #e8f1ff;
+  --p-on-accent: #ffffff;
+  --p-purple: #9b51e0;
+  --p-purple-soft: rgba(155, 81, 224, 0.12);
+  --p-green: #1f9d46;
+  --p-green-soft: #e9f8ee;
+  --p-red: #e5484d;
+  --p-red-soft: #fdeeee;
+  --p-gold: #d99a1e;
+  --p-gold-soft: #fdf5e4;
+  --p-neutral-soft: rgba(0, 0, 0, 0.055);
 
   /* Switch */
-  --ui-switch-track: #cfd7e1;
-  --ui-switch-thumb: #ffffff;
-  --ui-switch-shadow: 0 1px 2.5px rgba(18, 30, 48, 0.24), 0 0 0 0.5px rgba(18, 30, 48, 0.06);
+  --p-switch-off: #d6d6da;
+  --p-switch-thumb: #ffffff;
+  --p-switch-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
 
-  /* Semantic Status (Weave Soft-Tinted Palette) */
-  --ui-todo: #5d6770;
-  --ui-card-todo: #f1f3f6;
-  --ui-doing: #1d63b8;
-  --ui-card-doing: #e8f2fd;
-  --ui-waiting: #946113;
-  --ui-card-waiting: #fdf6e9;
-  --ui-review: #67509d;
-  --ui-card-review: #f6f3fb;
-  --ui-done: #226f48;
-  --ui-card-done: #ebf7ef;
-  --ui-blocked: #b54333;
-  --ui-card-blocked: #fdf1ef;
-  --ui-warn-border: rgba(148, 97, 19, 0.26);
+  /* Signature Meso Sub-Pixel Rings & Layered Soft Shadows */
+  --p-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.085);
+  --p-ring-strong: 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+  --p-ring-accent: 0 0 0 1.5px rgba(26, 124, 255, 0.72);
+  --p-sheet-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.045),
+    0 0 0 0.5px rgba(0, 0, 0, 0.075);
+  --p-bento-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.038),
+    0 0 0 0.5px rgba(0, 0, 0, 0.075);
+  --p-bento-hover-shadow:
+    0 4px 12px rgba(0, 0, 0, 0.06),
+    0 0 0 0.5px rgba(0, 0, 0, 0.11);
+  --p-thumb-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.09),
+    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --p-menu-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.13),
+    0 2px 6px rgba(0, 0, 0, 0.06),
+    0 0 0 0.5px rgba(0, 0, 0, 0.09);
+  --p-dialog-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.18),
+    0 4px 14px rgba(0, 0, 0, 0.08),
+    0 0 0 0.5px rgba(0, 0, 0, 0.10);
 
-  /* Soft Ambient Stage Halo Tints (Pure Radial Stops, Zero filter:blur) */
-  --aura-idle: rgba(50, 78, 120, 0.10);
-  --aura-doing: rgba(29, 99, 184, 0.16);
-  --aura-waiting: rgba(200, 138, 34, 0.17);
-  --aura-done: rgba(34, 111, 72, 0.19);
-  --aura-blocked: rgba(181, 67, 51, 0.16);
+  /* Compatibility Aliases */
+  --ui-ink: var(--p-text);
+  --ui-muted: var(--p-text-2);
+  --ui-brand: var(--p-accent);
+  --ui-on-brand: var(--p-on-accent);
+  --ui-focus: var(--p-accent);
+  --ui-surface: var(--p-canvas);
+  --ui-elevated: var(--p-elevated);
+  --ui-divider: var(--p-line);
+  --ui-divider-subtle: var(--p-line-subtle);
+  --ui-scrim: var(--p-scrim);
+  --ui-shadow-control: var(--p-ring);
+  --ui-shadow-menu: var(--p-menu-shadow);
+  --ui-shadow-dialog: var(--p-dialog-shadow);
+  --ui-card-blocked: var(--p-red-soft);
+  --ui-blocked: var(--p-red);
 
   /* AU05 Hardware — CNC Machined Silver Aluminum + Warm Ivory Keycaps */
-  --hw-alu-top: #eef1f5;
-  --hw-alu-mid: #e1e6ed;
-  --hw-alu-bot: #d3dae3;
+  --hw-alu-top: #f2f3f5;
+  --hw-alu-mid: #e6e8ec;
+  --hw-alu-bot: #d8dce2;
   --hw-alu-shadow:
-    0 14px 30px rgba(24, 38, 60, 0.13),
-    0 3px 8px rgba(24, 38, 60, 0.08),
-    0 0 0 1px rgba(24, 38, 60, 0.09),
+    0 16px 34px rgba(0, 0, 0, 0.10),
+    0 3px 8px rgba(0, 0, 0, 0.06),
+    0 0 0 0.5px rgba(0, 0, 0, 0.11),
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -1px 0 rgba(120, 134, 150, 0.28);
-  --hw-engrave: #687482;
-  --hw-grille-slot: #262c35;
+    inset 0 -1px 0 rgba(0, 0, 0, 0.08);
+  --hw-engrave: #767c84;
+  --hw-grille-slot: #2a2d33;
   --hw-grille-edge: rgba(255, 255, 255, 0.72);
-  --hw-knob-ring: rgba(140, 154, 170, 0.52);
-  --hw-knob-face: conic-gradient(from 20deg, #f3f6f9 0deg, #dde3eb 65deg, #f9fbfd 140deg, #d3dae4 225deg, #f0f3f7 305deg, #f3f6f9 360deg);
+  --hw-knob-ring: rgba(0, 0, 0, 0.13);
+  --hw-knob-face: conic-gradient(from 20deg, #f5f6f8 0deg, #e0e3e8 65deg, #fbfcfd 140deg, #d7dbe2 225deg, #f1f3f6 305deg, #f5f6f8 360deg);
   --hw-knob-shadow:
-    0 4px 10px rgba(24, 38, 60, 0.16),
-    0 1px 2px rgba(24, 38, 60, 0.10),
-    inset 0 1px 1px rgba(255, 255, 255, 0.95);
-  --hw-knob-tick: #596573;
-  --hw-keywell-bg: #515a66;
-  --hw-keycap-bg: #f6f1e8;
-  --hw-keycap-dish: linear-gradient(155deg, #fcf9f4 0%, #f2ece1 55%, #e8e0d2 100%);
-  --hw-keycap-border: rgba(164, 152, 134, 0.48);
+    0 4px 10px rgba(0, 0, 0, 0.12),
+    0 1px 2px rgba(0, 0, 0, 0.08),
+    inset 0 1px 1px rgba(255, 255, 255, 0.96);
+  --hw-knob-tick: #60666f;
+  --hw-keywell-bg: #545961;
+  --hw-keycap-bg: #f7f3ec;
+  --hw-keycap-dish: linear-gradient(155deg, #fcfaf6 0%, #f3eee5 55%, #eae3d8 100%);
+  --hw-keycap-border: rgba(0, 0, 0, 0.10);
   --hw-keycap-shadow:
-    0 2px 0 #c2b8aa,
-    0 2.5px 4px rgba(31, 38, 43, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.90);
-  --hw-keycap-press-tint: rgba(24, 36, 52, 0.09);
-  --hw-keycap-ink: #383633;
-  --hw-key-selected-bg: #f3f7fe;
-  --hw-chip-bg: #edf1f6;
-  --hw-chip-ink: #46535e;
+    0 2px 0 #c6beb2,
+    0 2.5px 4px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --hw-keycap-press-tint: rgba(0, 0, 0, 0.08);
+  --hw-keycap-ink: #2c2c2e;
 
-  /* Concentric Radius Scale */
+  /* Concentric Radius Tokens */
   --r-xs: 4px;
-  --r-sm: 6px;
+  --r-sm: 7px;
   --r-md: 8px;
-  --r-card: 10px;
-  --r-panel: 14px;
-  --r-chassis: 16px;
+  --r-card: 12px;
+  --r-sheet: 14px;
+  --r-chassis: 18px;
 
-  /* Emil Kowalski / Rauno Motion Grammar */
+  /* Meso + Emil Kowalski Motion Grammar */
+  --ease-meso: cubic-bezier(0.2, 0.7, 0.2, 1);
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
@@ -165,143 +146,122 @@
   --dur-micro: 120ms;
   --dur-fast: 160ms;
   --dur-base: 200ms;
-  --dur-view: 220ms;
+  --dur-view: 210ms;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* 4-Tier Surface Hierarchy (Weave Calm Graphite) */
-  --ui-sidebar: #12151c;
-  --ui-canvas: #0f1218;
-  --ui-surface: #181d27;
-  --ui-paper: #161b24;
-  --ui-elevated: #1e2431;
-  --ui-thumb-bg: #283142;
-  --ui-topbar: #141821;
-  --ui-control: #131720;
-  --ui-range-track: rgba(255, 255, 255, 0.14);
-  --ui-hover: rgba(232, 237, 244, 0.06);
-  --ui-active-tint: rgba(122, 162, 227, 0.14);
-  --ui-selection: rgba(122, 162, 227, 0.16);
+  /* Meso Calibrated Dark Surfaces */
+  --p-chrome: #252627;
+  --p-canvas: #1c1c1e;
+  --p-card: rgba(255, 255, 255, 0.05);
+  --p-card-bento: #242427;
+  --p-elevated: #28282c;
+  --p-thumb-bg: #3e3e42;
+  --p-text: #f2f2f2;
+  --p-text-2: #a1a1a6;
+  --p-text-3: #6e6e73;
+  --p-line: rgba(255, 255, 255, 0.095);
+  --p-line-subtle: rgba(255, 255, 255, 0.06);
+  --p-field: rgba(255, 255, 255, 0.065);
+  --p-field-hover: rgba(255, 255, 255, 0.105);
+  --p-picked: rgba(255, 255, 255, 0.10);
+  --p-hover: rgba(255, 255, 255, 0.06);
+  --p-scrollbar: rgba(255, 255, 255, 0.20);
+  --p-scrim: rgba(0, 0, 0, 0.60);
 
-  /* Structural Dividers ONLY */
-  --ui-divider: rgba(255, 255, 255, 0.08);
-  --ui-divider-subtle: rgba(255, 255, 255, 0.05);
-  --ui-line: rgba(255, 255, 255, 0.09);
-  --ui-line-subtle: rgba(255, 255, 255, 0.055);
-  --ui-scrollbar: rgba(232, 237, 244, 0.22);
-  --ui-scrim: rgba(4, 6, 10, 0.72);
-
-  /* Multi-Layer Dark Shadows + Specular Edge Rings */
-  --ui-ring: 0 0 0 1px rgba(255, 255, 255, 0.085);
-  --ui-ring-hover: 0 0 0 1px rgba(122, 162, 227, 0.32);
-  --ui-ring-brand: 0 0 0 1.5px rgba(122, 162, 227, 0.75);
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-
-  --ui-shadow-control:
-    0 0 0 1px rgba(255, 255, 255, 0.09),
-    0 1px 2px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --ui-shadow-card:
-    0 0 0 1px rgba(255, 255, 255, 0.075),
-    0 2px 6px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  --ui-shadow-card-hover:
-    0 0 0 1px rgba(122, 162, 227, 0.26),
-    0 4px 14px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  --ui-shadow-thumb:
-    0 0 0 0.5px rgba(255, 255, 255, 0.12),
-    0 1px 3px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.10);
-  --ui-shadow-menu:
-    0 0 0 1px rgba(255, 255, 255, 0.10),
-    0 12px 32px rgba(0, 0, 0, 0.58),
-    0 2px 8px rgba(0, 0, 0, 0.38);
-  --ui-shadow-dialog:
-    0 0 0 1px rgba(255, 255, 255, 0.11),
-    0 24px 64px rgba(0, 0, 0, 0.68),
-    0 4px 14px rgba(0, 0, 0, 0.44);
-  --ui-shadow-primary:
-    0 1px 3px rgba(0, 0, 0, 0.44),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
-
-  /* Stage Backdrop */
-  --studio-stage-bg: radial-gradient(ellipse 74% 68% at 34% 48%, #181f2c 0%, #131720 55%, #101319 100%);
-  --studio-grid-dot: rgba(148, 163, 184, 0.085);
-
-  /* Ink & Brand */
-  --ui-ink: #e8edf4;
-  --ui-ink-secondary: #c6d0de;
-  --ui-muted: #8f9eb3;
-  --ui-brand: #7aa2e3;
-  --ui-brand-strong: #93b5ec;
-  --ui-brand-thread: #a899d6;
-  --ui-brand-wash: #1d293f;
-  --ui-on-brand: #0e1521;
-  --ui-focus: #7aa2e3;
+  /* Dark Accents */
+  --p-accent: #3d8bff;
+  --p-accent-strong: #589dff;
+  --p-accent-soft: #1d2a40;
+  --p-on-accent: #ffffff;
+  --p-purple: #bf7af0;
+  --p-purple-soft: rgba(191, 122, 240, 0.18);
+  --p-green: #4cc36a;
+  --p-green-soft: rgba(76, 195, 106, 0.16);
+  --p-red: #ff6369;
+  --p-red-soft: rgba(255, 99, 105, 0.17);
+  --p-gold: #e8b341;
+  --p-gold-soft: rgba(232, 179, 65, 0.17);
+  --p-neutral-soft: rgba(255, 255, 255, 0.08);
 
   /* Switch */
-  --ui-switch-track: #303a4b;
-  --ui-switch-thumb: #f1f5f9;
-  --ui-switch-shadow: 0 1px 3px rgba(0, 0, 0, 0.48);
+  --p-switch-off: #3c3c40;
+  --p-switch-thumb: #ffffff;
+  --p-switch-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 
-  /* Semantic Status (Dark Desaturated) */
-  --ui-todo: #9aa5b4;
-  --ui-card-todo: #1f2531;
-  --ui-doing: #6cb4ff;
-  --ui-card-doing: rgba(29, 99, 184, 0.22);
-  --ui-waiting: #e2b15c;
-  --ui-card-waiting: rgba(200, 138, 34, 0.18);
-  --ui-review: #b69ee6;
-  --ui-card-review: rgba(129, 113, 178, 0.20);
-  --ui-done: #6ec498;
-  --ui-card-done: rgba(38, 116, 76, 0.22);
-  --ui-blocked: #ea8679;
-  --ui-card-blocked: rgba(181, 67, 51, 0.22);
-  --ui-warn-border: rgba(226, 177, 92, 0.30);
-
-  /* Ambient Stage Halo Tints (Dark) */
-  --aura-idle: rgba(122, 162, 227, 0.14);
-  --aura-doing: rgba(108, 180, 255, 0.20);
-  --aura-waiting: rgba(226, 177, 92, 0.20);
-  --aura-done: rgba(110, 196, 152, 0.23);
-  --aura-blocked: rgba(234, 134, 121, 0.18);
-
-  /* AU05 Hardware — Anodized Space-Gray Titanium + Matte Slate Keycaps */
-  --hw-alu-top: #323b4c;
-  --hw-alu-mid: #252d3b;
-  --hw-alu-bot: #1b212d;
-  --hw-alu-shadow:
-    0 18px 38px rgba(0, 0, 0, 0.54),
-    0 4px 10px rgba(0, 0, 0, 0.36),
-    0 0 0 1px rgba(255, 255, 255, 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.52);
-  --hw-engrave: #8a99b0;
-  --hw-grille-slot: #0b0e14;
-  --hw-grille-edge: rgba(255, 255, 255, 0.07);
-  --hw-knob-ring: rgba(255, 255, 255, 0.14);
-  --hw-knob-face: conic-gradient(from 20deg, #364053 0deg, #272f3f 65deg, #404b60 140deg, #202735 225deg, #343e51 305deg, #364053 360deg);
-  --hw-knob-shadow:
-    0 5px 14px rgba(0, 0, 0, 0.52),
+  /* Signature Sub-Pixel Dark Rings */
+  --p-ring: 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --p-ring-strong: 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+  --p-ring-accent: 0 0 0 1.5px rgba(61, 139, 255, 0.80);
+  --p-sheet-shadow:
+    0 2px 12px rgba(0, 0, 0, 0.30),
+    0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --p-bento-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.28),
+    0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --p-bento-hover-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.40),
+    0 0 0 0.5px rgba(255, 255, 255, 0.15);
+  --p-thumb-shadow:
     0 1px 3px rgba(0, 0, 0, 0.42),
-    inset 0 1px 1px rgba(255, 255, 255, 0.13);
-  --hw-knob-tick: #9aa8bc;
-  --hw-keywell-bg: #0d1118;
-  --hw-keycap-bg: #323a49;
-  --hw-keycap-dish: linear-gradient(155deg, #3e4759 0%, #323948 55%, #282f3d 100%);
-  --hw-keycap-border: rgba(255, 255, 255, 0.11);
+    0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --p-menu-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.58),
+    0 2px 8px rgba(0, 0, 0, 0.36),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  --p-dialog-shadow:
+    0 26px 64px rgba(0, 0, 0, 0.66),
+    0 4px 14px rgba(0, 0, 0, 0.44),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12);
+
+  /* AU05 Hardware — Space-Gray Anodized Aluminum + Matte Slate Keycaps */
+  --hw-alu-top: #383a3e;
+  --hw-alu-mid: #2b2d31;
+  --hw-alu-bot: #222327;
+  --hw-alu-shadow:
+    0 18px 38px rgba(0, 0, 0, 0.50),
+    0 4px 10px rgba(0, 0, 0, 0.34),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.52);
+  --hw-engrave: #8e9098;
+  --hw-grille-slot: #111215;
+  --hw-grille-edge: rgba(255, 255, 255, 0.08);
+  --hw-knob-ring: rgba(255, 255, 255, 0.14);
+  --hw-knob-face: conic-gradient(from 20deg, #3c3e43 0deg, #2d2f34 65deg, #484a50 140deg, #25272b 225deg, #3a3c41 305deg, #3c3e43 360deg);
+  --hw-knob-shadow:
+    0 5px 14px rgba(0, 0, 0, 0.48),
+    0 1px 3px rgba(0, 0, 0, 0.38),
+    inset 0 1px 1px rgba(255, 255, 255, 0.14);
+  --hw-knob-tick: #a4a6ae;
+  --hw-keywell-bg: #131417;
+  --hw-keycap-bg: #35373c;
+  --hw-keycap-dish: linear-gradient(155deg, #42444a 0%, #36383d 55%, #2d2f34 100%);
+  --hw-keycap-border: rgba(255, 255, 255, 0.10);
   --hw-keycap-shadow:
-    0 2px 0 #12161f,
-    0 2.5px 5px rgba(0, 0, 0, 0.46),
+    0 2px 0 #18191c,
+    0 2.5px 5px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --hw-keycap-press-tint: rgba(0, 0, 0, 0.24);
-  --hw-keycap-ink: #e2e8f2;
-  --hw-key-selected-bg: #1c283e;
-  --hw-chip-bg: #232b3a;
-  --hw-chip-ink: #b2bfd4;
+  --hw-keycap-press-tint: rgba(0, 0, 0, 0.25);
+  --hw-keycap-ink: #ececef;
+}
+
+/* Meso Window Material Styles (Solid / Glass / Translucent) */
+:root[data-theme="light"][data-window-style="glass"] {
+  --p-chrome: rgba(244, 244, 243, 0.78);
+}
+:root[data-theme="dark"][data-window-style="glass"] {
+  --p-chrome: rgba(37, 38, 39, 0.78);
+}
+:root[data-theme="light"][data-window-style="translucent"] {
+  --p-chrome: rgba(244, 244, 243, 0.58);
+  --p-canvas: rgba(255, 255, 255, 0.92);
+}
+:root[data-theme="dark"][data-window-style="translucent"] {
+  --p-chrome: rgba(37, 38, 39, 0.58);
+  --p-canvas: rgba(28, 28, 30, 0.90);
 }
 
 /* ============================================================================
@@ -315,10 +275,10 @@ body {
   margin: 0;
   overflow: hidden;
   overscroll-behavior: none;
-  background: var(--ui-canvas);
-  color: var(--ui-ink);
+  background: var(--p-chrome);
+  color: var(--p-text);
   font-family: var(--ui-font);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -332,8 +292,8 @@ body {
 }
 
 ::selection {
-  background: var(--ui-selection);
-  color: var(--ui-ink);
+  background: var(--p-accent-soft);
+  color: var(--p-text);
 }
 
 .tabular-nums {
@@ -348,27 +308,189 @@ body {
   text-wrap: pretty;
 }
 
+/* MyGo Native Window Drag Region (ONLY --app-region works in mygo@v0.11.1!) */
 .macos-drag {
-  -webkit-app-region: drag;
+  --app-region: drag;
 }
 
 .macos-no-drag {
-  -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 
-/* Single-layer crisp keyboard focus guardrail */
+/* Crisp Keyboard Focus Ring */
 :is(button, input, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--ui-focus);
+  outline: 2px solid var(--p-accent);
   outline-offset: 1px;
 }
 
-/* Explicit crisp transitions (NEVER Tailwind default ease-in-out or transition-all) */
-.ui-tx-color {
-  transition:
-    background-color var(--dur-instant) var(--ease-out-quart),
-    color var(--dur-instant) var(--ease-out-quart),
-    border-color var(--dur-instant) var(--ease-out-quart);
+/* ============================================================================
+   Meso Floating Sheet, Sidebar, Grouped Settings Cards & Apple Bento Cards
+   ============================================================================ */
+
+.meso-shell {
+  background: var(--p-chrome);
 }
+
+.meso-sheet {
+  background: var(--p-canvas);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--p-sheet-shadow);
+}
+
+.meso-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--p-text);
+  letter-spacing: -0.01em;
+  margin-bottom: 8px;
+  padding-left: 2px;
+}
+
+.meso-group {
+  background: var(--p-card);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+
+.meso-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 10px 16px;
+}
+
+.meso-row-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 14px;
+}
+
+.meso-row + .meso-row,
+.meso-row-compact + .meso-row-compact {
+  border-top: 1px solid var(--p-line-subtle);
+}
+
+.meso-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--p-text);
+  line-height: 1.35;
+}
+
+.meso-row-sub {
+  font-size: 11.5px;
+  color: var(--p-text-2);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+/* Apple Bento Card (Home & Stats) */
+.meso-bento {
+  position: relative;
+  background: var(--p-card-bento);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--p-bento-shadow);
+}
+
+.meso-bento-interactive {
+  position: relative;
+  background: var(--p-card-bento);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--p-bento-shadow);
+  transition: transform var(--dur-micro) var(--ease-out-quart);
+}
+
+.meso-bento-interactive::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--p-bento-hover-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-meso);
+}
+
+.meso-bento-interactive:hover::after {
+  opacity: 1;
+}
+
+/* Sidebar Source List Item (Monochrome Neutral Active Pill, Zero Weight Shift) */
+.meso-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--p-text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.meso-nav-item:hover {
+  background: var(--p-hover);
+  color: var(--p-text);
+}
+
+.meso-nav-item.is-active {
+  background: var(--p-picked);
+  color: var(--p-text);
+}
+
+.meso-nav-item:active {
+  transform: scale(0.985);
+}
+
+.meso-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--p-text-2);
+  cursor: pointer;
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.meso-icon-btn:hover:not(:disabled) {
+  background: var(--p-hover);
+  color: var(--p-text);
+}
+
+.meso-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.meso-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ============================================================================
+   Native macOS Control Primitives
+   ============================================================================ */
 
 .ui-pressable {
   transition:
@@ -381,87 +503,41 @@ body {
   transform: scale(0.97);
 }
 
-/* ============================================================================
-   Sequoia Inset Grouped Cards (Layered Soft Shadows, Zero box-shadow Animation)
-   ============================================================================ */
-
-.ui-group-card {
-  position: relative;
-  background: var(--ui-surface);
-  border-radius: var(--r-card);
-  box-shadow: var(--ui-shadow-card);
-}
-
-.ui-surface-card {
-  position: relative;
-  background: var(--ui-surface);
-  border-radius: var(--r-card);
-  box-shadow: var(--ui-shadow-card);
-  transition: background-color var(--dur-instant) var(--ease-out-quart);
-}
-
-.ui-surface-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: var(--ui-shadow-card-hover);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-glide);
-}
-
-.ui-surface-card:hover::after {
-  opacity: 1;
-}
-
-.ui-surface-card.is-selected {
-  box-shadow: var(--ui-ring-brand), var(--ui-shadow-card);
-}
-
-.ui-surface-card.is-selected::after {
-  opacity: 0;
-}
-
-/* ============================================================================
-   Compact Native macOS Control Primitives (26px / 22px, :active scale(0.97))
-   ============================================================================ */
-
 .ui-input {
-  height: 26px;
-  background: var(--ui-surface);
+  height: 28px;
+  background: var(--p-field);
   border: 0;
   border-radius: var(--r-sm);
-  box-shadow: var(--ui-shadow-control);
-  color: var(--ui-ink);
-  font-size: 12px;
+  box-shadow: var(--p-ring);
+  color: var(--p-text);
+  font-size: 12.5px;
   line-height: 1;
-  padding: 0 9px;
+  padding: 0 10px;
   transition: background-color var(--dur-instant) var(--ease-out-quart);
 }
 
 .ui-input::placeholder {
-  color: var(--ui-muted);
+  color: var(--p-text-3);
 }
 
 .ui-input:focus {
-  outline: 2px solid var(--ui-focus);
+  outline: 2px solid var(--p-accent);
   outline-offset: 0;
 }
 
 .ui-textarea {
-  background: var(--ui-surface);
+  background: var(--p-field);
   border: 0;
-  border-radius: var(--r-sm);
-  box-shadow: var(--ui-shadow-control);
-  color: var(--ui-ink);
-  font-size: 11px;
+  border-radius: var(--r-md);
+  box-shadow: var(--p-ring);
+  color: var(--p-text);
+  font-size: 11.5px;
   line-height: 1.5;
-  padding: 8px 10px;
+  padding: 10px 12px;
 }
 
 .ui-textarea:focus {
-  outline: 2px solid var(--ui-focus);
+  outline: 2px solid var(--p-accent);
   outline-offset: 0;
 }
 
@@ -470,17 +546,16 @@ body {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
   border-radius: var(--r-sm);
   border: 0;
-  background: var(--ui-brand);
-  color: var(--ui-on-brand);
+  background: var(--p-accent);
+  color: var(--p-on-accent);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--ui-shadow-primary);
   transition:
     transform var(--dur-micro) var(--ease-out-quart),
     background-color var(--dur-instant) var(--ease-out-quart),
@@ -488,7 +563,7 @@ body {
 }
 
 .ui-btn-primary:hover:not(:disabled) {
-  background: var(--ui-brand-strong);
+  background: var(--p-accent-strong);
 }
 
 .ui-btn-primary:active:not(:disabled) {
@@ -496,26 +571,27 @@ body {
 }
 
 .ui-btn-primary:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 
+/* Meso Native Neutral Action Button (like "立即检查") */
 .ui-btn-secondary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: var(--r-sm);
   border: 0;
-  background: var(--ui-surface);
-  color: var(--ui-ink);
+  background: var(--p-field);
+  box-shadow: var(--p-ring);
+  color: var(--p-text);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--ui-shadow-control);
   transition:
     transform var(--dur-micro) var(--ease-out-quart),
     background-color var(--dur-instant) var(--ease-out-quart),
@@ -523,11 +599,16 @@ body {
 }
 
 .ui-btn-secondary:hover:not(:disabled) {
-  background: var(--ui-hover);
+  background: var(--p-field-hover);
 }
 
 .ui-btn-secondary:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+.ui-btn-secondary:disabled {
+  opacity: 0.48;
+  cursor: default;
 }
 
 .ui-btn-compact {
@@ -535,17 +616,17 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: var(--r-sm);
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
   border: 0;
-  background: var(--ui-surface);
-  color: var(--ui-ink-secondary);
-  font-size: 11px;
+  background: var(--p-field);
+  box-shadow: var(--p-ring);
+  color: var(--p-text);
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--ui-shadow-control);
   transition:
     transform var(--dur-micro) var(--ease-out-quart),
     background-color var(--dur-instant) var(--ease-out-quart),
@@ -553,8 +634,7 @@ body {
 }
 
 .ui-btn-compact:hover:not(:disabled) {
-  background: var(--ui-hover);
-  color: var(--ui-ink);
+  background: var(--p-field-hover);
 }
 
 .ui-btn-compact:active:not(:disabled) {
@@ -566,13 +646,13 @@ body {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: var(--r-xs);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
   border: 0;
   background: transparent;
-  color: var(--ui-muted);
-  font-size: 11px;
+  color: var(--p-text-2);
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -582,16 +662,16 @@ body {
     color var(--dur-instant) var(--ease-out-quart);
 }
 
-.ui-btn-ghost:hover {
-  background: var(--ui-hover);
-  color: var(--ui-ink);
+.ui-btn-ghost:hover:not(:disabled) {
+  background: var(--p-hover);
+  color: var(--p-text);
 }
 
 .ui-btn-ghost:active:not(:disabled) {
   transform: scale(0.97);
 }
 
-/* GPU-Gliding Segmented Control (Exact concentric math: 6px outer = 4px inner + 2px pad) */
+/* Meso GPU-Gliding Segmented Control (Exact concentric math: 8px outer = 6px inner + 2px pad) */
 .seg-track {
   --seg-count: 3;
   --seg-index: 0;
@@ -599,9 +679,9 @@ body {
   display: grid;
   grid-template-columns: repeat(var(--seg-count), minmax(0, 1fr));
   padding: 2px;
-  border-radius: var(--r-sm);
-  background: var(--ui-control);
-  box-shadow: inset 0 0 0 1px var(--ui-divider-subtle);
+  border-radius: var(--r-md);
+  background: var(--p-field);
+  box-shadow: inset 0 0 0 0.5px var(--p-line-subtle);
 }
 
 .seg-thumb {
@@ -610,11 +690,11 @@ body {
   bottom: 2px;
   left: 2px;
   width: calc((100% - 4px) / var(--seg-count));
-  border-radius: var(--r-xs);
-  background: var(--ui-thumb-bg);
-  box-shadow: var(--ui-shadow-thumb);
+  border-radius: 6px;
+  background: var(--p-thumb-bg);
+  box-shadow: var(--p-thumb-shadow);
   transform: translate3d(calc(var(--seg-index) * 100%), 0, 0);
-  transition: transform var(--dur-base) var(--ease-out-quint);
+  transition: transform var(--dur-base) var(--ease-meso);
   pointer-events: none;
 }
 
@@ -624,74 +704,69 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 4px;
   border: 0;
-  border-radius: var(--r-xs);
+  border-radius: 6px;
   background: transparent;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  color: var(--ui-muted);
+  color: var(--p-text-2);
   transition:
     transform var(--dur-micro) var(--ease-out-quart),
     color var(--dur-instant) var(--ease-out-quart);
 }
 
 .seg-btn:hover {
-  color: var(--ui-ink);
+  color: var(--p-text);
 }
 
 .seg-btn.is-active {
-  color: var(--ui-ink);
-}
-
-.seg-btn.is-brand-active {
-  color: var(--ui-brand);
+  color: var(--p-text);
 }
 
 .seg-btn:active {
   transform: scale(0.97);
 }
 
-/* ============================================================================
-   Weave Soft-Tinted Semantic Status Pills (4px radius)
-   ============================================================================ */
-
+/* Semantic Status Pills */
 .status-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 20px;
-  padding: 0 6px;
-  border-radius: var(--r-xs);
+  padding: 0 7px;
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   transition:
-    background-color var(--dur-fast) var(--ease-glide),
-    color var(--dur-fast) var(--ease-glide);
+    background-color var(--dur-fast) var(--ease-meso),
+    color var(--dur-fast) var(--ease-meso);
 }
 
-.status-pill-doing { background: var(--ui-card-doing); color: var(--ui-doing); }
-.status-pill-waiting { background: var(--ui-card-waiting); color: var(--ui-waiting); }
-.status-pill-done { background: var(--ui-card-done); color: var(--ui-done); }
-.status-pill-blocked { background: var(--ui-card-blocked); color: var(--ui-blocked); }
-.status-pill-todo { background: var(--ui-card-todo); color: var(--ui-todo); }
+.status-pill-doing { background: var(--p-accent-soft); color: var(--p-accent); }
+.status-pill-waiting { background: var(--p-gold-soft); color: var(--p-gold); }
+.status-pill-done { background: var(--p-green-soft); color: var(--p-green); }
+.status-pill-blocked { background: var(--p-red-soft); color: var(--p-red); }
+.status-pill-todo { background: var(--p-neutral-soft); color: var(--p-text-2); }
 
-.status-dot-doing { background: var(--ui-doing); }
-.status-dot-waiting { background: var(--ui-waiting); }
-.status-dot-done { background: var(--ui-done); }
-.status-dot-blocked { background: var(--ui-blocked); }
-.status-dot-todo { background: var(--ui-todo); }
+.status-dot-doing { background: var(--p-accent); }
+.status-dot-waiting { background: var(--p-gold); }
+.status-dot-done { background: var(--p-green); }
+.status-dot-blocked { background: var(--p-red); }
+.status-dot-todo { background: var(--p-text-3); }
 
-/* Range Slider */
+/* macOS Range Slider (Apple Blue Filled Track) */
 .ui-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: var(--ui-range-track);
+  background: var(--p-field-hover);
   outline: none;
   cursor: pointer;
 }
@@ -699,91 +774,86 @@ body {
 .ui-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   border-radius: 999px;
-  background: var(--ui-surface);
-  border: 1.5px solid var(--ui-brand);
-  box-shadow: var(--ui-switch-shadow);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.12);
   transition: transform var(--dur-micro) var(--ease-out-quart);
 }
 
 .ui-range::-webkit-slider-thumb:hover {
-  transform: scale(1.08);
+  transform: scale(1.07);
 }
 
 .ui-range::-webkit-slider-thumb:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 /* ============================================================================
-   Emil Kowalski / Rauno GPU-Only Transitions (Total <= 240ms, 100% Interruptible)
+   GPU-Only Interruptible Transitions (Total <= 220ms)
    ============================================================================ */
 
-/* View Switch (75ms exit + 155ms enter = 230ms total) */
 .view-fade-enter-active {
   transition:
-    opacity 155ms var(--ease-out-expo),
-    transform 155ms var(--ease-out-expo);
+    opacity 150ms var(--ease-meso),
+    transform 150ms var(--ease-meso);
 }
 .view-fade-leave-active {
-  transition: opacity 75ms var(--ease-out-quart);
+  transition: opacity 65ms var(--ease-out-quart);
 }
 .view-fade-enter-from {
   opacity: 0;
-  transform: translate3d(0, 6px, 0);
+  transform: translate3d(0, 5px, 0);
 }
 .view-fade-leave-to {
   opacity: 0;
 }
 
-/* Inspector Slot Glide (75ms exit + 155ms enter = 230ms total) */
 .inspector-glide-enter-active {
   transition:
-    opacity 155ms var(--ease-out-expo),
-    transform 155ms var(--ease-out-expo);
+    opacity 150ms var(--ease-meso),
+    transform 150ms var(--ease-meso);
 }
 .inspector-glide-leave-active {
-  transition: opacity 75ms var(--ease-out-quart);
+  transition: opacity 65ms var(--ease-out-quart);
 }
 .inspector-glide-enter-from {
   opacity: 0;
-  transform: translate3d(0, 5px, 0);
+  transform: translate3d(0, 4px, 0);
 }
 .inspector-glide-leave-to {
   opacity: 0;
 }
 
-/* Virtual Preview Pill (75ms exit + 150ms enter = 225ms total) */
 .preview-pill-enter-active {
   transition:
-    opacity 150ms var(--ease-glide),
-    transform 150ms var(--ease-glide);
+    opacity 145ms var(--ease-meso),
+    transform 145ms var(--ease-meso);
 }
 .preview-pill-leave-active {
   transition:
-    opacity 75ms var(--ease-out-quart),
-    transform 75ms var(--ease-out-quart);
+    opacity 70ms var(--ease-out-quart),
+    transform 70ms var(--ease-out-quart);
 }
 .preview-pill-enter-from {
   opacity: 0;
-  transform: translate3d(0, 5px, 0) scale(0.97);
+  transform: translate3d(0, 4px, 0) scale(0.97);
 }
 .preview-pill-leave-to {
   opacity: 0;
   transform: translate3d(0, -3px, 0) scale(0.98);
 }
 
-/* Origin-Aware MacSelect Popover */
 .popover-fade-enter-active {
   transition:
-    opacity var(--dur-fast) var(--ease-glide),
-    transform var(--dur-fast) var(--ease-glide);
+    opacity var(--dur-fast) var(--ease-meso),
+    transform var(--dur-fast) var(--ease-meso);
 }
 .popover-fade-leave-active {
   transition:
-    opacity 110ms var(--ease-out-quart),
-    transform 110ms var(--ease-out-quart);
+    opacity 100ms var(--ease-out-quart),
+    transform 100ms var(--ease-out-quart);
 }
 .popover-fade-enter-from[data-side="bottom"],
 .popover-fade-leave-to[data-side="bottom"] {
@@ -796,39 +866,21 @@ body {
   transform: translate3d(0, 4px, 0) scale(0.96);
 }
 
-/* Floating Activity Overlay Sheet */
-.sheet-up-enter-active {
-  transition:
-    opacity 180ms var(--ease-out-expo),
-    transform 180ms var(--ease-out-expo);
-}
-.sheet-up-leave-active {
-  transition:
-    opacity 115ms var(--ease-out-quart),
-    transform 115ms var(--ease-out-quart);
-}
-.sheet-up-enter-from,
-.sheet-up-leave-to {
-  opacity: 0;
-  transform: translate3d(0, 8px, 0);
-}
-
-/* Modal Dialog (14px sheet, scale 0.97) */
 .modal-fade-enter-active {
-  transition: opacity 180ms var(--ease-out-expo);
+  transition: opacity 170ms var(--ease-out-expo);
 }
 .modal-fade-leave-active {
-  transition: opacity 120ms var(--ease-out-quart);
+  transition: opacity 110ms var(--ease-out-quart);
 }
 .modal-fade-enter-active .modal-panel {
   transition:
-    transform 200ms var(--ease-out-expo),
-    opacity 180ms var(--ease-out-expo);
+    transform 190ms var(--ease-out-expo),
+    opacity 170ms var(--ease-out-expo);
 }
 .modal-fade-leave-active .modal-panel {
   transition:
-    transform 120ms var(--ease-out-quart),
-    opacity 120ms var(--ease-out-quart);
+    transform 110ms var(--ease-out-quart),
+    opacity 110ms var(--ease-out-quart);
 }
 .modal-fade-enter-from,
 .modal-fade-leave-to {
@@ -840,13 +892,13 @@ body {
   opacity: 0;
 }
 
-/* Copy -> Check & Saved ✓ Blur-Scale Icon Morph (tiny icons <= 16px ONLY) */
+/* Copy -> Check & Saved ✓ Blur-Scale Icon Morph (<= 16px icons ONLY) */
 .icon-morph-enter-active,
 .icon-morph-leave-active {
   transition:
-    opacity var(--dur-fast) var(--ease-glide),
-    transform var(--dur-fast) var(--ease-glide),
-    filter var(--dur-fast) var(--ease-glide);
+    opacity var(--dur-fast) var(--ease-meso),
+    transform var(--dur-fast) var(--ease-meso),
+    filter var(--dur-fast) var(--ease-meso);
 }
 .icon-morph-enter-from,
 .icon-morph-leave-to {
@@ -855,16 +907,15 @@ body {
   filter: blur(2px);
 }
 
-/* Toast (bottom-right transform-origin) */
 .toast-pop-enter-active {
   transition:
-    opacity var(--dur-fast) var(--ease-glide),
-    transform var(--dur-fast) var(--ease-glide);
+    opacity var(--dur-fast) var(--ease-meso),
+    transform var(--dur-fast) var(--ease-meso);
 }
 .toast-pop-leave-active {
   transition:
-    opacity 110ms var(--ease-out-quart),
-    transform 110ms var(--ease-out-quart);
+    opacity 100ms var(--ease-out-quart),
+    transform 100ms var(--ease-out-quart);
 }
 .toast-pop-enter-from,
 .toast-pop-leave-to {
@@ -873,7 +924,7 @@ body {
 }
 
 /* ============================================================================
-   Hardware Micro Keyframes (Strictly <= 240ms feedback, active-only LED/PTT)
+   Hardware Micro Keyframes (Active-Only LED/PTT, <= 240ms feedback)
    ============================================================================ */
 
 @keyframes led-breathe {
@@ -884,22 +935,22 @@ body {
 @keyframes keycap-ripple {
   0% {
     opacity: 0.55;
-    transform: scale(0.82);
+    transform: scale(0.84);
   }
   100% {
     opacity: 0;
-    transform: scale(1.38);
+    transform: scale(1.36);
   }
 }
 
 @keyframes ptt-halo-pulse {
   0% {
-    opacity: 0.48;
+    opacity: 0.45;
     transform: scale(0.92);
   }
   100% {
     opacity: 0;
-    transform: scale(1.36);
+    transform: scale(1.34);
   }
 }
 
@@ -913,7 +964,7 @@ body {
 }
 
 .animate-keycap-ripple {
-  animation: keycap-ripple 240ms var(--ease-out-expo) forwards;
+  animation: keycap-ripple 220ms var(--ease-out-expo) forwards;
 }
 
 .animate-ptt-halo {
@@ -923,12 +974,12 @@ body {
 .ptt-wave-bar {
   width: 2px;
   border-radius: 999px;
-  background: var(--ui-done);
+  background: var(--p-green);
   transform-origin: center;
   animation: wave-bar 0.72s ease-in-out infinite;
 }
 
-/* Strict Reduced Motion Compliance (animation: none leaves LED at full opacity 1) */
+/* Strict Reduced Motion Compliance */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -945,7 +996,7 @@ body {
   transition-duration: 0.01ms !important;
 }
 
-/* Scrollbar */
+/* Subtle Native Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -956,6 +1007,6 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--ui-scrollbar);
+  background: var(--p-scrollbar);
   border-radius: 999px;
 }

@@ -95,6 +95,7 @@ func main() {
 		mainWin            *mygo.Window
 		trayIcon           *mygo.Tray
 		quitting           atomic.Bool
+		hideDockOnClose    atomic.Bool
 		appCtx             context.Context
 		appCancel          context.CancelFunc
 		releaseKeepRunning func()
@@ -102,6 +103,17 @@ func main() {
 		trayStopCh         = make(chan struct{})
 		trayCh             = make(chan app.StudioState, 1)
 	)
+
+	vibrancyForWindowStyle := func(style string) mygo.Vibrancy {
+		switch config.NormalizeWindowStyle(style) {
+		case config.WindowStyleGlass:
+			return mygo.VibrancyGlass
+		case config.WindowStyleTranslucent:
+			return mygo.VibrancyHUD
+		default:
+			return mygo.VibrancyNone
+		}
+	}
 
 	applyMyGoTheme := func(theme string) {
 		switch config.NormalizeTheme(theme) {
@@ -113,12 +125,17 @@ func main() {
 			mygo.Theme.SetSource(mygo.ThemeSystem)
 		}
 	}
-	applyMyGoTheme(svc.GetSnapshot().Theme)
+	bootSnap := svc.GetSnapshot()
+	hideDockOnClose.Store(bootSnap.HideDockOnClose)
+	applyMyGoTheme(bootSnap.Theme)
 	app.SetThemeSyncCallback(svc, applyMyGoTheme)
 
 	showMainWindow := func() {
 		if mainWin == nil {
 			return
+		}
+		if hideDockOnClose.Load() {
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
 		}
 		if mainWin.IsMinimized() {
 			mainWin.Restore()
@@ -234,6 +251,8 @@ func main() {
 		macos.SetMainThreadDispatcher(nil)
 		app.SetTraySyncCallback(svc, nil)
 		app.SetThemeSyncCallback(svc, nil)
+		app.SetWindowStyleSyncCallback(svc, nil)
+		app.SetHideDockSyncCallback(svc, nil)
 		app.SetHUDFeedbackCallback(svc, nil)
 		trayStopOnce.Do(func() { close(trayStopCh) })
 
@@ -272,26 +291,52 @@ func main() {
 		macos.SetMainThreadDispatcher(mygo.RunOnMain)
 		releaseKeepRunning = mygo.Power.KeepRunning("Vibe Key Studio AU05 HID & Hook Server")
 
+		initialSnap := svc.GetSnapshot()
+		hideDockOnClose.Store(initialSnap.HideDockOnClose)
+
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "Vibe Key Studio",
-			Width:           860,
-			Height:          580,
-			MinWidth:        760,
-			MinHeight:       520,
-			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			BackgroundColor: "light-dark(#ffffff, #111419)",
-			StateKey:        "main-compact",
-			URL:             "/",
+			Title:                "Vibe Key Studio",
+			Width:                880,
+			Height:               620,
+			MinWidth:             760,
+			MinHeight:            540,
+			TitleBarStyle:        mygo.TitleBarHidden,
+			TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
+			BackgroundColor:      "light-dark(#f4f4f3, #252627)",
+			Vibrancy:             vibrancyForWindowStyle(initialSnap.WindowStyle),
+			StateKey:             "main-v3-meso",
+			URL:                  "/",
+		})
+
+		app.SetWindowStyleSyncCallback(svc, func(style string) {
+			if quitting.Load() || mainWin == nil {
+				return
+			}
+			mainWin.SetVibrancy(vibrancyForWindowStyle(style))
+		})
+
+		app.SetHideDockSyncCallback(svc, func(hide bool) {
+			hideDockOnClose.Store(hide)
+			if quitting.Load() || mainWin == nil {
+				return
+			}
+			if !hide {
+				mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+			} else if !mainWin.IsVisible() {
+				mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+			}
 		})
 
 		mainWin.OnClose(func(e *mygo.CloseEvent) {
 			if !quitting.Load() {
 				e.PreventDefault()
 				mainWin.Hide()
+				if hideDockOnClose.Load() {
+					mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+				}
 			}
 		})
 
-		initialSnap := svc.GetSnapshot()
 		lastSig := traySignature(initialSnap)
 
 		var err error

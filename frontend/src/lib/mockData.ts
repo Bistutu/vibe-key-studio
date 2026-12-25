@@ -251,15 +251,33 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
 }
 
 export function createInitialMockState(): StudioState {
-  const now = new Date().toISOString();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const todayAt = (hour: number, min: number) => {
+    const d = new Date(nowDate);
+    d.setHours(Math.min(hour, nowDate.getHours()), min, 0, 0);
+    return d.toISOString();
+  };
+  const mockHourly = new Array<number>(24).fill(0);
+  const curH = nowDate.getHours();
+  if (curH >= 9) mockHourly[9] = 4;
+  if (curH >= 10) mockHourly[10] = 7;
+  if (curH >= 11) mockHourly[11] = 3;
+  if (curH >= 14) mockHourly[14] = 8;
+  if (curH >= 15) mockHourly[15] = 5;
+  mockHourly[curH] = Math.max(mockHourly[curH], 6);
+  const totalToday = mockHourly.reduce((acc, n) => acc + n, 0);
+
   return {
     revision: 1,
     appName: "Vibe Key Studio",
-    appVersion: "0.1.0",
+    appVersion: "0.3.0",
     goVersion: "go1.27.5 (standalone mock)",
     platform: "darwin",
     arch: "arm64",
     theme: "system",
+    windowStyle: "solid",
+    hideDockOnClose: false,
     reducedMotion: false,
     showHud: true,
     onboardingDismissed: false,
@@ -348,8 +366,22 @@ export function createInitialMockState(): StudioState {
     ],
     activities: [
       {
+        id: "act-init-3",
+        timestamp: todayAt(curH, 12),
+        source: "simulator",
+        control: "key1",
+        gesture: "ptt_stop",
+        layerIndex: 0,
+        targetId: "antigravity",
+        targetName: "Antigravity",
+        actionId: "push_to_talk",
+        actionLabel: "按住说话 (豆包 PTT)",
+        ok: true,
+        message: "按住说话结束 (right_opt · 1240ms)",
+      },
+      {
         id: "act-init-2",
-        timestamp: now,
+        timestamp: todayAt(curH, 8),
         source: "hook",
         control: "Hook",
         gesture: "PreToolUse",
@@ -363,19 +395,25 @@ export function createInitialMockState(): StudioState {
       },
       {
         id: "act-init-1",
-        timestamp: now,
+        timestamp: todayAt(Math.max(0, curH - 1), 40),
         source: "simulator",
-        control: "Key 1",
+        control: "Key 2",
         gesture: "短按",
         layerIndex: 0,
         targetId: "antigravity",
         targetName: "Antigravity",
-        actionId: "voice_toggle",
-        actionLabel: "语音输入开关",
+        actionId: "send",
+        actionLabel: "发送消息",
         ok: true,
-        message: "已触发 Antigravity 语音听写 (Ctrl+M)",
+        message: "已发送消息到 Antigravity",
       },
     ],
+    usageStats: {
+      todayTaps: totalToday,
+      todayVoice: Math.max(2, Math.round(totalToday * 0.35)),
+      totalActions: totalToday + 14,
+      hourlyActivity: mockHourly,
+    },
     updatedAt: now,
   };
 }

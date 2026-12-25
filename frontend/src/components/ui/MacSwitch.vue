@@ -47,14 +47,14 @@ function onChange(ev: Event) {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 28px;
-  height: 16px;
+  width: 36px;
+  height: 20px;
   flex-shrink: 0;
   vertical-align: middle;
 }
 
 .mac-switch.is-disabled {
-  opacity: 0.5;
+  opacity: 0.48;
 }
 
 .mac-switch-input {
@@ -62,8 +62,8 @@ function onChange(ev: Event) {
   appearance: none;
   position: absolute;
   inset: 0;
-  width: 28px;
-  height: 16px;
+  width: 36px;
+  height: 20px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -84,35 +84,43 @@ function onChange(ev: Event) {
   position: relative;
   display: inline-flex;
   align-items: center;
-  width: 28px;
-  height: 16px;
+  width: 36px;
+  height: 20px;
   border-radius: 9999px;
-  background: var(--ui-switch-track);
-  transition: background-color var(--dur-fast) var(--ease-glide);
+  background: var(--p-switch-off);
+  transition: background-color var(--dur-fast) var(--ease-meso);
 }
 
 .mac-switch-track.is-checked {
-  background: var(--ui-brand);
+  background: var(--p-accent);
 }
 
 .mac-switch-input:focus-visible + .mac-switch-track {
-  outline: 2px solid var(--ui-focus);
+  outline: 2px solid var(--p-accent);
   outline-offset: 2px;
 }
 
 .mac-switch-thumb {
   position: absolute;
   left: 2px;
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
-  background: var(--ui-switch-thumb);
-  box-shadow: var(--ui-switch-shadow);
+  background: var(--p-switch-thumb);
+  box-shadow: var(--p-switch-shadow);
   transform: translate3d(0, 0, 0);
-  transition: transform var(--dur-fast) var(--ease-glide);
+  transition: transform var(--dur-fast) var(--ease-meso);
 }
 
 .mac-switch-track.is-checked .mac-switch-thumb {
-  transform: translate3d(12px, 0, 0);
+  transform: translate3d(16px, 0, 0);
+}
+
+.mac-switch-input:active:not(:disabled) + .mac-switch-track .mac-switch-thumb {
+  transform: translate3d(0, 0, 0) scaleX(1.1);
+}
+
+.mac-switch-input:active:not(:disabled) + .mac-switch-track.is-checked .mac-switch-thumb {
+  transform: translate3d(15px, 0, 0) scaleX(1.1);
 }
 </style>

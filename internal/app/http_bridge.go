@@ -112,6 +112,44 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		writeStateOrErr(w, st, err)
 	})
 
+	mux.HandleFunc("/api/window-style", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Style       string `json:"style"`
+			WindowStyle string `json:"windowStyle"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		style := req.Style
+		if style == "" {
+			style = req.WindowStyle
+		}
+		st, err := svc.SetWindowStyle(style)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/hide-dock-on-close", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Hide            *bool `json:"hide"`
+			HideDockOnClose *bool `json:"hideDockOnClose"`
+			Enabled         *bool `json:"enabled"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		hide := false
+		switch {
+		case req.Hide != nil:
+			hide = *req.Hide
+		case req.HideDockOnClose != nil:
+			hide = *req.HideDockOnClose
+		case req.Enabled != nil:
+			hide = *req.Enabled
+		}
+		st, err := svc.SetHideDockOnClose(hide)
+		writeStateOrErr(w, st, err)
+	})
+
 	mux.HandleFunc("/api/reduced-motion", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Enabled bool `json:"enabled"`
@@ -191,6 +229,17 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 			return
 		}
 		st, err := svc.SetRoutingMode(req.Mode)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/locked-target", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TargetID string `json:"targetId"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		st, err := svc.SetLockedTarget(req.TargetID)
 		writeStateOrErr(w, st, err)
 	})
 

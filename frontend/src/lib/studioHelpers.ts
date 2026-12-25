@@ -7,6 +7,7 @@ import {
   type KeySlotConfig,
   type LayerConfig,
   type PTTConfig,
+  type UsageStats,
 } from "../types/studio.ts";
 
 const TRIGGER_LABELS: Record<string, string> = {
@@ -303,4 +304,100 @@ export function formatVirtualPreview(opts: {
     case "knob_ccw":
       return `预览 · 逆时针旋转将执行「${opts.label}」`;
   }
+}
+
+export interface TimeGreeting {
+  period: "morning" | "afternoon" | "evening";
+  label: string;
+}
+
+/**
+ * Returns a calm time-aware greeting for the Meso Home screen.
+ */
+export function getTimeGreeting(date: Date = new Date()): TimeGreeting {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) {
+    return { period: "morning", label: "早上好" };
+  }
+  if (hour >= 12 && hour < 18) {
+    return { period: "afternoon", label: "下午好" };
+  }
+  return { period: "evening", label: "晚上好" };
+}
+
+/**
+ * Computes today's tap count, voice PTT count, total non-hook actions, and
+ * 24-hour local histogram buckets from activity history (mirrors Go backend).
+ */
+export function computeUsageStatsClient(
+  activities: ActivityEntry[],
+  now: Date = new Date()
+): UsageStats {
+  const hourly = new Array<number>(24).fill(0);
+  const ny = now.getFullYear();
+  const nm = now.getMonth();
+  const nd = now.getDate();
+
+  let todayTaps = 0;
+  let todayVoice = 0;
+  let totalActions = 0;
+
+  for (const a of activities) {
+    if ((a.source || "").toLowerCase() === "hook") continue;
+    totalActions++;
+    const ts = new Date(a.timestamp);
+    if (Number.isNaN(ts.getTime())) continue;
+    if (ts.getFullYear() !== ny || ts.getMonth() !== nm || ts.getDate() !== nd) continue;
+
+    todayTaps++;
+    const h = ts.getHours();
+    if (h >= 0 && h < 24) {
+      hourly[h]++;
+    }
+    const gesture = (a.gesture || "").toLowerCase();
+    if (
+      a.actionId === "push_to_talk" ||
+      a.actionId === "voice_toggle" ||
+      a.actionId === "dictation" ||
+      gesture.includes("ptt") ||
+      (a.actionLabel || "").includes("语音") ||
+      (a.actionLabel || "").includes("说话")
+    ) {
+      todayVoice++;
+    }
+  }
+
+  return {
+    todayTaps,
+    todayVoice,
+    totalActions,
+    hourlyActivity: hourly,
+  };
+}
+
+const KEY_CAP_MAP: Record<string, string> = {
+  cmd: "⌘",
+  command: "⌘",
+  ctrl: "⌃",
+  control: "⌃",
+  opt: "⌥",
+  option: "⌥",
+  alt: "⌥",
+  shift: "⇧",
+  return: "↩",
+  enter: "↩",
+  escape: "⎋",
+  esc: "⎋",
+  backspace: "⌫",
+  delete: "⌫",
+  tab: "⇥",
+  space: "Space",
+  fn: "Fn",
+};
+
+export function formatShortcutGlyphs(keys?: string[]): string {
+  if (!keys || keys.length === 0) return "—";
+  return keys
+    .map((k) => KEY_CAP_MAP[k.toLowerCase()] ?? k.toUpperCase())
+    .join(" ");
 }

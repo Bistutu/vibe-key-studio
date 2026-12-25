@@ -506,3 +506,97 @@ func TestHTTPBridge_SecurityHardeningAndLoopbackGuard(t *testing.T) {
 		t.Fatalf("expected reserved custom name Zed to auto-prefix custom-zed")
 	}
 }
+
+func TestMesoPreferencesAndUsageStats(t *testing.T) {
+	cfgDir := t.TempDir()
+	mockExec := macos.NewMockExecutor()
+	svc, err := NewStudioService(ServiceOptions{
+		ConfigDir:        cfgDir,
+		HookHomeDir:      t.TempDir(),
+		HookPort:         0,
+		Executor:         mockExec,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	defer func() { _ = CloseService(svc) }()
+
+	// Defaults
+	snap := svc.GetSnapshot()
+	if snap.WindowStyle != config.WindowStyleSolid {
+		t.Fatalf("expected default WindowStyle=%q, got %q", config.WindowStyleSolid, snap.WindowStyle)
+	}
+	if snap.HideDockOnClose {
+		t.Fatalf("expected default HideDockOnClose=false")
+	}
+	if len(snap.UsageStats.HourlyActivity) != 24 {
+		t.Fatalf("expected 24 hourly activity buckets, got %d", len(snap.UsageStats.HourlyActivity))
+	}
+
+	// Callbacks + RPC persistence
+	var syncedStyle string
+	var syncedHide bool
+	SetWindowStyleSyncCallback(svc, func(s string) { syncedStyle = s })
+	SetHideDockSyncCallback(svc, func(h bool) { syncedHide = h })
+
+	st1, err := svc.SetWindowStyle("glass")
+	if err != nil {
+		t.Fatalf("SetWindowStyle(glass): %v", err)
+	}
+	if st1.WindowStyle != config.WindowStyleGlass || syncedStyle != config.WindowStyleGlass {
+		t.Fatalf("expected glass window style synced, got state=%q cb=%q", st1.WindowStyle, syncedStyle)
+	}
+
+	st2, err := svc.SetHideDockOnClose(true)
+	if err != nil {
+		t.Fatalf("SetHideDockOnClose(true): %v", err)
+	}
+	if !st2.HideDockOnClose || !syncedHide {
+		t.Fatalf("expected hideDockOnClose=true synced, got state=%v cb=%v", st2.HideDockOnClose, syncedHide)
+	}
+
+	// HTTP bridge routes
+	handler := NewHTTPBridgeHandler(svc)
+	recStyle := httptest.NewRecorder()
+	reqStyle := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/window-style", bytes.NewBufferString(`{"style":"translucent"}`))
+	reqStyle.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recStyle, reqStyle)
+	if recStyle.Code != http.StatusOK {
+		t.Fatalf("POST /api/window-style returned %d: %s", recStyle.Code, recStyle.Body.String())
+	}
+	if got := svc.GetSnapshot().WindowStyle; got != config.WindowStyleTranslucent {
+		t.Fatalf("expected translucent after HTTP bridge call, got %q", got)
+	}
+
+	recDock := httptest.NewRecorder()
+	reqDock := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hide-dock-on-close", bytes.NewBufferString(`{"hideDockOnClose":false}`))
+	reqDock.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recDock, reqDock)
+	if recDock.Code != http.StatusOK {
+		t.Fatalf("POST /api/hide-dock-on-close returned %d: %s", recDock.Code, recDock.Body.String())
+	}
+	if svc.GetSnapshot().HideDockOnClose {
+		t.Fatalf("expected hideDockOnClose=false after HTTP bridge call")
+	}
+
+	// UsageStats counts simulated taps & voice PTT while excluding passive hook events
+	_, _ = svc.SimulateStatus("antigravity", "running", "hook passive event")
+	_, _ = svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	_, _ = svc.TriggerAction("antigravity", string(targets.ActionPushToTalk))
+	after := svc.GetSnapshot()
+	if after.UsageStats.TodayTaps < 2 {
+		t.Fatalf("expected TodayTaps >= 2, got %+v", after.UsageStats)
+	}
+	if after.UsageStats.TodayVoice < 1 {
+		t.Fatalf("expected TodayVoice >= 1, got %+v", after.UsageStats)
+	}
+	sumHourly := 0
+	for _, n := range after.UsageStats.HourlyActivity {
+		sumHourly += n
+	}
+	if sumHourly != after.UsageStats.TodayTaps {
+		t.Fatalf("expected HourlyActivity sum %d == TodayTaps %d", sumHourly, after.UsageStats.TodayTaps)
+	}
+}

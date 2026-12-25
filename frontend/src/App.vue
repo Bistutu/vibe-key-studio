@@ -1,101 +1,186 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { studioBridge } from "./lib/bridge";
-import {
-  formatCompactDeviceBadge,
-  formatDeviceStatusPill,
-  formatSidebarBattery,
-  shouldApplyRevision,
-} from "./lib/studioHelpers";
+import AppProfileView from "./components/AppProfileView.vue";
+import CustomProfileModal from "./components/CustomProfileModal.vue";
+import DeviceStudioView from "./components/DeviceStudioView.vue";
+import HomeView from "./components/HomeView.vue";
+import RecipesView from "./components/RecipesView.vue";
+import SettingsView, { type SettingsSection } from "./components/SettingsView.vue";
+import StatsView from "./components/StatsView.vue";
+import { studioBridge as bridge } from "./lib/bridge";
+import { formatSidebarBattery, shouldApplyRevision } from "./lib/studioHelpers";
 import {
   getStatusMeta,
-  type ActionID,
-  type AgentStatus,
-  type ControlIndex,
   type CustomProfileInput,
-  type GestureKind,
-  type HardwareSettings,
-  type LayerConfig,
-  type PTTConfig,
+  type SelfCheckReport,
   type StudioState,
+  type TargetSummary,
   type ThemeMode,
-  type TransportMode,
+  type WindowStyle,
 } from "./types/studio";
-import DeckView from "./components/DeckView.vue";
-import TargetsView from "./components/TargetsView.vue";
-import IntegrationsView from "./components/IntegrationsView.vue";
-import HardwareView from "./components/HardwareView.vue";
 
-type TabID = "deck" | "targets" | "integrations" | "hardware";
+type AppRoute =
+  | { kind: "home" }
+  | { kind: "recipes" }
+  | { kind: "stats" }
+  | { kind: "device" }
+  | { kind: "app"; appId: string }
+  | { kind: "settings"; section: SettingsSection };
 
-const activeTab = ref<TabID>("deck");
 const state = ref<StudioState | null>(null);
-const loadError = ref<string>("");
-const loading = ref<boolean>(true);
-const toast = ref<string>("");
-const systemPrefersDark = ref<boolean>(
-  typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)").matches : false
-);
+const loading = ref(true);
+const loadError = ref<string | null>(null);
+const toast = ref<string | null>(null);
+const sidebarCollapsed = ref(false);
+const settingsSearch = ref("");
+
+const routeHistory = ref<AppRoute[]>([{ kind: "home" }]);
+const historyIndex = ref(0);
+const currentRoute = computed<AppRoute>(() => routeHistory.value[historyIndex.value] ?? { kind: "home" });
+const isSettingsMode = computed(() => currentRoute.value.kind === "settings");
+const lastMainRoute = ref<AppRoute>({ kind: "home" });
+
+const customModalOpen = ref(false);
+const editingProfile = ref<TargetSummary | null>(null);
+const savingProfile = ref(false);
+const profileModalError = ref("");
+
+const selfCheckReport = ref<SelfCheckReport | null>(null);
+const runningSelfCheck = ref(false);
+const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
 let mediaQuery: MediaQueryList | null = null;
 
-function notify(msg: string) {
+function routesEqual(a: AppRoute, b: AppRoute): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "app" && b.kind === "app") return a.appId === b.appId;
+  if (a.kind === "settings" && b.kind === "settings") return a.section === b.section;
+  return true;
+}
+
+function navigateTo(next: AppRoute) {
+  if (routesEqual(currentRoute.value, next)) return;
+  if (currentRoute.value.kind !== "settings") {
+    lastMainRoute.value = currentRoute.value;
+  }
+  const trimmed = routeHistory.value.slice(0, historyIndex.value + 1);
+  trimmed.push(next);
+  if (trimmed.length > 40) trimmed.shift();
+  routeHistory.value = trimmed;
+  historyIndex.value = trimmed.length - 1;
+}
+
+const canGoBack = computed(() => historyIndex.value > 0);
+const canGoForward = computed(() => historyIndex.value < routeHistory.value.length - 1);
+
+function goBack() {
+  if (!canGoBack.value) return;
+  historyIndex.value -= 1;
+}
+
+function goForward() {
+  if (!canGoForward.value) return;
+  historyIndex.value += 1;
+}
+
+function exitSettings() {
+  navigateTo(lastMainRoute.value.kind === "settings" ? { kind: "home" } : lastMainRoute.value);
+}
+
+function showToast(msg: string) {
   toast.value = msg;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    toast.value = "";
-  }, 2200);
+    toast.value = null;
+  }, 2400);
 }
 
-const themeMode = computed<ThemeMode>(() => state.value?.theme ?? "system");
+function applyTheme(mode: ThemeMode) {
+  const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  const resolved = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+  document.documentElement.dataset.theme = resolved;
+  try {
+    localStorage.setItem("vibe-key-theme", mode);
+  } catch {
+    // ignore
+  }
+}
 
-const resolvedTheme = computed<"light" | "dark">(() => {
-  if (themeMode.value === "light") return "light";
-  if (themeMode.value === "dark") return "dark";
-  return systemPrefersDark.value ? "dark" : "light";
+function applyWindowStyle(style?: WindowStyle) {
+  const normalized: WindowStyle =
+    style === "glass" || style === "translucent" ? style : "solid";
+  document.documentElement.dataset.windowStyle = normalized;
+  try {
+    localStorage.setItem("vibe-key-window-style", normalized);
+  } catch {
+    // ignore
+  }
+}
+
+function applyReducedMotion(enabled: boolean) {
+  document.documentElement.dataset.reducedMotion = enabled ? "true" : "false";
+  try {
+    localStorage.setItem("vibe-key-reduced-motion", enabled ? "true" : "false");
+  } catch {
+    // ignore
+  }
+}
+
+function commitState(next: StudioState) {
+  if (state.value && !shouldApplyRevision(state.value.revision, next.revision)) {
+    return;
+  }
+  state.value = next;
+  applyTheme(next.theme);
+  applyWindowStyle(next.windowStyle);
+  applyReducedMotion(next.reducedMotion);
+}
+
+async function runMutation(fn: () => Promise<StudioState>, successToast?: string) {
+  try {
+    const next = await fn();
+    commitState(next);
+    if (successToast) showToast(successToast);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "操作失败，请稍后重试");
+  }
+}
+
+async function loadInitialState() {
+  loading.value = true;
+  loadError.value = null;
+  try {
+    const initial = await bridge.getState();
+    commitState(initial);
+  } catch (err) {
+    loadError.value = err instanceof Error ? err.message : "无法连接到 Vibe Key Studio 服务";
+  } finally {
+    loading.value = false;
+  }
+}
+
+onMounted(() => {
+  loadInitialState();
+  unsubscribe = bridge.onStateUpdated((next) => commitState(next));
+  mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
+  mediaQuery?.addEventListener("change", onSystemThemeChange);
 });
 
-watch(
-  resolvedTheme,
-  (val) => {
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.theme = val;
-    }
-  },
-  { immediate: true }
-);
+onUnmounted(() => {
+  unsubscribe?.();
+  mediaQuery?.removeEventListener("change", onSystemThemeChange);
+  if (toastTimer) clearTimeout(toastTimer);
+});
 
-watch(
-  () => state.value?.theme,
-  (mode) => {
-    if (!mode) return;
-    try {
-      localStorage.setItem("vibe-key-theme", mode);
-    } catch {
-      // ignore storage errors
-    }
+function onSystemThemeChange() {
+  if (state.value?.theme === "system") {
+    applyTheme("system");
   }
-);
+}
 
-watch(
-  () => state.value?.reducedMotion,
-  (reduced) => {
-    if (typeof reduced !== "boolean") return;
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.reducedMotion = reduced ? "true" : "false";
-    }
-    try {
-      localStorage.setItem("vibe-key-reduced-motion", reduced ? "true" : "false");
-    } catch {
-      // ignore storage errors
-    }
-  },
-  { immediate: true }
-);
-
-const activeTarget = computed(() => {
+const activeTarget = computed<TargetSummary | null>(() => {
   if (!state.value) return null;
   return (
     state.value.targets.find((t) => t.id === state.value?.activeTargetId) ??
@@ -104,517 +189,698 @@ const activeTarget = computed(() => {
   );
 });
 
-const sortedSidebarTargets = computed(() => {
-  if (!state.value) return [];
-  const activeId = state.value.activeTargetId;
-  return [...state.value.targets].sort((a, b) => {
-    if (a.id === activeId) return -1;
-    if (b.id === activeId) return 1;
-    if (a.running !== b.running) return a.running ? -1 : 1;
-    return 0;
-  });
+const selectedAppTarget = computed<TargetSummary | null>(() => {
+  if (!state.value || currentRoute.value.kind !== "app") return null;
+  return (
+    state.value.targets.find((t) => t.id === (currentRoute.value as { kind: "app"; appId: string }).appId) ??
+    activeTarget.value
+  );
 });
 
-const runningTargetCount = computed(
-  () => state.value?.targets.filter((t) => t.running).length ?? 0
+const sidebarBattery = computed(() =>
+  state.value ? formatSidebarBattery(state.value.device) : ""
 );
 
-const sidebarBatteryLabel = computed(() =>
-  state.value?.device ? formatSidebarBattery(state.value.device) : "—"
-);
+interface SettingsNavItem {
+  id: SettingsSection;
+  label: string;
+  keywords: string;
+}
 
-const topbarDeviceBadge = computed(() =>
-  state.value?.device ? formatCompactDeviceBadge(state.value.device) : "未连接"
-);
-
-const topbarDeviceTitle = computed(() =>
-  state.value?.device ? formatDeviceStatusPill(state.value.device) : "未连接"
-);
-
-const navItems: { id: TabID; label: string; testId: string }[] = [
-  { id: "deck", label: "Deck 总览", testId: "tab-deck" },
-  { id: "targets", label: "AI 目标", testId: "tab-targets" },
-  { id: "integrations", label: "状态与权限", testId: "tab-integrations" },
-  { id: "hardware", label: "AU05 硬件", testId: "tab-hardware" },
+const settingsNavItems: SettingsNavItem[] = [
+  { id: "general", label: "通用", keywords: "外观 主题 深色 浅色 窗口 玻璃 通透 素白 程序坞 浮层 动效" },
+  { id: "voice", label: "语音输入", keywords: "豆包 ptt 按住说话 热键 option 聚焦 输入法" },
+  { id: "device", label: "设备", keywords: "au05 硬件 蓝牙 接收器 模拟 亮度 指示灯 降噪 待机 休眠" },
+  { id: "integrations", label: "AI 集成", keywords: "hook webhook 同步 状态 模拟 antigravity codex claude cursor" },
+  { id: "permissions", label: "权限", keywords: "辅助功能 输入监控 自检 诊断 授权 隐私" },
+  { id: "data", label: "数据", keywords: "导入 导出 备份 json 配置" },
+  { id: "about", label: "关于", keywords: "版本 更新 平台 go" },
 ];
 
-const activeNavIndex = computed(() => {
-  const idx = navItems.findIndex((item) => item.id === activeTab.value);
-  return idx >= 0 ? idx : 0;
+const filteredSettingsItems = computed(() => {
+  const q = settingsSearch.value.trim().toLowerCase();
+  if (!q) return settingsNavItems;
+  return settingsNavItems.filter(
+    (item) => item.label.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q)
+  );
 });
 
-const themeOptions: { id: ThemeMode; label: string; testId: string }[] = [
-  { id: "light", label: "浅色", testId: "theme-light" },
-  { id: "dark", label: "深色", testId: "theme-dark" },
-  { id: "system", label: "自动", testId: "theme-system" },
-];
-
-const themeIndex = computed(() => {
-  const idx = themeOptions.findIndex((t) => t.id === themeMode.value);
-  return idx >= 0 ? idx : 2;
+watch(filteredSettingsItems, (list) => {
+  if (
+    currentRoute.value.kind === "settings" &&
+    list.length > 0 &&
+    !list.some((item) => item.id === (currentRoute.value as { kind: "settings"; section: SettingsSection }).section)
+  ) {
+    navigateTo({ kind: "settings", section: list[0].id });
+  }
 });
 
-function applyState(next: StudioState, force = false) {
-  if (!force && state.value && !shouldApplyRevision(state.value.revision, next.revision)) {
-    return;
-  }
-  state.value = next;
-  loadError.value = "";
+const breadcrumbText = computed(() => {
+  const r = currentRoute.value;
+  if (r.kind === "home") return "首页";
+  if (r.kind === "recipes") return "场景配方";
+  if (r.kind === "stats") return "使用统计";
+  if (r.kind === "device") return "设备 › AU05 Vibe Key";
+  if (r.kind === "app") return `AI 应用 › ${selectedAppTarget.value?.name ?? r.appId}`;
+  const label = settingsNavItems.find((s) => s.id === r.section)?.label ?? "通用";
+  return `设置 › ${label}`;
+});
+
+/* ---- Handlers ---- */
+
+function openAddCustomModal() {
+  editingProfile.value = null;
+  profileModalError.value = "";
+  customModalOpen.value = true;
 }
 
-async function runUpdate(fn: () => Promise<StudioState>, successMsg?: string) {
+function openEditCustomModal(target: TargetSummary) {
+  editingProfile.value = target;
+  profileModalError.value = "";
+  customModalOpen.value = true;
+}
+
+async function onSaveCustomProfile(profile: CustomProfileInput) {
+  savingProfile.value = true;
+  profileModalError.value = "";
   try {
-    const next = await fn();
-    applyState(next);
-    if (successMsg) notify(successMsg);
+    const next = await bridge.saveCustomProfile(profile);
+    commitState(next);
+    customModalOpen.value = false;
+    const saved =
+      next.targets.find((t) => t.id === profile.id) ??
+      next.targets.find((t) => t.name === profile.name);
+    if (saved) {
+      navigateTo({ kind: "app", appId: saved.id });
+    }
+    showToast(`已保存自定义应用「${profile.name}」`);
   } catch (err) {
-    notify(err instanceof Error ? err.message : String(err));
-  }
-}
-
-async function handleSaveCustomProfile(profile: CustomProfileInput): Promise<void> {
-  const next = await studioBridge.saveCustomProfile(profile);
-  applyState(next);
-  notify(`已保存 ${profile.name}`);
-}
-
-async function handleUpdateLayer(layer: LayerConfig): Promise<void> {
-  try {
-    const next = await studioBridge.updateLayer(layer);
-    applyState(next);
-  } catch (err) {
-    notify(err instanceof Error ? err.message : String(err));
-    throw err;
-  }
-}
-
-async function handleUpdatePtt(ptt: PTTConfig): Promise<void> {
-  try {
-    const next = await studioBridge.updatePTTConfig(ptt);
-    applyState(next);
-  } catch (err) {
-    notify(err instanceof Error ? err.message : String(err));
-    throw err;
-  }
-}
-
-async function handleImportConfig(raw: string): Promise<void> {
-  try {
-    const next = await studioBridge.importConfig(raw);
-    applyState(next);
-    notify("配置已成功导入");
-  } catch (err) {
-    notify(err instanceof Error ? err.message : String(err));
-    throw err;
-  }
-}
-
-async function handleOpenSystemSettings(pane: "accessibility" | "input_monitoring") {
-  try {
-    await studioBridge.openSystemSettings(pane);
-  } catch (err) {
-    notify(err instanceof Error ? err.message : String(err));
-  }
-}
-
-async function loadInitialState() {
-  loading.value = true;
-  loadError.value = "";
-  try {
-    const snap = await studioBridge.getState();
-    applyState(snap, state.value === null);
-  } catch (err) {
-    loadError.value = err instanceof Error ? err.message : String(err);
+    profileModalError.value = err instanceof Error ? err.message : "保存自定义应用失败";
   } finally {
-    loading.value = false;
+    savingProfile.value = false;
   }
 }
 
-function toggleRoutingMode() {
-  if (!state.value) return;
-  const next = state.value.routingMode === "auto_follow" ? "locked" : "auto_follow";
-  runUpdate(
-    () => studioBridge.setRoutingMode(next),
-    next === "auto_follow" ? "已切换为自动跟随前景应用" : "已锁定当前目标应用"
-  );
-}
-
-function toggleQuickTransport() {
-  if (!state.value) return;
-  const next: TransportMode = state.value.device.transportMode === "virtual" ? "auto" : "virtual";
-  runUpdate(
-    () => studioBridge.setTransportMode(next),
-    next === "virtual" ? "已开启虚拟模拟器模式" : "已切换至自动探测实机模式"
-  );
-}
-
-function selectSidebarTarget(targetId: string, name: string) {
-  runUpdate(
-    () => studioBridge.setActiveTarget(targetId, state.value?.routingMode === "locked"),
-    `当前目标：${name}`
-  );
-}
-
-function selectTheme(mode: ThemeMode) {
-  runUpdate(() => studioBridge.setTheme(mode));
-}
-
-function onMediaChange(ev: MediaQueryListEvent) {
-  systemPrefersDark.value = ev.matches;
-}
-
-onMounted(async () => {
-  if (typeof window !== "undefined") {
-    mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    systemPrefersDark.value = mediaQuery.matches;
-    mediaQuery.addEventListener("change", onMediaChange);
+async function onDeleteCustomProfile(targetId: string) {
+  await runMutation(() => bridge.deleteCustomProfile(targetId), "已删除自定义应用");
+  if (currentRoute.value.kind === "app" && currentRoute.value.appId === targetId) {
+    navigateTo({ kind: "home" });
   }
-  unsubscribe = studioBridge.onStateUpdated((next) => {
-    applyState(next);
-  });
-  await loadInitialState();
-});
+}
 
-onUnmounted(() => {
-  unsubscribe?.();
-  mediaQuery?.removeEventListener("change", onMediaChange);
-  if (toastTimer) clearTimeout(toastTimer);
-});
+async function onRunSelfCheck() {
+  runningSelfCheck.value = true;
+  try {
+    selfCheckReport.value = await bridge.runSelfCheck();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "自检运行失败");
+  } finally {
+    runningSelfCheck.value = false;
+  }
+}
+
+async function onExportConfig() {
+  try {
+    const raw = await bridge.exportConfig();
+    settingsViewRef.value?.setExportedJson(raw);
+    try {
+      await navigator.clipboard.writeText(raw);
+    } catch {
+      // ignore
+    }
+    showToast("配置已导出并复制到剪贴板");
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "导出失败");
+  }
+}
+
+function openQuickSelfCheck() {
+  navigateTo({ kind: "settings", section: "permissions" });
+  onRunSelfCheck();
+}
 </script>
 
 <template>
-  <!-- Fixed inset-0 root immunizes macOS WKWebView against rubber-band overscroll shifting header -->
-  <div class="fixed inset-0 flex flex-col overflow-hidden bg-[var(--ui-canvas)] text-[var(--ui-ink)]">
-    <!-- Compact Native macOS Titlebar (38px, pl-[78px] clears traffic lights, zero redundant backdrop-blur) -->
-    <header
-      class="macos-drag flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-divider)] bg-[var(--ui-topbar)] pl-[78px] pr-3"
-      data-testid="top-status-bar"
+  <div class="meso-shell fixed inset-0 flex overflow-hidden select-none">
+    <!-- Left Collapsible Monochrome Sidebar (196px at min / 208px at default) -->
+    <aside
+      v-if="!sidebarCollapsed"
+      data-testid="meso-sidebar"
+      class="flex h-full w-[196px] shrink-0 flex-col overflow-hidden min-[840px]:w-[208px]"
     >
-      <div class="macos-no-drag flex min-w-0 items-center gap-2">
-        <div class="flex min-w-0 items-center gap-1.5">
-          <span
-            v-if="activeTarget"
-            class="h-[7px] w-[7px] shrink-0 rounded-full"
-            :style="{ backgroundColor: activeTarget.accentColor }"
-          />
-          <span class="truncate text-[12.5px] font-medium text-[var(--ui-ink)]" data-testid="active-target-name">
-            {{ activeTarget?.name ?? "Vibe Key Studio" }}
-          </span>
-        </div>
-
-        <span
-          v-if="activeTarget"
-          data-testid="active-status-pill"
-          :class="getStatusMeta(activeTarget.status).badgeClass"
-        >
-          <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(activeTarget.status).dotClass" />
-          {{ getStatusMeta(activeTarget.status).label }}
-        </span>
-
+      <!-- Top 44px Drag Header (Clears macOS Traffic Lights X:16 Y:16) -->
+      <div class="macos-drag flex h-[44px] shrink-0 items-center justify-end gap-1 px-2.5 pl-[74px]">
         <button
-          v-if="state"
+          v-if="!isSettingsMode"
           type="button"
-          data-testid="routing-mode-toggle"
-          class="ui-btn-compact"
-          @click="toggleRoutingMode"
+          data-testid="sidebar-activity-btn"
+          title="查看使用统计与活动记录"
+          aria-label="查看活动记录"
+          class="macos-no-drag meso-icon-btn"
+          @click="navigateTo({ kind: 'stats' })"
         >
-          {{ state.routingMode === "auto_follow" ? "自动跟随" : "已锁定" }}
-        </button>
-
-        <span
-          v-if="state?.pttActive"
-          data-testid="topbar-ptt-badge"
-          class="status-pill status-pill-done"
-        >
-          <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
-          录音中
-        </span>
-      </div>
-
-      <div v-if="state" class="macos-no-drag flex shrink-0 items-center gap-1.5">
-        <button
-          v-if="!state.permissions.accessibility"
-          type="button"
-          data-testid="topbar-accessibility-pill"
-          title="点击请求「辅助功能」权限，以向 AI 助手发送快捷键与豆包右 Option"
-          class="ui-pressable inline-flex h-[22px] items-center gap-1.5 rounded-[6px] border border-[var(--ui-warn-border)] bg-[var(--ui-card-waiting)] px-2 text-[11px] font-medium text-[var(--ui-waiting)] cursor-pointer"
-          @click="runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
-        >
-          <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
-          <span>需授权辅助功能</span>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M8 2.2a3.8 3.8 0 00-3.8 3.8v2.3L3 10.4v.8h10v-.8l-1.2-2.1V6A3.8 3.8 0 008 2.2zM6.6 12.6a1.5 1.5 0 002.8 0"
+              stroke="currentColor"
+              stroke-width="1.3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
         </button>
 
         <button
           type="button"
-          data-testid="transport-quick-toggle"
-          :title="`${topbarDeviceTitle}（点击切换模拟器 / 自动实机）`"
-          class="ui-btn-compact tabular-nums"
-          @click="toggleQuickTransport"
+          data-testid="sidebar-toggle-btn"
+          title="折叠侧边栏"
+          aria-label="折叠侧边栏"
+          class="macos-no-drag meso-icon-btn"
+          @click="sidebarCollapsed = true"
         >
-          <span
-            class="h-1.5 w-1.5 rounded-full"
-            :class="state.device.connected ? 'status-dot-done' : 'status-dot-todo'"
-          />
-          <span>{{ topbarDeviceBadge }}</span>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="2.8" width="12" height="10.4" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+            <path d="M5.8 3.2v9.6" stroke="currentColor" stroke-width="1.25" />
+          </svg>
         </button>
       </div>
-    </header>
 
-    <!-- Main Split: Compact 160px Source-List Sidebar + Jewel Workspace -->
-    <div class="flex min-h-0 flex-1 overflow-hidden">
-      <aside class="flex h-full min-h-0 w-[160px] shrink-0 flex-col border-r border-[var(--ui-divider)] bg-[var(--ui-sidebar)] p-2">
-        <!-- 1. Primary Navigation (GPU-Gliding Active Pill, Zero Weight Shift) -->
-        <nav class="relative shrink-0" aria-label="主导航">
-          <span
-            class="pointer-events-none absolute left-0 right-0 top-0 h-[26px] rounded-[6px] bg-[var(--ui-selection)]"
-            :style="{
-              transform: `translate3d(0, ${activeNavIndex * 28}px, 0)`,
-              transition: 'transform var(--dur-base) var(--ease-out-quint)',
-              boxShadow: 'var(--ui-specular)',
-            }"
-            aria-hidden="true"
-          />
-
-          <div class="relative z-10 flex flex-col gap-[2px]">
-            <button
-              v-for="item in navItems"
-              :key="item.id"
-              type="button"
-              :data-testid="item.testId"
-              :aria-current="activeTab === item.id ? 'page' : undefined"
-              class="ui-pressable flex h-[26px] w-full items-center gap-2 rounded-[6px] pl-2 pr-2.5 text-left text-[12px] font-medium cursor-pointer"
-              :class="
-                activeTab === item.id
-                  ? 'text-[var(--ui-brand)]'
-                  : 'text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-ink)]'
-              "
-              @click="activeTab = item.id"
-            >
-              <svg
-                v-if="item.id === 'deck'"
-                class="h-3.5 w-3.5 shrink-0 opacity-85"
-                viewBox="0 0 16 16"
-                fill="none"
-                aria-hidden="true"
-              >
-                <rect x="4.5" y="1.75" width="7" height="12.5" rx="1.75" stroke="currentColor" stroke-width="1.3" />
-                <circle cx="8" cy="5.75" r="1.4" stroke="currentColor" stroke-width="1.2" />
-                <path d="M6.5 9.25H9.5M6.5 11.25H9.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-              </svg>
-              <svg
-                v-else-if="item.id === 'targets'"
-                class="h-3.5 w-3.5 shrink-0 opacity-85"
-                viewBox="0 0 16 16"
-                fill="none"
-                aria-hidden="true"
-              >
-                <rect x="2" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-                <rect x="9" y="2" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-                <rect x="2" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-                <rect x="9" y="9" width="5" height="5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
-              </svg>
-              <svg
-                v-else-if="item.id === 'integrations'"
-                class="h-3.5 w-3.5 shrink-0 opacity-85"
-                viewBox="0 0 16 16"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path d="M8 2L13 4.2V7.8C13 11 10.8 13.4 8 14.2C5.2 13.4 3 11 3 7.8V4.2L8 2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-                <path d="M5.8 8.1L7.3 9.6L10.3 6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              <svg
-                v-else
-                class="h-3.5 w-3.5 shrink-0 opacity-85"
-                viewBox="0 0 16 16"
-                fill="none"
-                aria-hidden="true"
-              >
-                <circle cx="8" cy="8" r="5.25" stroke="currentColor" stroke-width="1.3" />
-                <path d="M8 5.25V8L10 9.25" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              <span class="truncate">{{ item.label }}</span>
-            </button>
-          </div>
-        </nav>
-
-        <!-- 2. Middle Live Section: Quick Target Switcher (Eliminates 65% Sidebar Dead Void!) -->
-        <div
-          v-if="state"
-          class="mt-2.5 flex min-h-0 flex-1 flex-col border-t border-[var(--ui-divider-subtle)] pt-2"
-          data-testid="sidebar-target-list"
-        >
-          <div class="mb-1 flex items-center justify-between px-1.5 text-[10.5px] font-medium text-[var(--ui-muted)]">
-            <span>目标切换</span>
-            <span class="tabular-nums">{{ runningTargetCount }}/{{ state.targets.length }}</span>
-          </div>
-
-          <div class="min-h-0 flex-1 space-y-[1px] overflow-y-auto pr-0.5">
-            <button
-              v-for="target in sortedSidebarTargets"
-              :key="target.id"
-              type="button"
-              :title="`${target.name} · ${getStatusMeta(target.status).label}`"
-              class="ui-pressable flex h-[24px] w-full items-center justify-between gap-1.5 rounded-[5px] px-1.5 text-left text-[11.5px] font-medium cursor-pointer"
-              :class="
-                state.activeTargetId === target.id
-                  ? 'bg-[var(--ui-hover)] text-[var(--ui-ink)]'
-                  : 'text-[var(--ui-muted)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-ink)]'
-              "
-              @click="selectSidebarTarget(target.id, target.name)"
-            >
-              <span class="flex min-w-0 items-center gap-1.5">
-                <span
-                  class="h-1.5 w-1.5 shrink-0 rounded-full"
-                  :class="getStatusMeta(target.status).dotClass"
-                />
-                <span class="truncate">{{ target.name }}</span>
-              </span>
-
-              <svg
-                v-if="state.activeTargetId === target.id && state.routingMode === 'locked'"
-                class="h-2.5 w-2.5 shrink-0 text-[var(--ui-brand)]"
-                viewBox="0 0 12 12"
-                fill="none"
-                aria-label="已锁定"
-              >
-                <rect x="2.5" y="5.5" width="7" height="5" rx="1.2" stroke="currentColor" stroke-width="1.2" />
-                <path d="M4 5.5V4a2 2 0 1 1 4 0v1.5" stroke="currentColor" stroke-width="1.2" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <!-- 3. Pinned Compact Footer (Zero Bottom Clipping) -->
-        <div class="mt-1.5 shrink-0 space-y-1.5 border-t border-[var(--ui-divider-subtle)] pt-2">
-          <div
-            class="seg-track h-6"
-            role="radiogroup"
-            aria-label="界面主题"
-            :style="{ '--seg-count': 3, '--seg-index': themeIndex }"
+      <!-- SIDEBAR MODE A: Settings Mode (Meso Settings Sidebar) -->
+      <template v-if="isSettingsMode">
+        <div class="px-2.5 pb-2 space-y-2">
+          <button
+            type="button"
+            data-testid="settings-back-btn"
+            class="meso-nav-item"
+            @click="exitSettings"
           >
-            <span class="seg-thumb" />
-            <button
-              v-for="opt in themeOptions"
-              :key="opt.id"
-              type="button"
-              role="radio"
-              :aria-checked="themeMode === opt.id"
-              :data-testid="opt.testId"
-              class="seg-btn text-[10.5px]"
-              :class="themeMode === opt.id ? 'is-active' : ''"
-              @click="selectTheme(opt.id)"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M8.8 3L4.8 7l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>返回</span>
+          </button>
 
-          <div v-if="state" class="space-y-0.5 px-1 text-[10.5px] text-[var(--ui-muted)] tabular-nums">
-            <div class="flex items-center justify-between">
-              <span>AU05</span>
-              <span class="text-[var(--ui-ink-secondary)]" data-testid="sidebar-battery">
-                {{ sidebarBatteryLabel }}
-              </span>
-            </div>
-            <div class="flex items-center justify-between">
-              <span>权限</span>
-              <span :style="{ color: state.permissions.accessibility ? 'var(--ui-done)' : 'var(--ui-waiting)' }">
-                {{ state.permissions.accessibility ? "已就绪" : "待授权" }}
-              </span>
-            </div>
-            <div class="font-mono text-[10px] opacity-75" data-testid="sidebar-version">
-              v{{ state.appVersion.replace(/^v/, "") }}
-            </div>
+          <!-- Meso Pill Search Bar -->
+          <div class="relative">
+            <svg
+              class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--p-text-3)]"
+              width="12"
+              height="12"
+              viewBox="0 0 14 14"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle cx="6" cy="6" r="4" stroke="currentColor" stroke-width="1.35" />
+              <path d="M9.2 9.2L12 12" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            </svg>
+            <input
+              v-model="settingsSearch"
+              data-testid="settings-search-input"
+              type="search"
+              placeholder="搜索"
+              aria-label="搜索设置"
+              class="ui-input w-full pl-7 pr-2.5 text-[12px]"
+            />
           </div>
         </div>
-      </aside>
 
-      <!-- Main Workspace (Deck owns zero-scroll h-full; other views own internal scroller) -->
-      <main class="min-w-0 min-h-0 flex-1 overflow-hidden bg-[var(--ui-canvas)]">
-        <div
-          v-if="!state"
-          class="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center"
-        >
-          <template v-if="loadError">
-            <p class="text-[12.5px] font-medium text-[var(--ui-ink)]">无法连接到 Vibe Key 后台服务</p>
-            <p class="max-w-sm text-[11px] text-[var(--ui-muted)] text-pretty">{{ loadError }}</p>
+        <nav class="min-h-0 flex-1 overflow-y-auto px-2.5 py-1 space-y-0.5" aria-label="设置分类">
+          <button
+            v-for="item in filteredSettingsItems"
+            :key="item.id"
+            type="button"
+            :data-testid="`settings-tab-${item.id}`"
+            class="meso-nav-item"
+            :class="currentRoute.kind === 'settings' && currentRoute.section === item.id ? 'is-active' : ''"
+            @click="navigateTo({ kind: 'settings', section: item.id })"
+          >
+            <!-- Clean Monochrome SF-Style Settings Icons -->
+            <svg v-if="item.id === 'general'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3" />
+              <path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+            </svg>
+            <svg v-else-if="item.id === 'voice'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="6" y="2.2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.3" />
+              <path d="M4 7.8a4 4 0 008 0M8 11.8v2M6 13.8h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+            <svg v-else-if="item.id === 'device'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="4.5" y="1.8" width="7" height="12.4" rx="2" stroke="currentColor" stroke-width="1.3" />
+              <circle cx="8" cy="6" r="1.6" stroke="currentColor" stroke-width="1.2" />
+              <path d="M6.6 10h2.8M6.6 12h2.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+            </svg>
+            <svg v-else-if="item.id === 'integrations'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M5.5 10.5L10.5 5.5M6.2 4.5l1.5-1.5a2.5 2.5 0 013.5 3.5L9.7 8M9.8 11.5l-1.5 1.5a2.5 2.5 0 01-3.5-3.5L6.3 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            </svg>
+            <svg v-else-if="item.id === 'permissions'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+            </svg>
+            <svg v-else-if="item.id === 'data'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <ellipse cx="8" cy="4.2" rx="4.8" ry="1.8" stroke="currentColor" stroke-width="1.3" />
+              <path d="M3.2 4.2v7.6c0 1 2.1 1.8 4.8 1.8s4.8-.8 4.8-1.8V4.2M3.2 8c0 1 2.1 1.8 4.8 1.8s4.8-.8 4.8-1.8" stroke="currentColor" stroke-width="1.3" />
+            </svg>
+            <svg v-else width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3" />
+              <path d="M8 7.2v3.6M8 5.1h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <span class="truncate">{{ item.label }}</span>
+          </button>
+        </nav>
+      </template>
+
+      <!-- SIDEBAR MODE B: Main Workspace Sidebar (Meso Home Sidebar) -->
+      <template v-else>
+        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-2 space-y-4">
+          <!-- Primary Navigation -->
+          <nav class="space-y-0.5" aria-label="主导航">
             <button
               type="button"
-              data-testid="retry-load-btn"
-              class="ui-btn-primary mt-1"
-              @click="loadInitialState"
+              data-testid="nav-home"
+              class="meso-nav-item"
+              :class="currentRoute.kind === 'home' ? 'is-active' : ''"
+              @click="navigateTo({ kind: 'home' })"
             >
-              重新连接
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2.6 7.3L8 2.8l5.4 4.5M4.2 6.5v6.2a.8.8 0 00.8.8h6a.8.8 0 00.8-.8V6.5"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>首页</span>
             </button>
-          </template>
-          <span v-else class="text-[12px] text-[var(--ui-muted)]">
-            {{ loading ? "正在加载 Vibe Key Studio..." : "等待服务就绪..." }}
+
+            <button
+              type="button"
+              data-testid="nav-recipes"
+              class="meso-nav-item"
+              :class="currentRoute.kind === 'recipes' ? 'is-active' : ''"
+              @click="navigateTo({ kind: 'recipes' })"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2.5 5.2L8 2.5l5.5 2.7L8 8 2.5 5.2zM2.5 8.3L8 11l5.5-2.7M2.5 11.2L8 13.8l5.5-2.6"
+                  stroke="currentColor"
+                  stroke-width="1.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>场景配方</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="nav-stats"
+              class="meso-nav-item"
+              :class="currentRoute.kind === 'stats' ? 'is-active' : ''"
+              @click="navigateTo({ kind: 'stats' })"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M3 13V9.5M6.3 13V6M9.7 13V7.8M13 13V3.5"
+                  stroke="currentColor"
+                  stroke-width="1.45"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>使用统计</span>
+            </button>
+          </nav>
+
+          <!-- Devices Section -->
+          <section>
+            <div class="mb-1 px-2 text-[11px] font-medium text-[var(--p-text-3)]">设备</div>
+            <button
+              type="button"
+              data-testid="nav-device"
+              class="meso-nav-item justify-between"
+              :class="currentRoute.kind === 'device' ? 'is-active' : ''"
+              @click="navigateTo({ kind: 'device' })"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <svg width="13" height="15" viewBox="0 0 14 16" fill="none" class="shrink-0" aria-hidden="true">
+                  <rect x="3" y="1" width="8" height="14" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+                  <circle cx="7" cy="5.5" r="1.6" stroke="currentColor" stroke-width="1.15" />
+                  <path d="M5.4 9.5h3.2M5.4 11.6h3.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+                </svg>
+                <span class="truncate">AU05 Vibe Key</span>
+              </span>
+              <span
+                data-testid="sidebar-battery"
+                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+              >
+                {{ sidebarBattery }}
+              </span>
+            </button>
+          </section>
+
+          <!-- AI Apps Section (Zero-Surprise In-App Navigation ONLY!) -->
+          <section v-if="state">
+            <div class="mb-1 flex items-center justify-between px-2">
+              <span class="text-[11px] font-medium text-[var(--p-text-3)]">AI 应用</span>
+              <button
+                type="button"
+                data-testid="add-custom-app-btn"
+                title="添加自定义 AI 应用"
+                aria-label="添加自定义 AI 应用"
+                class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[var(--p-text-3)] hover:bg-[var(--p-hover)] hover:text-[var(--p-text)]"
+                @click="openAddCustomModal"
+              >
+                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M6 2.2v7.6M2.2 6h7.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+
+            <div class="space-y-0.5">
+              <button
+                v-for="target in state.targets"
+                :key="target.id"
+                type="button"
+                :data-testid="`sidebar-app-${target.id}`"
+                class="meso-nav-item justify-between"
+                :class="currentRoute.kind === 'app' && currentRoute.appId === target.id ? 'is-active' : ''"
+                @click="navigateTo({ kind: 'app', appId: target.id })"
+              >
+                <span class="flex min-w-0 items-center gap-2">
+                  <span
+                    class="h-[7px] w-[7px] shrink-0 rounded-full"
+                    :class="getStatusMeta(target.status).dotClass"
+                  />
+                  <span class="truncate">{{ target.name }}</span>
+                </span>
+                <svg
+                  v-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
+                  width="11"
+                  height="11"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  class="shrink-0 text-[var(--p-text-3)]"
+                  aria-label="已锁定"
+                >
+                  <rect x="2.5" y="5.5" width="7" height="5" rx="1.2" stroke="currentColor" stroke-width="1.2" />
+                  <path d="M4.2 5.5V4a1.8 1.8 0 013.6 0v1.5" stroke="currentColor" stroke-width="1.2" />
+                </svg>
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pinned Meso Brand Footer -->
+        <div
+          class="flex h-[44px] shrink-0 items-center justify-between px-3"
+          style="border-top: 1px solid var(--p-line-subtle);"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <span
+              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
+              style="background: var(--p-field);"
+            >
+              <svg width="11" height="16" viewBox="0 0 14 20" fill="none" aria-hidden="true">
+                <rect x="2" y="1" width="10" height="18" rx="3" stroke="var(--p-text)" stroke-width="1.4" />
+                <circle cx="7" cy="6.8" r="2.2" stroke="var(--p-text)" stroke-width="1.3" />
+                <rect x="4.8" y="11" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
+                <rect x="4.8" y="13.6" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
+                <rect x="4.8" y="16.2" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
+              </svg>
+            </span>
+            <div class="min-w-0 leading-tight">
+              <div class="truncate text-[12.5px] font-semibold text-[var(--p-text)]">Vibe Key</div>
+              <div
+                data-testid="sidebar-version"
+                class="font-mono text-[10px] text-[var(--p-text-3)] tabular-nums"
+              >
+                v{{ state?.appVersion ?? "0.3.0" }}
+              </div>
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="open-settings-btn"
+              title="设置"
+              aria-label="打开设置"
+              class="meso-icon-btn"
+              @click="navigateTo({ kind: 'settings', section: 'general' })"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.3" />
+                <path
+                  d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"
+                  stroke="currentColor"
+                  stroke-width="1.25"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              data-testid="open-selfcheck-btn"
+              title="权限与系统自检"
+              aria-label="打开系统自检"
+              class="meso-icon-btn"
+              @click="openQuickSelfCheck"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.25" />
+                <path
+                  d="M6.4 6.2a1.7 1.7 0 013.2.7c0 1.1-1.6 1.4-1.6 2.4M8 11.4h.01"
+                  stroke="currentColor"
+                  stroke-width="1.35"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </template>
+    </aside>
+
+    <!-- Right Floating Rounded Main Sheet (14px radius, 8px inset frame margin) -->
+    <section
+      class="meso-sheet my-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden"
+      :class="sidebarCollapsed ? 'ml-2' : 'ml-0'"
+      data-testid="meso-main-sheet"
+    >
+      <!-- Quiet 44px Sheet Header (Native Drag Region + Back/Forward + Breadcrumb) -->
+      <header
+        class="macos-drag flex h-[44px] shrink-0 items-center justify-between gap-3 px-4"
+        :class="sidebarCollapsed ? 'pl-[76px]' : ''"
+        style="border-bottom: 1px solid var(--p-line-subtle);"
+      >
+        <div class="macos-no-drag flex min-w-0 items-center gap-1.5">
+          <button
+            v-if="sidebarCollapsed"
+            type="button"
+            data-testid="sidebar-expand-btn"
+            title="展开侧边栏"
+            aria-label="展开侧边栏"
+            class="meso-icon-btn mr-0.5"
+            @click="sidebarCollapsed = false"
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2" y="2.8" width="12" height="10.4" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+              <path d="M5.8 3.2v9.6" stroke="currentColor" stroke-width="1.25" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            data-testid="nav-back"
+            aria-label="后退"
+            :disabled="!canGoBack"
+            class="meso-icon-btn"
+            @click="goBack"
+          >
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M8.8 3L4.8 7l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            data-testid="nav-forward"
+            aria-label="前进"
+            :disabled="!canGoForward"
+            class="meso-icon-btn"
+            @click="goForward"
+          >
+            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <span
+            data-testid="sheet-breadcrumb"
+            class="ml-1 truncate text-[13px] font-medium text-[var(--p-text)]"
+          >
+            {{ breadcrumbText }}
           </span>
         </div>
 
-        <Transition v-else name="view-fade" mode="out-in">
-          <DeckView
-            v-if="activeTab === 'deck'"
-            key="deck"
+        <!-- Subtle Right Contextual Pills -->
+        <div class="macos-no-drag flex shrink-0 items-center gap-2">
+          <span
+            v-if="state?.pttActive"
+            data-testid="topbar-ptt-badge"
+            class="status-pill status-pill-done"
+          >
+            <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
+            正在录音
+          </span>
+
+          <button
+            v-if="state && !state.permissions.accessibility"
+            type="button"
+            data-testid="topbar-accessibility-pill"
+            class="ui-pressable status-pill status-pill-waiting cursor-pointer"
+            @click="navigateTo({ kind: 'settings', section: 'permissions' })"
+          >
+            <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
+            辅助功能未授权
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Sheet Content -->
+      <main class="min-h-0 flex-1 overflow-hidden">
+        <!-- Loading -->
+        <div v-if="loading && !state" class="flex h-full items-center justify-center text-[12.5px] text-[var(--p-text-2)]">
+          正在连接 Vibe Key Studio...
+        </div>
+
+        <!-- Error -->
+        <div v-else-if="loadError && !state" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+          <div class="text-[13.5px] font-medium text-[var(--p-text)]">{{ loadError }}</div>
+          <button type="button" data-testid="retry-load-btn" class="ui-btn-primary" @click="loadInitialState">
+            重新连接
+          </button>
+        </div>
+
+        <!-- Active View -->
+        <Transition v-else-if="state" name="view-fade" mode="out-in">
+          <HomeView
+            v-if="currentRoute.kind === 'home'"
+            key="home"
             :state="state"
-            :on-update-layer="handleUpdateLayer"
-            :on-update-ptt="handleUpdatePtt"
-            @select-layer="(idx: number) => runUpdate(() => studioBridge.setActiveLayer(idx), state?.showHud ? `切换到 Layer ${idx + 1}` : undefined)"
-            @reset-layer="(idx: number) => runUpdate(() => studioBridge.resetLayer(idx), `已恢复 Layer ${idx + 1} 默认键位`)"
-            @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
-            @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
-            @clear-activities="() => runUpdate(() => studioBridge.clearActivities(), '已清空活动记录')"
+            :active-target="activeTarget"
+            @open-device="navigateTo({ kind: 'device' })"
+            @open-app="navigateTo({ kind: 'app', appId: $event })"
+            @open-stats="navigateTo({ kind: 'stats' })"
+            @toggle-auto-follow="
+              runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
+            "
           />
 
-          <TargetsView
-            v-else-if="activeTab === 'targets'"
-            key="targets"
+          <DeviceStudioView
+            v-else-if="currentRoute.kind === 'device'"
+            key="device"
             :state="state"
-            :on-save-profile="handleSaveCustomProfile"
-            @lock-target="(id: string) => runUpdate(() => studioBridge.setActiveTarget(id, true), '已锁定控制目标')"
-            @focus-target="(id: string) => runUpdate(() => studioBridge.setActiveTarget(id, false), '已聚焦目标应用')"
-            @test-action="(id: string, act: ActionID) => runUpdate(() => studioBridge.executeAction(id, act), '已发送测试动作')"
-            @delete-profile="(id: string) => runUpdate(() => studioBridge.deleteCustomProfile(id), '已删除自定义应用')"
+            :active-target="activeTarget"
+            @select-layer="runMutation(() => bridge.setActiveLayer($event))"
+            @reset-layer="runMutation(() => bridge.resetLayer($event), '已恢复当前层默认键位')"
+            @update-layer="runMutation(() => bridge.updateLayer($event))"
+            @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
+            @trigger-control="(c, g) => runMutation(() => bridge.triggerControl(c, g))"
+            @simulate-key-hold="(c, d) => runMutation(() => bridge.simulateKeyHold(c, d))"
           />
 
-          <IntegrationsView
-            v-else-if="activeTab === 'integrations'"
-            key="integrations"
+          <RecipesView
+            v-else-if="currentRoute.kind === 'recipes'"
+            key="recipes"
             :state="state"
-            @install-hook="(id: string) => runUpdate(() => studioBridge.installHook(id), '状态同步已安装')"
-            @uninstall-hook="(id: string) => runUpdate(() => studioBridge.uninstallHook(id), '已卸载状态同步')"
-            @simulate-status="(id: string, s: AgentStatus, d?: string) => runUpdate(() => studioBridge.simulateStatus(id, s, d), `已模拟状态：${getStatusMeta(s).label}`)"
-            @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
-            @open-system-settings="(pane) => handleOpenSystemSettings(pane)"
+            :active-target="activeTarget"
+            @select-layer="runMutation(() => bridge.setActiveLayer($event), '已切换功能层')"
+            @open-device="navigateTo({ kind: 'device' })"
           />
 
-          <HardwareView
-            v-else-if="activeTab === 'hardware'"
-            key="hardware"
+          <StatsView
+            v-else-if="currentRoute.kind === 'stats'"
+            key="stats"
             :state="state"
-            :bridge-mode="studioBridge.mode"
-            :on-import-config="handleImportConfig"
-            @set-transport-mode="(m: TransportMode) => runUpdate(() => studioBridge.setTransportMode(m), '连接模式已切换')"
-            @update-settings="(s: HardwareSettings) => runUpdate(() => studioBridge.updateHardwareSettings(s), '硬件参数已保存')"
-            @reconnect="() => runUpdate(() => studioBridge.reconnectDevice(), '已重新连接 AU05')"
-            @safe-disconnect="() => runUpdate(() => studioBridge.safeDisconnect(), '已安全断开并归还离线预设')"
-            @set-reduced-motion="(v: boolean) => runUpdate(() => studioBridge.setReducedMotion(v), v ? '已开启减少动效' : '已恢复常规动效')"
-            @set-show-hud="(v: boolean) => runUpdate(() => studioBridge.setShowHud(v), v ? '已开启浮层提示' : '已关闭浮层提示')"
-            @notify="(msg: string) => notify(msg)"
+            @clear-activities="runMutation(() => bridge.clearActivities(), '已清空活动记录')"
+          />
+
+          <AppProfileView
+            v-else-if="currentRoute.kind === 'app' && selectedAppTarget"
+            :key="`app-${selectedAppTarget.id}`"
+            :state="state"
+            :target="selectedAppTarget"
+            @lock-target="runMutation(() => bridge.setLockedTarget($event), '已锁定 AU05 到此应用')"
+            @unlock-target="runMutation(() => bridge.setRoutingMode('auto_follow'), '已恢复自动跟随')"
+            @focus-window="runMutation(() => bridge.setActiveTarget($event, false))"
+            @execute-action="(tid, aid) => runMutation(() => bridge.executeAction(tid, aid))"
+            @install-hook="runMutation(() => bridge.installHook($event), '已安装实时状态 Hook')"
+            @uninstall-hook="runMutation(() => bridge.uninstallHook($event), '已卸载状态 Hook')"
+            @edit-custom="openEditCustomModal"
+            @delete-custom="onDeleteCustomProfile"
+          />
+
+          <SettingsView
+            v-else-if="currentRoute.kind === 'settings'"
+            ref="settingsViewRef"
+            :key="`settings-${currentRoute.section}`"
+            :section="currentRoute.section"
+            :state="state"
+            :self-check-report="selfCheckReport"
+            :running-self-check="runningSelfCheck"
+            @set-theme="runMutation(() => bridge.setTheme($event))"
+            @set-window-style="runMutation(() => bridge.setWindowStyle($event))"
+            @set-hide-dock-on-close="runMutation(() => bridge.setHideDockOnClose($event))"
+            @set-show-hud="runMutation(() => bridge.setShowHud($event))"
+            @set-reduced-motion="runMutation(() => bridge.setReducedMotion($event))"
+            @set-auto-follow="
+              runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
+            "
+            @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
+            @set-transport-mode="runMutation(() => bridge.setTransportMode($event), '已切换设备连接模式')"
+            @update-hardware-settings="
+              runMutation(() => bridge.updateHardwareSettings($event), '硬件参数已保存')
+            "
+            @reconnect-device="runMutation(() => bridge.reconnectDevice(), '已尝试重新连接 AU05')"
+            @safe-disconnect="runMutation(() => bridge.safeDisconnect(), '已安全断开设备')"
+            @install-hook="runMutation(() => bridge.installHook($event), 'Hook 已安装')"
+            @uninstall-hook="runMutation(() => bridge.uninstallHook($event), 'Hook 已移除')"
+            @simulate-status="
+              (tid, st, d) => runMutation(() => bridge.simulateStatus(tid, st, d), '已推送模拟状态')
+            "
+            @request-accessibility="runMutation(() => bridge.requestAccessibility())"
+            @open-system-settings="bridge.openSystemSettings($event)"
+            @run-self-check="onRunSelfCheck"
+            @export-config="onExportConfig"
+            @import-config="runMutation(() => bridge.importConfig($event), '配置已导入并生效')"
           />
         </Transition>
       </main>
-    </div>
+    </section>
 
-    <!-- Bottom-Right Origin-Aware Toast -->
+    <!-- Custom AI App Modal -->
+    <CustomProfileModal
+      :open="customModalOpen"
+      :editing="editingProfile"
+      :saving="savingProfile"
+      :error-message="profileModalError"
+      @close="customModalOpen = false"
+      @save="onSaveCustomProfile"
+    />
+
+    <!-- Bottom-Right Quiet Native Toast -->
     <Transition name="toast-pop">
       <div
         v-if="toast"
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="pointer-events-none fixed bottom-10 right-3.5 z-50 rounded-[8px] bg-[var(--ui-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--ui-ink)]"
-        style="box-shadow: var(--ui-shadow-menu); transform-origin: bottom right;"
+        class="pointer-events-none fixed right-5 bottom-5 z-50 rounded-[10px] px-3.5 py-2 text-[12px] font-medium"
+        style="
+          transform-origin: bottom right;
+          background: var(--p-elevated);
+          color: var(--p-text);
+          box-shadow: var(--p-menu-shadow);
+        "
       >
         {{ toast }}
       </div>

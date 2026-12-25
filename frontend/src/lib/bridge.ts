@@ -23,9 +23,10 @@ import {
   type TargetSummary,
   type ThemeMode,
   type TransportMode,
+  type WindowStyle,
 } from "../types/studio";
 import { createDefaultLayers, createInitialMockState } from "./mockData";
-import { resolveLayerPreviews } from "./studioHelpers";
+import { computeUsageStatsClient, resolveLayerPreviews } from "./studioHelpers";
 
 export type BridgeMode = "mygo" | "http" | "mock";
 
@@ -33,10 +34,13 @@ export interface StudioBridge {
   readonly mode: BridgeMode;
   getState(): Promise<StudioState>;
   setTheme(theme: ThemeMode): Promise<StudioState>;
+  setWindowStyle(style: WindowStyle): Promise<StudioState>;
+  setHideDockOnClose(hide: boolean): Promise<StudioState>;
   setReducedMotion(enabled: boolean): Promise<StudioState>;
   setShowHud(enabled: boolean): Promise<StudioState>;
   dismissOnboarding(): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
+  setLockedTarget(targetId: string): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
   resetLayer(layerIndex: number): Promise<StudioState>;
@@ -144,6 +148,14 @@ class MyGoBridge implements StudioBridge {
     return (await StudioService.setTheme(theme)) as unknown as StudioState;
   }
 
+  async setWindowStyle(style: WindowStyle): Promise<StudioState> {
+    return (await StudioService.setWindowStyle(style)) as unknown as StudioState;
+  }
+
+  async setHideDockOnClose(hide: boolean): Promise<StudioState> {
+    return (await StudioService.setHideDockOnClose(hide)) as unknown as StudioState;
+  }
+
   async setReducedMotion(enabled: boolean): Promise<StudioState> {
     return (await StudioService.setReducedMotion(enabled)) as unknown as StudioState;
   }
@@ -174,6 +186,10 @@ class MyGoBridge implements StudioBridge {
 
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return (await StudioService.setRoutingMode(mode)) as unknown as StudioState;
+  }
+
+  async setLockedTarget(targetId: string): Promise<StudioState> {
+    return (await StudioService.setLockedTarget(targetId)) as unknown as StudioState;
   }
 
   async setActiveTarget(targetId: string, lock = false): Promise<StudioState> {
@@ -315,6 +331,12 @@ class HttpBridge implements StudioBridge {
   setTheme(theme: ThemeMode): Promise<StudioState> {
     return this.request<StudioState>("/api/theme", { theme });
   }
+  setWindowStyle(style: WindowStyle): Promise<StudioState> {
+    return this.request<StudioState>("/api/window-style", { style });
+  }
+  setHideDockOnClose(hide: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/hide-dock-on-close", { hide });
+  }
   setReducedMotion(enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/reduced-motion", { enabled });
   }
@@ -339,6 +361,9 @@ class HttpBridge implements StudioBridge {
   }
   setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return this.request<StudioState>("/api/routing-mode", { mode });
+  }
+  setLockedTarget(targetId: string): Promise<StudioState> {
+    return this.request<StudioState>("/api/locked-target", { targetId });
   }
   setActiveTarget(targetId: string, lock = false): Promise<StudioState> {
     return this.request<StudioState>("/api/active-target", { targetId, lock });
@@ -493,6 +518,7 @@ class MockBridge implements StudioBridge {
     if (layer && target) {
       this.state.keyPreviews = resolveLayerPreviews(layer, target.status, this.state.ptt, this.state.pttActive);
     }
+    this.state.usageStats = computeUsageStatsClient(this.state.activities);
     const snapshot = cloneState(this.state);
     for (const listener of this.listeners) {
       listener(snapshot);
@@ -551,6 +577,16 @@ class MockBridge implements StudioBridge {
 
   async setTheme(theme: ThemeMode): Promise<StudioState> {
     this.state.theme = theme;
+    return this.emit();
+  }
+
+  async setWindowStyle(style: WindowStyle): Promise<StudioState> {
+    this.state.windowStyle = style;
+    return this.emit();
+  }
+
+  async setHideDockOnClose(hide: boolean): Promise<StudioState> {
+    this.state.hideDockOnClose = hide;
     return this.emit();
   }
 
@@ -708,6 +744,25 @@ class MockBridge implements StudioBridge {
       actionLabel: mode === "auto_follow" ? "切换为自动跟随前景应用" : `锁定目标: ${target.name}`,
       ok: true,
       message: mode === "auto_follow" ? "将根据当前前景 AI 应用自动切换" : `已锁定到 ${target.name}`,
+    });
+    return this.emit();
+  }
+
+  async setLockedTarget(targetId: string): Promise<StudioState> {
+    const target = this.getTarget(targetId);
+    this.state.activeTargetId = target.id;
+    this.state.routingMode = "locked";
+    this.pushActivity({
+      source: "ui",
+      control: "路由模式",
+      gesture: "锁定",
+      layerIndex: this.state.activeLayer,
+      targetId: target.id,
+      targetName: target.name,
+      actionId: "lock_target",
+      actionLabel: `锁定目标: ${target.name}`,
+      ok: true,
+      message: `已锁定控制目标到 ${target.name}`,
     });
     return this.emit();
   }

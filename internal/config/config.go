@@ -45,6 +45,13 @@ const (
 	ThemeDark   = "dark"
 )
 
+// WindowStyle constants define supported Meso-inspired macOS window backdrop styles.
+const (
+	WindowStyleSolid       = "solid"
+	WindowStyleGlass       = "glass"
+	WindowStyleTranslucent = "translucent"
+)
+
 // RoutingMode controls how Vibe Key selects which AI app receives hardware events.
 type RoutingMode string
 
@@ -447,7 +454,9 @@ var validHoldKeys = func() map[string]bool {
 // AppConfig is the top-level persisted configuration in config.json.
 type AppConfig struct {
 	Version             int           `json:"version"`
-	Theme               string        `json:"theme"` // "system" | "light" | "dark"
+	Theme               string        `json:"theme"`           // "system" | "light" | "dark"
+	WindowStyle         string        `json:"windowStyle"`     // "solid" | "glass" | "translucent"
+	HideDockOnClose     bool          `json:"hideDockOnClose"` // hide Dock icon when window closes to tray
 	ReducedMotion       bool          `json:"reducedMotion"`
 	ShowHUD             bool          `json:"showHud"`
 	OnboardingDismissed bool          `json:"onboardingDismissed"`
@@ -540,6 +549,8 @@ func DefaultConfig() *AppConfig {
 	return &AppConfig{
 		Version:             CurrentConfigVersion,
 		Theme:               ThemeSystem,
+		WindowStyle:         WindowStyleSolid,
+		HideDockOnClose:     false,
 		ReducedMotion:       false,
 		ShowHUD:             true,
 		OnboardingDismissed: false,
@@ -568,6 +579,7 @@ func (c *AppConfig) Normalize() {
 		c.Version = CurrentConfigVersion
 	}
 	c.Theme = NormalizeTheme(c.Theme)
+	c.WindowStyle = NormalizeWindowStyle(c.WindowStyle)
 	if c.RoutingMode != RoutingAutoFollow && c.RoutingMode != RoutingLocked {
 		c.RoutingMode = RoutingAutoFollow
 	}
@@ -621,6 +633,18 @@ func NormalizeTheme(raw string) string {
 		return ThemeDark
 	default:
 		return ThemeSystem
+	}
+}
+
+// NormalizeWindowStyle clamps unknown or empty window style values to "solid".
+func NormalizeWindowStyle(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case WindowStyleGlass:
+		return WindowStyleGlass
+	case WindowStyleTranslucent:
+		return WindowStyleTranslucent
+	default:
+		return WindowStyleSolid
 	}
 }
 

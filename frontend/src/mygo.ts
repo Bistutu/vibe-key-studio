@@ -191,6 +191,8 @@ export interface StudioState {
   platform: string;
   arch: string;
   theme: string;
+  windowStyle: string;
+  hideDockOnClose: boolean;
   reducedMotion: boolean;
   showHud: boolean;
   onboardingDismissed: boolean;
@@ -210,6 +212,7 @@ export interface StudioState {
   targets: TargetView[];
   hooks: HookView[];
   activities: ActivityEntry[];
+  usageStats: UsageStats;
   updatedAt: string;
 }
 
@@ -229,6 +232,14 @@ export interface TargetView {
   updatedAt: string;
   capabilities: AdapterCaps;
   actions: Record<string, ActionSpec>;
+}
+
+/** UsageStats summarizes today's key taps, voice PTT sessions, and 24-hour activity histogram. */
+export interface UsageStats {
+  todayTaps: number;
+  todayVoice: number;
+  totalActions: number;
+  hourlyActivity: number[];
 }
 
 // ---- Services ----
@@ -278,6 +289,8 @@ export const StudioService = {
    * runs deriveProfileID (bundleId slug for Chinese names + "custom-" prefix for reserved built-in IDs).
    */
   saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
+  /** SetHideDockOnClose updates and persists whether closing the main window hides the Dock icon. */
+  setHideDockOnClose: bind<[boolean], StudioState>("StudioService.SetHideDockOnClose", (hide: boolean) => [hide]),
   /** SetLayer activates a specific keymap layer (0..N-1). */
   setLayer: bind<[number], StudioState>("StudioService.SetLayer", (layerIndex: number) => [layerIndex]),
   /** SetLockedTarget pins the active target and switches routing mode to locked. */
@@ -292,6 +305,8 @@ export const StudioService = {
   setTheme: bind<[string], StudioState>("StudioService.SetTheme", (theme: string) => [theme]),
   /** SetTransportMode switches AU05 between "auto", "hardware", and "virtual". */
   setTransportMode: bind<[string], StudioState>("StudioService.SetTransportMode", (mode: string) => [mode]),
+  /** SetWindowStyle updates and persists the Meso window material style ("solid" | "glass" | "translucent"). */
+  setWindowStyle: bind<[string], StudioState>("StudioService.SetWindowStyle", (style: string) => [style]),
   /** SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine. */
   simulateInput: bind<[number, string], StudioState>("StudioService.SimulateInput", (control: number, gesture: string) => [control, gesture]),
   /** SimulateKeyHold dispatches a raw key-down or key-up event (used for Push-to-Talk hold buttons in the UI). */

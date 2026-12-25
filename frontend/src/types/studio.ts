@@ -8,6 +8,8 @@ export type AgentStatus =
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export type WindowStyle = "solid" | "glass" | "translucent";
+
 export type RoutingMode = "auto_follow" | "locked";
 
 export type KeyMode = "tap_hold" | "push_to_talk";
@@ -224,6 +226,13 @@ export interface SelfCheckReport {
   items: SelfCheckItem[];
 }
 
+export interface UsageStats {
+  todayTaps: number;
+  todayVoice: number;
+  totalActions: number;
+  hourlyActivity: number[];
+}
+
 export interface StudioState {
   revision?: number;
   appName: string;
@@ -232,6 +241,8 @@ export interface StudioState {
   platform: string;
   arch: string;
   theme: ThemeMode;
+  windowStyle?: WindowStyle;
+  hideDockOnClose?: boolean;
   reducedMotion: boolean;
   showHud: boolean;
   onboardingDismissed: boolean;
@@ -251,6 +262,7 @@ export interface StudioState {
   targets: TargetSummary[];
   hooks: HookStatus[];
   activities: ActivityEntry[];
+  usageStats?: UsageStats;
   updatedAt: string;
 }
 
@@ -306,37 +318,37 @@ export const STATUS_META: Record<
     label: "运行中",
     dotClass: "status-dot-doing",
     badgeClass: "status-pill status-pill-doing",
-    glowColor: "#1d63b8",
+    glowColor: "#1a7cff",
   },
   waiting_approval: {
     label: "等待审批",
     dotClass: "status-dot-waiting",
     badgeClass: "status-pill status-pill-waiting",
-    glowColor: "#c88a22",
+    glowColor: "#d99a1e",
   },
   done: {
     label: "已完成",
     dotClass: "status-dot-done",
     badgeClass: "status-pill status-pill-done",
-    glowColor: "#26744c",
+    glowColor: "#1f9d46",
   },
   idle: {
     label: "空闲待命",
     dotClass: "status-dot-todo",
     badgeClass: "status-pill status-pill-todo",
-    glowColor: "#7c8894",
+    glowColor: "#9e9e9e",
   },
   error: {
     label: "运行异常",
     dotClass: "status-dot-blocked",
     badgeClass: "status-pill status-pill-blocked",
-    glowColor: "#b54333",
+    glowColor: "#e5484d",
   },
   offline: {
     label: "未运行",
     dotClass: "status-dot-todo opacity-60",
     badgeClass: "status-pill status-pill-todo",
-    glowColor: "#7c8894",
+    glowColor: "#9e9e9e",
   },
 };
 

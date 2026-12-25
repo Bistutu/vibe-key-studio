@@ -19,12 +19,14 @@ const props = withDefaults(
     testId?: string;
     disabled?: boolean;
     size?: "sm" | "xs";
+    fullWidth?: boolean;
     ariaLabel?: string;
   }>(),
   {
     placeholder: "请选择",
     disabled: false,
     size: "sm",
+    fullWidth: false,
   }
 );
 
@@ -91,11 +93,11 @@ function updatePosition() {
   const el = triggerRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
-  const menuMaxH = 228;
+  const menuMaxH = 236;
   const spaceBelow = window.innerHeight - rect.bottom - 8;
   const openAbove = spaceBelow < 150 && rect.top > spaceBelow;
   openSide.value = openAbove ? "top" : "bottom";
-  const minWidth = Math.max(rect.width, 132);
+  const minWidth = Math.max(rect.width, 152);
   const left = Math.min(rect.left, window.innerWidth - minWidth - 8);
 
   if (openAbove) {
@@ -263,12 +265,14 @@ onUnmounted(() => {
     class="mac-select-trigger"
     :class="[
       size === 'xs' ? 'mac-select-xs' : 'mac-select-sm',
+      fullWidth ? 'w-full' : 'mac-select-auto',
       open ? 'is-open' : '',
     ]"
     @click.stop="toggleMenu"
     @keydown="onTriggerKeydown"
   >
     <span class="mac-select-label tabular-nums">{{ displayLabel }}</span>
+    <!-- Native macOS Pop-Up Up/Down Double Chevron (⌃⌄) -->
     <svg
       class="mac-select-chevron"
       :class="open ? 'is-open' : ''"
@@ -279,9 +283,9 @@ onUnmounted(() => {
       aria-hidden="true"
     >
       <path
-        d="M3 4.5L6 7.5L9 4.5"
+        d="M3.5 4.4L6 2L8.5 4.4M3.5 7.6L6 10L8.5 7.6"
         stroke="currentColor"
-        stroke-width="1.4"
+        stroke-width="1.35"
         stroke-linecap="round"
         stroke-linejoin="round"
       />
@@ -351,12 +355,12 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  width: 100%;
-  background: var(--ui-surface);
+  background: var(--p-field);
   border: 0;
   border-radius: var(--r-sm);
-  box-shadow: var(--ui-shadow-control);
-  color: var(--ui-ink);
+  box-shadow: var(--p-ring);
+  color: var(--p-text);
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -365,35 +369,40 @@ onUnmounted(() => {
     background-color var(--dur-instant) var(--ease-out-quart);
 }
 
+.mac-select-auto {
+  min-width: 112px;
+  max-width: 220px;
+}
+
 .mac-select-sm {
-  height: 26px;
-  padding: 0 26px 0 9px;
+  height: 28px;
+  padding: 0 26px 0 10px;
   font-size: 12px;
   line-height: 1;
 }
 
 .mac-select-xs {
-  height: 22px;
-  padding: 0 22px 0 7px;
-  font-size: 11px;
+  height: 24px;
+  padding: 0 24px 0 8px;
+  font-size: 11.5px;
   line-height: 1;
 }
 
 .mac-select-trigger:hover:not(:disabled) {
-  background: var(--ui-hover);
+  background: var(--p-field-hover);
 }
 
 .mac-select-trigger:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.98);
 }
 
 .mac-select-trigger.is-open {
-  background: var(--ui-surface);
-  box-shadow: var(--ui-ring-brand);
+  background: var(--p-field-hover);
+  box-shadow: var(--p-ring-accent);
 }
 
 .mac-select-trigger:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: default;
 }
 
@@ -408,11 +417,9 @@ onUnmounted(() => {
   right: 8px;
   top: 50%;
   transform: translate3d(0, -50%, 0);
-  color: var(--ui-muted);
+  color: var(--p-text-2);
   pointer-events: none;
-  transition:
-    transform var(--dur-fast) var(--ease-glide),
-    color var(--dur-instant) var(--ease-out-quart);
+  transition: color var(--dur-instant) var(--ease-out-quart);
 }
 
 .mac-select-xs .mac-select-chevron {
@@ -420,16 +427,15 @@ onUnmounted(() => {
 }
 
 .mac-select-chevron.is-open {
-  transform: translate3d(0, -50%, 0) rotate(180deg);
-  color: var(--ui-brand);
+  color: var(--p-accent);
 }
 
 /* Concentric Popover: 10px outer = 6px inner option + 4px padding */
 .mac-select-menu {
   z-index: 80;
-  background: var(--ui-elevated);
-  border-radius: var(--r-card);
-  box-shadow: var(--ui-shadow-menu);
+  background: var(--p-elevated);
+  border-radius: 10px;
+  box-shadow: var(--p-menu-shadow);
   padding: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -447,13 +453,13 @@ onUnmounted(() => {
   padding: 5px 8px 3px 22px;
   font-size: 10px;
   font-weight: 600;
-  color: var(--ui-muted);
+  color: var(--p-text-3);
   letter-spacing: 0.02em;
 }
 
 .mac-select-group:not(:first-child) {
   margin-top: 3px;
-  border-top: 1px solid var(--ui-divider-subtle);
+  border-top: 1px solid var(--p-line-subtle);
   padding-top: 6px;
 }
 
@@ -465,9 +471,9 @@ onUnmounted(() => {
   height: 26px;
   padding: 0 8px 0 6px;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: 6px;
   background: transparent;
-  color: var(--ui-ink);
+  color: var(--p-text);
   font-size: 12px;
   font-weight: 500;
   text-align: left;
@@ -479,19 +485,19 @@ onUnmounted(() => {
 }
 
 .mac-select-option:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.985);
 }
 
 .mac-select-option.is-highlighted {
-  background: var(--ui-hover);
+  background: var(--p-hover);
 }
 
 .mac-select-option.is-selected {
-  color: var(--ui-brand);
+  color: var(--p-accent);
 }
 
 .mac-select-option.is-selected.is-highlighted {
-  background: var(--ui-selection);
+  background: var(--p-accent-soft);
 }
 
 .mac-select-option:disabled {
@@ -506,6 +512,6 @@ onUnmounted(() => {
   width: 12px;
   height: 12px;
   flex-shrink: 0;
-  color: var(--ui-brand);
+  color: var(--p-accent);
 }
 </style>

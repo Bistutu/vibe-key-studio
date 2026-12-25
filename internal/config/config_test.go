@@ -503,6 +503,69 @@ func TestRound2CBlockedSchemesAndKeyAliases(t *testing.T) {
 	}
 }
 
+func TestMesoWindowPreferencesAndNormalization(t *testing.T) {
+	def := DefaultConfig()
+	if def.WindowStyle != WindowStyleSolid || def.HideDockOnClose {
+		t.Fatalf("unexpected default Meso prefs: windowStyle=%q hideDockOnClose=%v", def.WindowStyle, def.HideDockOnClose)
+	}
+	if got := NormalizeWindowStyle("bogus"); got != WindowStyleSolid {
+		t.Fatalf("expected bogus windowStyle normalized to %q, got %q", WindowStyleSolid, got)
+	}
+	if got := NormalizeWindowStyle(" GLASS "); got != WindowStyleGlass {
+		t.Fatalf("expected GLASS normalized to %q, got %q", WindowStyleGlass, got)
+	}
+	if got := NormalizeWindowStyle("translucent"); got != WindowStyleTranslucent {
+		t.Fatalf("expected translucent normalized to %q, got %q", WindowStyleTranslucent, got)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Backward-compatible load of v0.2.0 config without windowStyle / hideDockOnClose.
+	if err := os.WriteFile(store.ConfigPath(), []byte(`{"version":1,"theme":"dark","routingMode":"auto_follow"}`), 0o600); err != nil {
+		t.Fatalf("write legacy v0.2.0 config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load v0.2.0: %v", err)
+	}
+	if loaded.WindowStyle != WindowStyleSolid || loaded.HideDockOnClose {
+		t.Fatalf("unexpected v0.2.0 backfill: windowStyle=%q hideDockOnClose=%v", loaded.WindowStyle, loaded.HideDockOnClose)
+	}
+
+	// Round-trip persistence + ExportBundle / ImportBundle round-trip.
+	loaded.WindowStyle = WindowStyleGlass
+	loaded.HideDockOnClose = true
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save Meso prefs: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load Meso prefs: %v", err)
+	}
+	if reloaded.WindowStyle != WindowStyleGlass || !reloaded.HideDockOnClose {
+		t.Fatalf("Meso prefs round-trip mismatch: windowStyle=%q hideDockOnClose=%v", reloaded.WindowStyle, reloaded.HideDockOnClose)
+	}
+
+	raw, err := store.ExportBundle()
+	if err != nil {
+		t.Fatalf("ExportBundle: %v", err)
+	}
+	dstStore, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore dst: %v", err)
+	}
+	imported, err := dstStore.ImportBundle(raw)
+	if err != nil {
+		t.Fatalf("ImportBundle: %v", err)
+	}
+	if imported.WindowStyle != WindowStyleGlass || !imported.HideDockOnClose {
+		t.Fatalf("Meso prefs bundle import mismatch: windowStyle=%q hideDockOnClose=%v", imported.WindowStyle, imported.HideDockOnClose)
+	}
+}
+
 func TestStoreCustomProfileCRUD(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)

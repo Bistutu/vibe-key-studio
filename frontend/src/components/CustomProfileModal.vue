@@ -241,15 +241,15 @@ function submit() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="custom-profile-modal-title"
-          class="modal-panel max-h-[calc(100vh-32px)] w-full max-w-[440px] overflow-y-auto overscroll-contain rounded-[14px] bg-[var(--ui-elevated)] p-3.5"
-          style="box-shadow: var(--ui-shadow-dialog);"
+          class="modal-panel max-h-[calc(100vh-32px)] w-full max-w-[448px] overflow-y-auto overscroll-contain rounded-[14px] bg-[var(--p-elevated)] p-4"
+          style="box-shadow: var(--p-dialog-shadow);"
         >
-          <div class="flex items-start justify-between gap-3 border-b border-[var(--ui-divider-subtle)] pb-2.5">
+          <div class="flex items-start justify-between gap-3 border-b border-[var(--p-line-subtle)] pb-3">
             <div class="min-w-0">
-              <h3 id="custom-profile-modal-title" class="text-[13px] font-semibold text-[var(--ui-ink)] text-balance">
+              <h3 id="custom-profile-modal-title" class="text-[14px] font-semibold text-[var(--p-text)] text-balance">
                 {{ editing ? `编辑 · ${editing.name}` : "添加自定义 AI 应用" }}
               </h3>
-              <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
+              <p class="mt-0.5 text-[11.5px] text-[var(--p-text-2)]">
                 配置 Bundle ID、快捷键或 Webhook 即可接入 AU05
               </p>
             </div>
@@ -359,6 +359,7 @@ function submit() {
               <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <MacSelect
                   aria-label="扩展动作类型"
+                  :full-width="true"
                   :model-value="form.customActionType"
                   :options="customActionOptions"
                   @update:model-value="form.customActionType = String($event) as ActionSpecType"

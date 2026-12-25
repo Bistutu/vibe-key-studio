@@ -131,6 +131,14 @@ type SelfCheckReport struct {
 	Items              []SelfCheckItem `json:"items"`
 }
 
+// UsageStats summarizes today's key taps, voice PTT sessions, and 24-hour activity histogram.
+type UsageStats struct {
+	TodayTaps      int   `json:"todayTaps"`
+	TodayVoice     int   `json:"todayVoice"`
+	TotalActions   int   `json:"totalActions"`
+	HourlyActivity []int `json:"hourlyActivity"`
+}
+
 // StudioState is the complete top-level state snapshot synced to the Vibe Key Studio frontend.
 type StudioState struct {
 	Revision            uint64                 `json:"revision"`
@@ -140,6 +148,8 @@ type StudioState struct {
 	Platform            string                 `json:"platform"`
 	Arch                string                 `json:"arch"`
 	Theme               string                 `json:"theme"`
+	WindowStyle         string                 `json:"windowStyle"`
+	HideDockOnClose     bool                   `json:"hideDockOnClose"`
 	ReducedMotion       bool                   `json:"reducedMotion"`
 	ShowHUD             bool                   `json:"showHud"`
 	OnboardingDismissed bool                   `json:"onboardingDismissed"`
@@ -159,6 +169,7 @@ type StudioState struct {
 	Targets             []TargetView           `json:"targets"`
 	Hooks               []HookView             `json:"hooks"`
 	Activities          []engine.ActivityEntry `json:"activities"`
+	UsageStats          UsageStats             `json:"usageStats"`
 	UpdatedAt           time.Time              `json:"updatedAt"`
 }
 
@@ -216,6 +227,8 @@ type StudioService struct {
 	stateSubs         map[int]func(StudioState)
 	onTraySync        func(StudioState)
 	onThemeSync       func(string)
+	onWindowStyleSync func(string)
+	onHideDockSync    func(bool)
 	onHUDFeedback     func(title, body string)
 	revision          uint64
 	lastBroadcastHash [32]byte
@@ -435,6 +448,20 @@ func SetTraySyncCallback(s *StudioService, fn func(StudioState)) {
 func SetThemeSyncCallback(s *StudioService, fn func(string)) {
 	s.mu.Lock()
 	s.onThemeSync = fn
+	s.mu.Unlock()
+}
+
+// SetWindowStyleSyncCallback registers a hook invoked whenever the user changes the Meso window material style.
+func SetWindowStyleSyncCallback(s *StudioService, fn func(string)) {
+	s.mu.Lock()
+	s.onWindowStyleSync = fn
+	s.mu.Unlock()
+}
+
+// SetHideDockSyncCallback registers a hook invoked whenever the user toggles Hide Dock Icon on Close.
+func SetHideDockSyncCallback(s *StudioService, fn func(bool)) {
+	s.mu.Lock()
+	s.onHideDockSync = fn
 	s.mu.Unlock()
 }
 
@@ -995,6 +1022,8 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		Platform:            runtime.GOOS,
 		Arch:                runtime.GOARCH,
 		Theme:               config.NormalizeTheme(cfgCopy.Theme),
+		WindowStyle:         config.NormalizeWindowStyle(cfgCopy.WindowStyle),
+		HideDockOnClose:     cfgCopy.HideDockOnClose,
 		ReducedMotion:       cfgCopy.ReducedMotion,
 		ShowHUD:             cfgCopy.ShowHUD,
 		OnboardingDismissed: cfgCopy.OnboardingDismissed,
@@ -1029,8 +1058,40 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		Targets:     targetViews,
 		Hooks:       hookViews,
 		Activities:  activities,
+		UsageStats:  computeUsageStats(activities, time.Now()),
 		UpdatedAt:   updatedAt,
 	}
+}
+
+func computeUsageStats(activities []engine.ActivityEntry, now time.Time) UsageStats {
+	hourly := make([]int, 24)
+	ny, nm, nd := now.Local().Date()
+	stats := UsageStats{
+		HourlyActivity: hourly,
+	}
+	for _, a := range activities {
+		if strings.EqualFold(a.Source, "hook") {
+			continue
+		}
+		stats.TotalActions++
+		lt := a.Timestamp.Local()
+		ay, am, ad := lt.Date()
+		if ay != ny || am != nm || ad != nd {
+			continue
+		}
+		stats.TodayTaps++
+		if h := lt.Hour(); h >= 0 && h < 24 {
+			hourly[h]++
+		}
+		if a.ActionID == targets.ActionPushToTalk ||
+			a.ActionID == targets.ActionVoiceToggle ||
+			a.ActionID == targets.ActionDictation ||
+			strings.Contains(strings.ToLower(a.Gesture), "ptt") ||
+			strings.Contains(a.ActionLabel, "语音") {
+			stats.TodayVoice++
+		}
+	}
+	return stats
 }
 
 // SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine.
@@ -1185,6 +1246,35 @@ func (s *StudioService) SetTheme(theme string) (StudioState, error) {
 	s.mu.Unlock()
 	if themeFn != nil {
 		themeFn(normalized)
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), err
+}
+
+// SetWindowStyle updates and persists the Meso window material style ("solid" | "glass" | "translucent").
+func (s *StudioService) SetWindowStyle(style string) (StudioState, error) {
+	normalized := config.NormalizeWindowStyle(style)
+	s.mu.Lock()
+	s.cfg.WindowStyle = normalized
+	err := s.saveConfigLocked()
+	styleFn := s.onWindowStyleSync
+	s.mu.Unlock()
+	if styleFn != nil {
+		styleFn(normalized)
+	}
+	s.broadcastState()
+	return s.GetSnapshot(), err
+}
+
+// SetHideDockOnClose updates and persists whether closing the main window hides the Dock icon.
+func (s *StudioService) SetHideDockOnClose(hide bool) (StudioState, error) {
+	s.mu.Lock()
+	s.cfg.HideDockOnClose = hide
+	err := s.saveConfigLocked()
+	hideFn := s.onHideDockSync
+	s.mu.Unlock()
+	if hideFn != nil {
+		hideFn(hide)
 	}
 	s.broadcastState()
 	return s.GetSnapshot(), err

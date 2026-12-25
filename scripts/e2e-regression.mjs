@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 /**
- * Full-stack E2E regression suite for Vibe Key Studio.
+ * Full-stack E2E regression suite for Vibe Key Studio (v0.3.0 Meso Native macOS UI).
  *
  * Pre-builds the real Go StudioService binary into an isolated temp directory, starts
  * `--headless-bridge` (`VIBE_KEY_MOCK_MACOS=1`, `VIBE_KEY_TRANSPORT=virtual`) + Vite
  * frontend with detached process groups and SIGINT/SIGTERM cleanup handlers for guaranteed
- * zero-orphan teardown, and executes full UX, animation, context-smart Hook, Push-to-Talk,
- * Layer Reset mutation, Custom Profile CRUD, 1-Click Self-Check, Hook Install, Config
- * Export/Import, and Hardware Reconnect checks at both 1120x740 and 940x640 viewports.
+ * zero-orphan teardown, and executes full Meso shell, zero-surprise sidebar app switching,
+ * virtual hardware preview vs opt-in real trigger, live HTTP Hook dynamic key previews,
+ * Push-to-Talk, Layer Reset mutation, Custom Profile CRUD, Settings (General/WindowStyle/
+ * HideDock/Device/Integrations/Permissions/Data), and compact viewport checks at both
+ * 880x620 (default) and 760x540 (min) viewports.
  *
  * Driver resolution:
  *   1. Playwright (`PLAYWRIGHT_MODULE`, `playwright`, or `playwright-core`) — primary (used in CI).
@@ -151,7 +153,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       "--no-default-browser-check",
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${profileDir}`,
-      "--window-size=860,580",
+      "--window-size=880,620",
       "about:blank",
     ],
     {
@@ -229,8 +231,8 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Emulation.setDeviceMetricsOverride", {
-    width: 860,
-    height: 580,
+    width: 880,
+    height: 620,
     deviceScaleFactor: 1,
     mobile: false,
   });
@@ -297,6 +299,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
           if (!el) throw new Error("Missing ${testId}");
           el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 1 }));
           el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 1 }));
+          el.click();
         })()`);
       } else {
         await evalJS(`(() => {
@@ -393,7 +396,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
     }
   }
 
-  const context = await browser.newContext({ viewport: { width: 860, height: 580 } });
+  const context = await browser.newContext({ viewport: { width: 880, height: 620 } });
   const page = await context.newPage();
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
@@ -569,51 +572,142 @@ async function main() {
     console.log(`[e2e] browser driver ready: ${driver.name}`);
 
     await driver.goto(appUrl);
-    await driver.waitVisible("vibe-key-deck");
+    await driver.waitVisible("home-view");
 
-    // 1. Restrained topbar (no engineering bridge-mode badge), zero horizontal overflow,
-    //    zero vertical scroll on DeckView, zero `transition-all` classes,
-    //    and sidebar footer pinned cleanly inside the viewport at default 860x580.
-    assert.equal(await driver.count("bridge-mode"), 0, "bridge-mode engineering badge must not appear in topbar");
-    const overflow860 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
-    assert.equal(overflow860, false, "unexpected horizontal overflow at 860x580");
-    const deckVScroll860 = await driver.evalExpr(
-      '(() => { const m = document.querySelector("main"); return !!m && m.scrollHeight > m.clientHeight + 2; })()'
-    );
-    assert.equal(deckVScroll860, false, "unexpected vertical scroll on DeckView at default 860x580");
+    // 1. Meso 2-Pane Shell checks at default 880x620:
+    //    - Home overview widgets visible (greeting, hero AU05, stats, battery)
+    //    - Zero forbidden transition-all classes
+    //    - Zero horizontal overflow
+    //    - Sidebar bottom controls pinned cleanly inside viewport
+    //    - MyGo drag region uses `--app-region: drag`
+    await driver.waitVisible("home-greeting");
+    await driver.waitVisible("home-au05-hero");
+    await driver.waitVisible("home-stats-card");
+    await driver.waitVisible("home-battery-card");
+    assert.equal(await driver.count("bridge-mode"), 0, "bridge-mode engineering badge must not appear");
+
+    const overflow880 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
+    assert.equal(overflow880, false, "unexpected horizontal overflow at 880x620");
     const hasTransitionAll = await driver.evalExpr('document.querySelectorAll(".transition-all").length > 0');
     assert.equal(hasTransitionAll, false, "rendered DOM must not use forbidden transition-all utility");
-    const footerInView860 = await driver.evalExpr(
-      '(() => { const el = document.querySelector(\'[data-testid="sidebar-version"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
+    const footerInView880 = await driver.evalExpr(
+      '(() => { const el = document.querySelector(\'[data-testid="open-settings-btn"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
     );
-    assert.equal(footerInView860, true, "sidebar footer (sidebar-version) must not clip below viewport at 860x580");
+    assert.equal(footerInView880, true, "sidebar footer (open-settings-btn) must not clip below viewport at 880x620");
+    const usesMyGoDrag = await driver.evalExpr(
+      '(() => { const el = document.querySelector(".macos-drag"); return !!el && getComputedStyle(el).getPropertyValue("--app-region").trim() === "drag"; })()'
+    );
+    assert.equal(usesMyGoDrag, true, ".macos-drag must declare --app-region: drag for mygo@v0.11.1");
 
-    // 2. Theme switching (Light / Dark).
-    await driver.click("theme-light");
-    await driver.waitExpr('document.documentElement.dataset.theme === "light"');
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "01-deck-light.png"));
+    // Helper to query live authenticated Go backend state directly.
+    const getBackendState = async () => {
+      const r = await fetch(`${bridgeUrl}/api/state`, {
+        headers: { Authorization: `Bearer ${bridgeToken}` },
+      });
+      assert.equal(r.status, 200);
+      return await r.json();
+    };
 
-    await driver.click("theme-dark");
-    await driver.waitExpr('document.documentElement.dataset.theme === "dark"');
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "02-deck-dark.png"));
-
-    // 3. Live dynamic key labels on real HTTP Hook PermissionRequest:
-    //    Lock active target onto antigravity so local services (e.g. T3 Code on :3773) cannot hijack auto_follow.
-    //    Also verifies authenticated HTTP bridge rejects unauthenticated requests (401) and accepts Bearer token (200).
+    // Verify authenticated HTTP bridge rejects unauthenticated requests (401) and lock target onto antigravity
+    // so local processes on developer machines cannot hijack auto_follow.
     const unauthRes = await fetch(`${bridgeUrl}/api/state`);
     assert.equal(unauthRes.status, 401, "unauthenticated /api/state must return 401 when token is enabled");
-    const lockRes = await fetch(`${bridgeUrl}/api/active-target`, {
+    const lockRes = await fetch(`${bridgeUrl}/api/locked-target`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${bridgeToken}`,
       },
-      body: JSON.stringify({ targetId: "antigravity", lock: true }),
+      body: JSON.stringify({ targetId: "antigravity" }),
     });
-    assert.equal(lockRes.status, 200, "lock antigravity must return 200");
+    assert.equal(lockRes.status, 200, "lock antigravity via /api/locked-target must return 200");
 
-    const key2Initial = await driver.innerText("deck-key-2");
-    assert.match(key2Initial, /发送消息/, `expected Key 2 (deck-key-2) to show 发送消息 while idle, got: ${key2Initial}`);
+    // 2. Zero-surprise sidebar AI app navigation:
+    //    Clicking `sidebar-app-codex` MUST only open in-app `AI 应用 › Codex` (AppProfileView)
+    //    and MUST NEVER call FocusTarget or alter locked activeTargetId or pop external windows!
+    const beforeAppClickState = await getBackendState();
+    await driver.click("sidebar-app-codex");
+    await driver.waitVisible("app-profile-view");
+    const profileTitle = await driver.innerText("app-profile-name");
+    assert.match(profileTitle, /Codex/, `expected Codex profile view, got: ${profileTitle}`);
+    const breadcrumbCodex = await driver.innerText("sheet-breadcrumb");
+    assert.match(breadcrumbCodex, /Codex/, `expected breadcrumb to include Codex, got: ${breadcrumbCodex}`);
+    await driver.sleep(120);
+    const afterAppClickState = await getBackendState();
+    assert.equal(
+      afterAppClickState.activeTargetId,
+      beforeAppClickState.activeTargetId,
+      "clicking sidebar AI app must NOT hijack activeTargetId or call FocusTarget"
+    );
+    assert.equal(
+      (afterAppClickState.activities || []).length,
+      (beforeAppClickState.activities || []).length,
+      "clicking sidebar AI app must NOT log or trigger any FocusTarget OS action"
+    );
+
+    // Back / forward breadcrumb history + sidebar collapse/expand.
+    await driver.click("nav-back");
+    await driver.waitVisible("home-view");
+    await driver.click("nav-forward");
+    await driver.waitVisible("app-profile-view");
+    await driver.click("sidebar-toggle-btn");
+    await driver.waitVisible("sidebar-expand-btn");
+    await driver.click("sidebar-expand-btn");
+    await driver.waitVisible("meso-sidebar");
+    await driver.click("nav-home");
+    await driver.waitVisible("home-view");
+
+    // 3. Settings Mode Sidebar + Theme & Meso WindowStyle & HideDockOnClose preferences.
+    await driver.click("open-settings-btn");
+    await driver.waitVisible("settings-view");
+    await driver.waitVisible("settings-back-btn");
+
+    await driver.click("theme-light");
+    await driver.waitExpr('document.documentElement.dataset.theme === "light"');
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "01-settings-light.png"));
+
+    await driver.click("window-style-glass");
+    await driver.waitExpr('document.documentElement.dataset.windowStyle === "glass"');
+    assert.equal((await getBackendState()).windowStyle, "glass", "backend windowStyle must persist glass");
+    await driver.click("window-style-translucent");
+    await driver.waitExpr('document.documentElement.dataset.windowStyle === "translucent"');
+    await driver.click("window-style-solid");
+    await driver.waitExpr('document.documentElement.dataset.windowStyle === "solid"');
+
+    await driver.setChecked("settings-hide-dock-switch", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-hide-dock-switch"]\')?.checked === true'
+    );
+    assert.equal((await getBackendState()).hideDockOnClose, true, "backend hideDockOnClose must persist true");
+    await driver.setChecked("settings-hide-dock-switch", false);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-hide-dock-switch"]\')?.checked === false'
+    );
+
+    // Capture Home Light & Dark screenshots.
+    await driver.click("settings-back-btn");
+    await driver.waitVisible("home-view");
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "02-home-light.png"));
+
+    await driver.click("open-settings-btn");
+    await driver.waitVisible("settings-view");
+    await driver.click("theme-dark");
+    await driver.waitExpr('document.documentElement.dataset.theme === "dark"');
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "03-settings-dark.png"));
+
+    await driver.click("settings-back-btn");
+    await driver.waitVisible("home-view");
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "04-home-dark.png"));
+
+    // 4. Device Studio (`nav-device`): Live HTTP Hook dynamic key previews,
+    //    100% safe virtual preview on hardware click/hold, and explicit opt-in Inspector real trigger.
+    await driver.click("nav-device");
+    await driver.waitVisible("device-studio-view");
+    await driver.waitVisible("vibe-key-deck");
+    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "05-device-studio-dark.png"));
+
+    const key2Initial = await driver.innerText("deck-key-2-label");
+    assert.match(key2Initial, /发送消息/, `expected Key 2 (deck-key-2-label) to show 发送消息 while idle, got: ${key2Initial}`);
 
     const hookRes = await fetch(`${hookUrl}/v1/hook/antigravity`, {
       method: "POST",
@@ -623,28 +717,17 @@ async function main() {
     assert.equal(hookRes.status, 200, "hook POST must return 200");
 
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-key-2"]\')?.textContent || "").includes("批准操作")'
+      '(document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent || "").includes("批准操作")'
     );
-    const key3Approval = await driver.innerText("deck-key-3");
-    assert.match(key3Approval, /拒绝操作/, `expected Key 3 (deck-key-3) to show 拒绝操作 on PermissionRequest, got: ${key3Approval}`);
+    const key3Approval = await driver.innerText("deck-key-3-label");
+    assert.match(key3Approval, /拒绝操作/, `expected Key 3 (deck-key-3-label) to show 拒绝操作 on PermissionRequest, got: ${key3Approval}`);
 
-    // 3b. Safe virtual preview check on AU05 hardware stage:
-    //     Clicking deck-key-2 / deck-knob-press / holding deck-key-1 MUST only select & show virtual preview
-    //     WITHOUT triggering real backend OS actions (verified directly against backend activities.length)!
-    const getBackendActivityCount = async () => {
-      const r = await fetch(`${bridgeUrl}/api/state`, {
-        headers: { Authorization: `Bearer ${bridgeToken}` },
-      });
-      assert.equal(r.status, 200);
-      const s = await r.json();
-      return (s.activities || []).length;
-    };
-    const beforePreviewCount = await getBackendActivityCount();
+    const beforePreviewCount = ((await getBackendState()).activities || []).length;
     await driver.click("deck-knob-press");
     await driver.waitVisible("deck-virtual-preview");
     await driver.sleep(120);
     assert.equal(
-      await getBackendActivityCount(),
+      ((await getBackendState()).activities || []).length,
       beforePreviewCount,
       "clicking deck-knob-press must only show virtual preview, not execute real action"
     );
@@ -653,45 +736,56 @@ async function main() {
     await driver.waitVisible("deck-virtual-preview");
     await driver.sleep(120);
     assert.equal(
-      await getBackendActivityCount(),
+      ((await getBackendState()).activities || []).length,
       beforePreviewCount,
       "clicking deck-key-2 must only select + show virtual preview, not execute real action"
     );
 
-    // Explicit opt-in real execution from Inspector panel -> smart_confirm resolves to approve!
-    await driver.click("inspector-test-trigger");
-    await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="activity-feed"]\')?.textContent || "").includes("批准")'
-    );
+    // Explicit opt-in real execution from Inspector -> smart_confirm resolves to approve!
+    await driver.click("inspector-test-short");
+    await driver.waitExpr('true');
+    {
+      const deadline = Date.now() + 8000;
+      let sawApprove = false;
+      while (Date.now() < deadline) {
+        const st = await getBackendState();
+        if ((st.activities || []).some((a) => String(a.actionLabel || a.message || "").includes("批准"))) {
+          sawApprove = true;
+          break;
+        }
+        await driver.sleep(80);
+      }
+      assert.equal(sawApprove, true, "explicit inspector-test-short must execute real approve action");
+    }
 
-    // 4. Push-to-Talk: holding deck-key-1 on stage is safe virtual preview (no topbar-ptt-badge);
-    //    holding explicit inspector-test-hold fires real backend PTT!
+    // 5. Push-to-Talk: holding deck-key-1 on stage is safe virtual preview (no topbar-ptt-badge);
+    //    holding explicit inspector-test-ptt-hold fires real backend PTT!
     await driver.pointerDown("deck-key-1");
     await driver.waitVisible("deck-virtual-preview");
     await driver.sleep(100);
     assert.equal(await driver.count("topbar-ptt-badge"), 0, "holding deck-key-1 on stage must NOT fire real PTT");
     await driver.pointerUp("deck-key-1");
 
-    await driver.waitVisible("inspector-test-hold");
-    await driver.pointerDown("inspector-test-hold");
+    await driver.waitVisible("inspector-test-ptt-hold");
+    await driver.pointerDown("inspector-test-ptt-hold");
     await driver.waitVisible("topbar-ptt-badge");
-    await driver.pointerUp("inspector-test-hold");
+    await driver.pointerUp("inspector-test-ptt-hold");
     await driver.waitHiddenOrDetached("topbar-ptt-badge");
 
-    // 5. Layer switching (layer-tab-0/1/2) & real Key 2 mutation + Reset Default Layer assertion.
+    // 6. Layer switching (`layer-tab-0..2`) & real Key 2 mutation + Reset Default Layer assertion.
     await driver.click("layer-tab-1");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-key-1"]\')?.textContent || "").includes("Antigravity")'
+      '(document.querySelector(\'[data-testid="deck-key-1-label"]\')?.textContent || "").includes("Antigravity")'
     );
     await driver.click("layer-tab-2");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-key-1"]\')?.textContent || "").includes("侧边栏")'
+      '(document.querySelector(\'[data-testid="deck-key-1-label"]\')?.textContent || "").includes("侧边栏")'
     );
     await driver.click("layer-tab-0");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-key-2"]\')?.textContent || "").includes("发送消息")'
+      '(document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent || "").includes("发送消息")'
     );
-    // Select Key 2, wait for inspector to bind smart_confirm, mutate via MacSelect, then reset layer!
+
     await driver.click("deck-key-2");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
@@ -705,76 +799,118 @@ async function main() {
       'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
     );
 
-    // 6. Targets tab: Custom profile CRUD.
-    await driver.click("tab-targets");
-    await driver.waitVisible("targets-grid");
+    // 7. Recipes & Stats views.
+    await driver.click("nav-recipes");
+    await driver.waitVisible("recipes-view");
+    await driver.click("nav-stats");
+    await driver.waitVisible("stats-view");
+    await driver.waitVisible("activity-feed");
+    const statsText = await driver.innerText("activity-feed");
+    assert.match(statsText, /批准/, `expected stats activity-feed to display 批准, got: ${statsText}`);
+
+    // 8. Custom App Profile CRUD from sidebar `+` button -> AppProfileView delete.
     await driver.click("add-custom-app-btn");
     await driver.waitVisible("custom-profile-modal");
     await driver.fill("custom-app-name", "Qoder E2E");
     await driver.fill("custom-app-bundle-id", "com.qoder.e2e");
     await driver.click("custom-app-submit");
-    await driver.waitVisible("target-card-qoder-e2e");
-    await driver.click("target-delete-qoder-e2e");
-    await driver.waitHiddenOrDetached("target-card-qoder-e2e");
+    await driver.waitVisible("sidebar-app-qoder-e2e");
+    await driver.click("sidebar-app-qoder-e2e");
+    await driver.waitVisible("app-profile-view");
+    await driver.click("app-delete-custom-btn");
+    await driver.waitHiddenOrDetached("sidebar-app-qoder-e2e");
 
-    // 7. Integrations tab: 1-Click Self-Check + Hook Install.
-    await driver.click("tab-integrations");
-    await driver.waitVisible("self-check-card");
-    await driver.click("run-self-check-btn");
-    await driver.waitVisible("self-check-results");
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "03-integrations-selfcheck.png"));
+    // 9. Settings tabs: Integrations (Hook toggle), Permissions (1-Click Self-Check),
+    //    Data (Reduced Motion + Config Export/Import round-trip), Device (Disconnect/Reconnect).
+    await driver.click("open-settings-btn");
+    await driver.waitVisible("settings-view");
 
-    await driver.click("hook-install-antigravity");
+    await driver.click("settings-tab-integrations");
+    await driver.waitVisible("hook-row-antigravity");
+    await driver.setChecked("hook-toggle-antigravity", true);
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="hook-status-antigravity"]\')?.textContent || "").includes("已安装")'
+      'document.querySelector(\'[data-testid="hook-toggle-antigravity"]\')?.checked === true'
     );
 
-    // 8. Hardware tab: Reduced Motion, Config Export/Import round-trip, Disconnect/Reconnect persistence.
-    await driver.click("tab-hardware");
-    await driver.waitVisible("experience-config-card");
+    await driver.click("settings-tab-permissions");
+    await driver.click("run-selfcheck-btn");
+    await driver.waitVisible("selfcheck-report");
 
-    await driver.setChecked("reduced-motion-toggle", true);
+    await driver.click("settings-tab-general");
+    await driver.setChecked("settings-reduced-motion-switch", true);
     await driver.waitExpr('document.documentElement.dataset.reducedMotion === "true"');
 
+    await driver.click("settings-tab-data");
     await driver.click("export-config-btn");
     await driver.waitVisible("config-json-textarea");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="config-json-textarea"]\')?.value || "").includes("reducedMotion")'
+    );
     const exportedJson = await driver.inputValue("config-json-textarea");
     assert.ok(exportedJson.includes('"reducedMotion": true'), "exported config JSON must include reducedMotion=true");
 
-    await driver.setChecked("reduced-motion-toggle", false);
+    await driver.click("settings-tab-general");
+    await driver.setChecked("settings-reduced-motion-switch", false);
     await driver.waitExpr('document.documentElement.dataset.reducedMotion === "false"');
 
-    await driver.click("config-import-submit");
+    await driver.click("settings-tab-data");
+    await driver.fill("config-json-textarea", exportedJson);
+    await driver.click("import-config-btn");
     await driver.waitExpr('document.documentElement.dataset.reducedMotion === "true"');
 
-    await driver.click("hardware-settings-save");
-    await driver.click("hardware-disconnect-btn");
-    await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="hardware-connection-badge"]\')?.textContent || "").includes("未连接")'
-    );
-    await driver.click("hardware-reconnect-btn");
-    await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="hardware-connection-badge"]\')?.textContent || "").includes("已连接")'
-    );
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "04-hardware-config.png"));
+    await driver.click("settings-tab-device");
+    await driver.click("hw-save-btn");
+    await driver.click("device-disconnect-btn");
+    {
+      const deadline = Date.now() + 8000;
+      let disconnected = false;
+      while (Date.now() < deadline) {
+        if (!(await getBackendState()).device.connected) {
+          disconnected = true;
+          break;
+        }
+        await driver.sleep(80);
+      }
+      assert.equal(disconnected, true, "device-disconnect-btn must disconnect virtual AU05");
+    }
+    await driver.click("device-reconnect-btn");
+    {
+      const deadline = Date.now() + 8000;
+      let reconnected = false;
+      while (Date.now() < deadline) {
+        if ((await getBackendState()).device.connected) {
+          reconnected = true;
+          break;
+        }
+        await driver.sleep(80);
+      }
+      assert.equal(reconnected, true, "device-reconnect-btn must reconnect virtual AU05");
+    }
 
-    // 9. Compact viewport check (760x520 minimum window size) across all 4 tabs + sidebar footer visibility.
-    await driver.setViewport(760, 520);
-    for (const tab of ["tab-deck", "tab-targets", "tab-integrations", "tab-hardware"]) {
-      await driver.click(tab);
-      await driver.sleep(150);
+    // 10. Minimum viewport check (760x540) across Settings & Main Mode views.
+    await driver.setViewport(760, 540);
+    await driver.sleep(120);
+    assert.equal(
+      await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth"),
+      false,
+      "unexpected horizontal overflow at 760x540 in Settings"
+    );
+    await driver.click("settings-back-btn");
+    for (const navId of ["nav-home", "nav-device", "nav-recipes", "nav-stats"]) {
+      await driver.click(navId);
+      await driver.sleep(140);
       const overflow760 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
-      assert.equal(overflow760, false, `unexpected horizontal overflow at 760x520 on ${tab}`);
+      assert.equal(overflow760, false, `unexpected horizontal overflow at 760x540 on ${navId}`);
       const footerInView760 = await driver.evalExpr(
-        '(() => { const el = document.querySelector(\'[data-testid="sidebar-version"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
+        '(() => { const el = document.querySelector(\'[data-testid="open-settings-btn"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
       );
-      assert.equal(footerInView760, true, `sidebar footer clipped below viewport at 760x520 on ${tab}`);
+      assert.equal(footerInView760, true, `sidebar footer clipped below viewport at 760x540 on ${navId}`);
     }
 
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.3.0 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {
