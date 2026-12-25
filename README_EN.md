@@ -33,15 +33,16 @@ Minimalist Apple / Raycast-inspired interface with **Light / Dark / System** the
 </p>
 
 <details>
-<summary>View Light Mode, Dark Mode & AI Targets Grid</summary>
+<summary>View Light Mode, Dark Dynamic Approval, One-Click Self-Check & AI Targets</summary>
 
 <table>
   <tr>
-    <td><img src="./docs/images/deck-light.png" alt="Light Mode Deck Overview" /></td>
-    <td><img src="./docs/images/deck-dark.png" alt="Dark Mode Deck Overview" /></td>
+    <td><img src="./docs/images/deck-light.png" alt="Light Mode Deck Overview with dynamic keycaps and Doubao PTT" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="Dark Mode Deck showing live amber Approve and rose Reject keys" /></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="./docs/images/targets-light.png" alt="AI Targets & Custom App Profiles" width="760" /></td>
+    <td><img src="./docs/images/selfcheck-light.png" alt="One-Click System Self-Check and Permissions Center" /></td>
+    <td><img src="./docs/images/targets-light.png" alt="AI Targets & Custom App Profiles" /></td>
   </tr>
 </table>
 
@@ -53,21 +54,22 @@ Minimalist Apple / Raycast-inspired interface with **Light / Dark / System** the
 
 - **Direct Pure-Go AU05 HID Driver (No Ulanzi Studio Needed)**
   - Uses `ebitengine/purego` to open **only** AU05 Vendor Interface 3 (`VID 0xFFF1`, `PID 0x00DD`, `Usage Page 0xFFFC`, Report `0x55`) via `IOKit.framework`, avoiding conflicts with macOS keyboard HID drivers on Interface 2.
-  - Implements full 32-round TEA/ECB framing, `Software Online` handoff, 1 Hz heartbeat, synchronous `Software Offline` restoration on exit/disconnect, telemetry queries, read-before-write device settings, and a built-in **Virtual Simulator** for testing without hardware plugged in.
+  - Implements **zero-allocation (`0 allocs/op`)** 32-round TEA/ECB framing, `20ms` mechanical switch debounce (`0ms` initial down latency for PTT), `Software Online` handoff, 1 Hz heartbeat, macOS **Sleep/Wake & exit synchronous `Software Offline`** restoration, App Nap protection, and a built-in **Virtual Simulator**.
 - **Push-to-Talk (Doubao Voice Input) & 3-Tier Input Box Auto-Focus**
   - Layer 1 Key 1 defaults to `push_to_talk`, emitting pure-Go `CoreGraphics` `kCGEventFlagsChanged` events for **Right Option (`right_opt`)** — fully customizable to Left Option, Right Command, Fn/Globe, or any custom shortcut.
   - **3-Tier Auto-Focus**: Tier 0 (`0ms` pass-through if focus is already inside a text box or terminal) → Tier 1 (native focus shortcut for Cursor / Windsurf / Zed) → Tier 2 (`AXUIElement` with `AXManualAccessibility=true` locating the bottom-most editable `AXTextArea` in Electron apps like Antigravity, Codex, T3 Code, with cursor-restoring click fallback).
   - Optional automatic Doubao IME activation (`com.bytedance.inputmethod.doubaoime` via Carbon `TISSelectInputSource`), optional auto-send (`Return`) on release, and a safety release watchdog so modifiers never stay stuck.
-- **9 Built-in AI Assistants + Zero-Code Custom Profiles**
-  - Ships with rich & declarative adapters for **Antigravity**, **Codex**, **Claude Desktop**, **T3 Code**, **Claude Code (CLI)**, **Cursor**, **Windsurf**, **Zed**, and **OpenCode**.
+- **9 Built-in AI Assistants + Zero-Code Custom Profiles & Config Backup**
+  - Ships with rich & declarative adapters for **Antigravity**, **Codex**, **Claude Desktop**, **T3 Code**, **Claude Code (CLI)** (supporting iTerm2, Terminal, Ghostty, Warp, Tabby, Alacritty, WezTerm, Kitty — strictly gated on active `claude` process), **Cursor**, **Windsurf**, **Zed**, and **OpenCode**.
   - Supports **Auto-Follow Active App** (sticky to the last matched AI app when switching to Finder, browser, or Vibe Key Studio itself) and **Locked Target** mode.
-  - Add any custom macOS app (ChatGPT, Gemini, Qoder, DeepSeek Harness, etc.) directly from the UI (`~/.config/vibe-key-studio/profiles/*.json`) with `activate`, `shortcut`, `scroll`, `applescript`, `cli`, `http`, `url`, `dictation`, or `sequence` actions.
-- **Local Loopback Hooks & Context-Smart Controls**
-  - Built-in localhost-only webhook receiver (`http://127.0.0.1:17865/v1/hook/{targetId}`, fail-open `200 {}`).
-  - One-click, idempotent Hook Installers (always creating a timestamped `.bak` backup first) for Antigravity, Codex, Claude Code, and Cursor.
-  - Context-smart keys adapt automatically to live agent state: **Confirm** sends `approve` while `waiting_approval` and `send` otherwise; **Cancel** sends `reject` while waiting approval, `stop` while running, and `new_chat` when idle.
-- **Minimalist Light / Dark / System UI & Menu-Bar Resident**
-  - Lives unobtrusively in the macOS menu bar with hide-on-close, dynamic layer/routing controls, and a clear top permission banner whenever Accessibility isn't granted yet.
+  - Add any custom macOS app directly from the UI (`~/.config/vibe-key-studio/profiles/*.json`), plus atomic **Config Export / Import** bundles with pre-write validation.
+- **Dynamic Context-Aware Keycaps, Loopback Hooks & One-Click Self-Check**
+  - Built-in localhost-only webhook receiver (`http://127.0.0.1:17865/v1/hook/{targetId}`, fail-open `200 {}`) and one-click idempotent Hook Installers (with `.bak` backups) for Antigravity, Codex, Claude Code, and Cursor.
+  - Keycaps dynamically reflect live agent state: glowing amber **Approve** & rose **Reject** when `waiting_approval`, **Stop** while `running`, and **Send / New Chat** when idle.
+  - Includes a calm **3-step readiness card**, **One-Click System Self-Check** (permissions, Doubao IME, AI targets, Hook server, probe latency, AU05 hardware), and **Reset Layer Defaults**.
+- **Minimalist Light / Dark / System UI, Spring Animations & 100× Performance**
+  - Features sliding segmented pill indicators, tactile mechanical key travel, live rotary knob rotation, organic LED shimmer, and full **`reducedMotion` / `prefers-reduced-motion`** support.
+  - Hot-loop subprocess forks eliminated: measured on Apple M1 Pro (`CGO_ENABLED=0`) — `FrontmostApp` **`~3.5 µs`** (**>4,000×** faster than `lsappinfo`), bulk 9-target `PollOnce` **`~3–4 ms`** (`10.5 µs` hot loop), T3 SQLite cache hit **`~6.3 µs`**, AU05 TEA codec **`0 B/op, 0 allocs/op`**, validated by 10,000-event leak-free soak tests.
 
 ---
 
@@ -163,20 +165,23 @@ npm --prefix frontend ci
 # Run live development app
 make dev
 
-# Run go vet, unit/integration tests, and frontend typecheck/build
+# Run go vet, unit/soak tests, and frontend unit tests/build
 make test
+
+# Run full-stack browser E2E regression suite (real Go bridge + Vite + headless Chrome)
+make test-e2e
 
 # Build & package macOS .app, .zip, .dmg, and SHA256SUMS.txt into dist/
 make package-macos
 
-# Strictly read-only AU05 hardware probe (acc=0x01 queries only)
-CGO_ENABLED=0 go run ./cmd/au05-probe
+# Strictly read-only AU05 hardware probe (acc=0x01 queries only, supports --json)
+CGO_ENABLED=0 go run ./cmd/au05-probe --json
 
-# Real macOS permissions, running AI apps & Doubao IME diagnostics
+# Real macOS permissions, µs probe latency, running AI apps & Doubao IME diagnostics
 CGO_ENABLED=0 go run ./cmd/real-check
 ```
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for package boundaries, testing conventions, and adding new AI target profiles.
+GitHub Actions CI (`ci.yml` on `ubuntu-latest`) runs the full verification pyramid (frontend unit tests & build, MyGo binding drift check, cross-platform `go vet` / `go test` / benchmarks, and full-stack Playwright E2E), while `release.yml` on `macos-15-intel` builds and publishes both `darwin/arm64` and `darwin/amd64` `.dmg`, `.zip`, `au05-probe`, and `SHA256SUMS.txt` artifacts. See [CONTRIBUTING.md](./CONTRIBUTING.md) for package boundaries, testing conventions, and adding new AI target profiles.
 
 ---
 

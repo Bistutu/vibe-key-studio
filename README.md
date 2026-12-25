@@ -33,15 +33,16 @@
 </p>
 
 <details>
-<summary>展开查看浅色模式、深色模式与 AI 目标管理截图</summary>
+<summary>展开查看浅色模式、深色动态审批、一键自检与 AI 目标管理截图</summary>
 
 <table>
   <tr>
-    <td><img src="./docs/images/deck-light.png" alt="浅色模式 Deck 总览" /></td>
-    <td><img src="./docs/images/deck-dark.png" alt="深色模式 Deck 总览" /></td>
+    <td><img src="./docs/images/deck-light.png" alt="浅色模式 Deck 总览（动态键帽与豆包 PTT）" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="深色模式 Deck（等待审批时动态切换为批准/拒绝操作）" /></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="./docs/images/targets-light.png" alt="AI 目标与自定义应用扩展" width="760" /></td>
+    <td><img src="./docs/images/selfcheck-light.png" alt="系统一键自检与权限/Hooks 中心" /></td>
+    <td><img src="./docs/images/targets-light.png" alt="AI 目标与自定义应用扩展" /></td>
   </tr>
 </table>
 
@@ -53,19 +54,21 @@
 
 - **纯 Go 直连 AU05 硬件 HID（零 Ulanzi Studio 依赖）**
   - 通过 `purego` 直接调用 macOS `IOKit.framework` 精准打开 AU05 Vendor Interface 3（`VID 0xFFF1` / `PID 0x00DD` / `Usage Page 0xFFFC` / Report `0x55`），不与系统键盘驱动抢占 Interface 2。
-  - 完整实现 32 轮 TEA/ECB 加解密、`Software Online` 接管、1 Hz 心跳保活、退出/安全断开时同步归还 `Software Offline` 离线预设，以及内置 **虚拟模拟器**（未插接收器也能完整调试与测试）。
+  - 完整实现 **零分配 (`0 allocs/op`)** 32 轮 TEA/ECB 加解密、机械轴 `20ms` 防抖（PTT 首键按下保持 `0ms` 延迟）、`Software Online` 接管、1 Hz 心跳保活、macOS **休眠/唤醒与退出同步归还 `Software Offline`**、防 App Nap 保护，以及内置 **虚拟模拟器**。
 - **豆包语音输入法「按住说话 (PTT)」+ 3 层自动聚焦输入框**
   - Layer 1 Key 1 默认即为 **按住说话（Push-to-Talk）**，默认触发 **右 Option (`right_opt`)**，自由可配为左 Option、右 Command、Fn/Globe 或任意自定义组合键。
   - 自动 3 层聚焦聊天输入框：已在输入框/终端 `0ms` 直通 → 应用原生聚焦快捷键 → Electron `AXUIElement`（`AXManualAccessibility`）智能定位底部编辑框；支持可选自动切到豆包输入法与松开自动回车发送，内置防卡键安全看门狗。
 - **9 款主流 AI 编程助手开箱即用 + 零代码自定义扩展**
-  - 内置 **Antigravity**、**Codex**、**Claude Desktop**、**T3 Code**、**Claude Code (CLI)**、**Cursor**、**Windsurf**、**Zed**、**OpenCode**。
+  - 内置 **Antigravity**、**Codex**、**Claude Desktop**、**T3 Code**、**Claude Code (CLI)**（支持 iTerm2 / Terminal / Ghostty / Warp / Tabby / Alacritty / WezTerm / Kitty，且严格要求 `claude` 进程运行）、**Cursor**、**Windsurf**、**Zed**、**OpenCode**。
   - 支持 **自动跟随前景 AI 应用**（切到 Finder / 浏览器 / Studio 自身时自动粘滞上次 AI 目标）或 **手动锁定 / 旋钮切换目标**。
-  - 可在 UI 中一键添加任意应用（如 ChatGPT、Gemini、Qoder、DeepSeek Harness 等），无需写代码。
-- **本地 Hooks 实时状态同步 & 情境感知按键**
-  - 内置仅监听本机回环 `127.0.0.1:17865` 的 Hook 接收器（fail-open 返回 `200 {}`，永不阻塞 Agent），提供 Antigravity、Codex、Claude Code、Cursor 一键安装（修改前自动创建 `.bak` 备份，幂等合并、绝不覆盖原有配置）。
-  - 按键根据实时 Agent 状态自动切换行为：**确认键**在 `waiting_approval` 时执行**批准**、其余状态执行**发送**；**取消键**在审批时**拒绝**、生成中**打断**、空闲时**新建对话**。
-- **极简浅色 / 深色 / 跟随系统主题 & 菜单栏常驻**
-  - 随 macOS 菜单栏常驻，关闭窗口自动隐藏至托盘，内置系统权限健康检测与引导横幅。
+  - 可在 UI 中一键添加任意应用（如 ChatGPT、Gemini、Qoder、DeepSeek Harness 等），并支持 **一键导出 / 导入配置快照**（含自定义 Profile 原子校验）。
+- **动态情境键帽、本地 Hooks 实时状态与一键自检**
+  - 内置仅监听本机回环 `127.0.0.1:17865` 的 Hook 接收器（fail-open 返回 `200 {}`，永不阻塞 Agent），提供 Antigravity、Codex、Claude Code、Cursor 一键安装（自动 `.bak` 备份、幂等无损合并）。
+  - 虚拟与实体按键根据 Agent 状态实时切换：**等待审批**时动态高亮琥珀色 **「批准操作」** 与玫瑰红 **「拒绝操作」**，生成中显示 **「停止生成」**，空闲时为 **「发送消息 / 新建会话」**。
+  - 内置 **3 步引导就绪卡片**、**系统一键自检**（权限 / 豆包输入法 / AI 应用 / Hook 服务 / 探测耗时 / AU05 硬件）、**一键恢复默认层**。
+- **现代克制 UI、弹簧微动效与极致性能**
+  - 支持 **浅色 / 深色 / 跟随系统** 主题、滑动胶囊指示器、机械按键按压回弹、旋钮真实转角、呼吸灯效与 **减少动效 (`reducedMotion` / `prefers-reduced-motion`)** 开关。
+  - 全链路消除热路径子进程 fork：实测（Apple M1 Pro，`CGO_ENABLED=0`）`FrontmostApp` **`~3.5 µs`**（较传统子进程提速 **>4,000×**）、9 目标批量 `PollOnce` **`~3–4 ms`**（热循环仅 **`10.5 µs`**）、T3 SQLite 缓存命中 **`~6.3 µs`**、AU05 TEA 编解码 **`0 B/op, 0 allocs/op`**，并通过 10,000 事件高压零泄漏压测。
 
 ---
 
@@ -171,20 +174,23 @@ npm --prefix frontend ci
 # 2. 启动实时开发模式
 make dev
 
-# 3. 运行全量静态检查与单测（CGO_ENABLED=0）
+# 3. 运行全量静态检查、单测、压测与前端测试（CGO_ENABLED=0）
 make test
 
-# 4. 构建当前架构 .app 与可分发压缩包 / DMG（输出至 dist/）
+# 4. 运行端到端浏览器回归测试（真实 Go 后端 + Vite + Headless Chrome）
+make test-e2e
+
+# 5. 构建当前架构 .app 与可分发压缩包 / DMG（输出至 dist/）
 make package-macos
 
-# 5. 只读硬件诊断工具（安全读取 AU05 固件、电量与配置，绝不写入）
-CGO_ENABLED=0 go run ./cmd/au05-probe
+# 6. 只读硬件诊断工具（安全读取 AU05 固件、电量与配置，支持 --json，绝不写入）
+CGO_ENABLED=0 go run ./cmd/au05-probe --json
 
-# 6. 本机 macOS 权限、AI 目标与豆包输入法诊断
+# 7. 本机 macOS 权限、探测耗时 (µs)、AI 目标与豆包输入法诊断
 CGO_ENABLED=0 go run ./cmd/real-check
 ```
 
-更多目录规范与新增 AI 目标指南请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+CI/CD 流水线默认在 `ubuntu-latest` 运行完整测试金字塔（前端单测/构建、MyGo 绑定校验、跨平台 `go vet` / `go test` / 基准测试与 E2E 回归，`ci.yml`），并在 `macos-15-intel` 一键打包签名 `darwin/arm64` 与 `darwin/amd64` 的 `.dmg` / `.zip` / `SHA256SUMS.txt` 发布至 GitHub Releases（`release.yml`）。更多目录规范与新增 AI 目标指南请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
 ---
 
