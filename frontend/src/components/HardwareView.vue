@@ -9,6 +9,7 @@ import MacSwitch from "./ui/MacSwitch.vue";
 const props = defineProps<{
   state: StudioState;
   bridgeMode: BridgeMode;
+  onImportConfig: (rawJson: string) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
@@ -18,7 +19,6 @@ const emit = defineEmits<{
   safeDisconnect: [];
   setReducedMotion: [enabled: boolean];
   setShowHud: [enabled: boolean];
-  importConfig: [rawJson: string];
   notify: [message: string];
 }>();
 
@@ -57,6 +57,7 @@ const batteryDisplay = computed(() => {
 
 const configPanelOpen = ref(false);
 const configJsonText = ref("");
+const importing = ref(false);
 
 async function handleExportConfig() {
   try {
@@ -78,13 +79,21 @@ function handleOpenImport() {
   configPanelOpen.value = true;
 }
 
-function handleSubmitImport() {
+async function handleSubmitImport() {
   const raw = configJsonText.value.trim();
   if (!raw) {
     emit("notify", "请先粘贴配置 JSON 内容");
     return;
   }
-  emit("importConfig", raw);
+  importing.value = true;
+  try {
+    await props.onImportConfig(raw);
+    configPanelOpen.value = false;
+  } catch {
+    // Error toast is shown by App.vue; keep panel open so user can fix JSON.
+  } finally {
+    importing.value = false;
+  }
 }
 
 function applySettings() {
@@ -245,11 +254,13 @@ const ledModeOptions: MacSelectOption[] = [
           macOS 原生直连 AU05，无需安装 Ulanzi 官方软件
         </p>
 
-        <div class="mt-3 space-y-2">
+        <div class="mt-3 space-y-2" role="radiogroup" aria-label="连接方式">
           <button
             v-for="opt in transportOptions"
             :key="opt.id"
             type="button"
+            role="radio"
+            :aria-checked="state.device.transportMode === opt.id"
             :data-testid="`transport-mode-${opt.id}`"
             class="flex w-full items-center justify-between gap-3 rounded-[6px] border px-3 py-2.5 text-left transition-colors"
             :class="
@@ -449,11 +460,12 @@ const ledModeOptions: MacSelectOption[] = [
         <div class="flex justify-end">
           <button
             type="button"
+            :disabled="importing"
             data-testid="config-import-submit"
             class="ui-btn-primary"
             @click="handleSubmitImport"
           >
-            应用导入
+            {{ importing ? "正在导入..." : "应用导入" }}
           </button>
         </div>
       </div>

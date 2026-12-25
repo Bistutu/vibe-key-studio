@@ -272,7 +272,11 @@ export const StudioService = {
   runSelfCheck: bind<[], SelfCheckReport>("StudioService.RunSelfCheck", () => []),
   /** SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle. */
   safeDisconnectDevice: bind<[], StudioState>("StudioService.SafeDisconnectDevice", () => []),
-  /** SaveCustomProfile creates or updates a user-defined JSON app profile. */
+  /**
+   * SaveCustomProfile creates or updates a user-defined JSON app profile.
+   * When input.ID is empty, spec.ID and HookEndpoint are left blank so config.ValidateProfile
+   * runs deriveProfileID (bundleId slug for Chinese names + "custom-" prefix for reserved built-in IDs).
+   */
   saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
   /** SetLayer activates a specific keymap layer (0..N-1). */
   setLayer: bind<[number], StudioState>("StudioService.SetLayer", (layerIndex: number) => [layerIndex]),

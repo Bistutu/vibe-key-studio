@@ -117,3 +117,53 @@ func TestDarwinZeroLeak1000Calls(t *testing.T) {
 		t.Fatalf("goroutine leak detected: baseline=%d after=%d", baseGoroutines, afterGoroutines)
 	}
 }
+
+func TestRound2CDarwinTISDroppedCallbackAndEditableAX(t *testing.T) {
+	// 1. Dropped main-thread callback must NOT hang forever; returns context.Canceled promptly.
+	SetMainThreadDispatcher(func(_ func()) {
+		// Intentionally drop callback without running it (simulates quit teardown).
+	})
+	defer SetMainThreadDispatcher(nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	err := runWithTISLock(ctx, func() {
+		t.Error("callback should not have run")
+	})
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled on dropped dispatch, got %v", err)
+	}
+
+	// 2. Blocked main-thread callback respects ctx cancellation without holding tisMu.
+	blockCh := make(chan struct{})
+	SetMainThreadDispatcher(func(_ func()) {
+		<-blockCh
+	})
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel2()
+	err2 := runWithTISLock(ctx2, func() {})
+	close(blockCh)
+	if err2 != context.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded on blocked dispatch, got %v", err2)
+	}
+
+	// 3. evaluateEditableAX trusts AXEditable=true for Electron contenteditable even when AXValue settable is false/unknown.
+	if !evaluateEditableAX("AXTextArea", "", true, true, false, true, false, false) {
+		t.Fatal("expected Electron contenteditable (AXEditable=true) to be treated as editable")
+	}
+	if evaluateEditableAX("AXTextArea", "", true, false, true, true, true, true) {
+		t.Fatal("expected AXEditable=false to be rejected")
+	}
+	if evaluateEditableAX("AXTextArea", "AXSearchField", true, true, true, true, true, true) {
+		t.Fatal("expected AXSearchField to be rejected")
+	}
+	if evaluateEditableAX("AXTextArea", "", false, false, false, true, false, false) {
+		t.Fatal("expected read-only AXTextArea (AXValue known non-settable) to be rejected")
+	}
+	if !evaluateEditableAX("AXTextArea", "", false, false, false, false, false, false) {
+		t.Fatal("expected unknown settable AXTextArea (unsupported attr) to remain allowed")
+	}
+	if !evaluateEditableAX("AXTextArea", "", false, false, false, true, true, true) {
+		t.Fatal("expected AXSelectedText settable fallback to be treated as editable")
+	}
+}

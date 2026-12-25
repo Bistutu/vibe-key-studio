@@ -18,7 +18,41 @@ var (
 	ErrInvalidShortcut       = errors.New("invalid keyboard shortcut")
 	ErrInputSourceNotFound   = errors.New("macOS input source not found")
 	ErrActivateTimeout       = errors.New("timed out waiting for target app to become frontmost")
+	ErrBlockedURLScheme      = errors.New("blocked URL scheme")
 )
+
+var blockedOpenURLSchemes = map[string]bool{
+	"file":        true,
+	"smb":         true,
+	"ssh":         true,
+	"javascript":  true,
+	"data":        true,
+	"applescript": true,
+	"terminal":    true,
+	"vnc":         true,
+	"rdp":         true,
+	"x-man-page":  true,
+}
+
+// ValidateOpenURL ensures rawURL has a non-empty, non-blocked scheme safe to pass to `/usr/bin/open --`.
+func ValidateOpenURL(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", errors.New("empty URL")
+	}
+	idx := strings.IndexByte(trimmed, ':')
+	if idx <= 0 {
+		return "", fmt.Errorf("invalid URL %q", rawURL)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+	if scheme == "" {
+		return "", fmt.Errorf("invalid URL %q", rawURL)
+	}
+	if blockedOpenURLSchemes[scheme] {
+		return "", fmt.Errorf("%w: %s", ErrBlockedURLScheme, scheme)
+	}
+	return trimmed, nil
+}
 
 var (
 	headlessMode          atomic.Bool
@@ -387,16 +421,12 @@ func expandKeyTokens(keys []string) []string {
 			continue
 		}
 		if strings.Contains(token, "+") {
-			// Handle trailing literal "+" (e.g. "cmd++" or "cmd + +").
+			// Handle trailing literal "+" (e.g. "cmd++" or "cmd + +") and trailing space ("cmd+ ").
 			hasTrailingPlus := strings.HasSuffix(trimmed, "++") || strings.HasSuffix(trimmed, "+ +")
-			hasTrailingSpace := strings.HasSuffix(token, "+ ") && !strings.HasSuffix(trimmed, "+")
+			hasTrailingSpace := !hasTrailingPlus && strings.HasSuffix(token, "+ ")
 			work := token
 			if hasTrailingPlus {
-				if strings.HasSuffix(trimmed, "+ +") {
-					work = strings.TrimSuffix(trimmed, "+")
-				} else {
-					work = strings.TrimSuffix(trimmed, "+")
-				}
+				work = strings.TrimSuffix(trimmed, "+")
 			} else if hasTrailingSpace {
 				work = strings.TrimSuffix(token, " ")
 			}

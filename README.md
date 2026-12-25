@@ -124,7 +124,7 @@ xattr -cr "/Applications/Vibe Key Studio.app"
 | **T3 Code** | `com.t3tools.t3code` | 只读 SQLite (`~/.t3/userdata/statev2.sqlite`) + `:3773` | 内置听写 `⌘⇧D`、线程切换 `⌘⇧[`/`⌘⇧]`、Diff `⌘D` |
 | **Claude Code (CLI)** | `claude` 进程 + 终端宿主 | 原生异步 HTTP Hooks (`~/.claude/settings.json`) | 仅在 `claude` 实际运行时激活，绝不误劫持空闲 iTerm2 |
 | **Cursor** | `com.todesktop.230313mzl4w4u92` | `~/.cursor/hooks.json` | Composer `⌘I`、聚焦对话 `⌘L`、一键接收 `⌘↩`/拒绝 `⌘⌫` |
-| **Windsurf** | `com.codeium.windsurf` | `~/.codeium/windsurf/hooks.json` | Cascade `⌘L`、提交 `⌘↩`、拒绝 `⌘⌫` |
+| **Windsurf** | `com.codeium.windsurf` | 手动 Webhook `/v1/hook/windsurf` / 进程识别 | Cascade `⌘L`、提交 `⌘↩`、拒绝 `⌘⌫` |
 | **Zed** | `dev.zed.Zed` | 进程 / 前景识别 | Agent Panel `⌃⇧A`、Diff Review `⌃⇧R` |
 | **OpenCode** | `opencode` 进程 / `:4096` | 本地 HTTP API (`127.0.0.1:4096`) | 终端 & 后台服务双模式 |
 | **自定义应用** | 任意 Bundle ID / 进程名 | 本地 Webhook `/v1/hook/<id>` / HTTP 轮询 | UI 零代码创建，支持快捷键 / AppleScript / CLI / HTTP / 组合动作 |
@@ -174,13 +174,13 @@ npm --prefix frontend ci
 # 2. 启动实时开发模式
 make dev
 
-# 3. 运行全量静态检查、单测、压测与前端测试（CGO_ENABLED=0）
+# 3. 运行静态检查、前端单元测试与 Go 全量测试（CGO_ENABLED=0）
 make test
 
 # 4. 运行端到端浏览器回归测试（真实 Go 后端 + Vite + Headless Chrome）
 make test-e2e
 
-# 5. 构建当前架构 .app 与可分发压缩包 / DMG（输出至 dist/）
+# 5. 同时构建 arm64 与 amd64 的 .app / .zip / .dmg 与 SHA256SUMS.txt（输出至 dist/）
 make package-macos
 
 # 6. 只读硬件诊断工具（安全读取 AU05 固件、电量与配置，支持 --json，绝不写入）

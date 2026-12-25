@@ -64,6 +64,7 @@ export interface StudioBridge {
 }
 
 const httpBaseUrl = (import.meta.env.VITE_BRIDGE_HTTP_URL as string | undefined)?.replace(/\/+$/, "");
+const httpBridgeToken = (import.meta.env.VITE_BRIDGE_HTTP_TOKEN as string | undefined)?.trim() || "";
 
 const CONTROL_NAMES: Record<ControlIndex, string> = {
   0: "Key 1",
@@ -265,15 +266,24 @@ class MyGoBridge implements StudioBridge {
 class HttpBridge implements StudioBridge {
   readonly mode: BridgeMode = "http";
   private readonly baseUrl: string;
+  private readonly token: string;
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, token = "") {
     this.baseUrl = baseUrl;
+    this.token = token;
   }
 
   private async request<T>(path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
+    }
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: body === undefined ? "GET" : "POST",
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
@@ -425,7 +435,10 @@ class HttpBridge implements StudioBridge {
     const connect = () => {
       cleanupSource();
       if (closed) return;
-      const source = new EventSource(`${this.baseUrl}/api/events`);
+      const sseUrl = this.token
+        ? `${this.baseUrl}/api/events?token=${encodeURIComponent(this.token)}`
+        : `${this.baseUrl}/api/events`;
+      const source = new EventSource(sseUrl);
       es = source;
       source.addEventListener("stateUpdated", handleEvent);
       source.onopen = () => {
@@ -898,13 +911,16 @@ class MockBridge implements StudioBridge {
   }
 
   async saveCustomProfile(profile: CustomProfileInput): Promise<StudioState> {
-    const rawSlug = profile.id?.trim() || profile.name.trim();
-    const slug =
-      normalizeProfileSlug(rawSlug) ||
+    const explicitId = profile.id?.trim() || "";
+    let slug =
+      normalizeProfileSlug(explicitId || profile.name.trim()) ||
       normalizeProfileSlug(profile.bundleIds[0] ?? "") ||
       deterministicSlugFallback(profile.name.trim() || String(Date.now()));
     if (RESERVED_BUILTIN_IDS.has(slug)) {
-      throw new Error(`不能覆盖内置应用 ID: ${slug}`);
+      if (explicitId) {
+        throw new Error(`不能覆盖内置应用 ID: ${slug}`);
+      }
+      slug = `custom-${slug}`;
     }
     const existingIdx = this.state.targets.findIndex((t) => t.id === slug);
     const now = new Date().toISOString();
@@ -1048,7 +1064,7 @@ export function createStudioBridge(): StudioBridge {
     return new MyGoBridge();
   }
   if (httpBaseUrl) {
-    return new HttpBridge(httpBaseUrl);
+    return new HttpBridge(httpBaseUrl, httpBridgeToken);
   }
   return new MockBridge();
 }

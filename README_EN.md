@@ -125,10 +125,20 @@ xattr -cr "/Applications/Vibe Key Studio.app"
 | **T3 Code** | `com.t3tools.t3code` | Read-only SQLite (`~/.t3/userdata/statev2.sqlite`) + `:3773` | Built-in dictation `⌘⇧D`, thread switching `⌘⇧[`/`⌘⇧]`, Diff `⌘D` |
 | **Claude Code (CLI)** | `claude` process + terminal hosts | Native async HTTP hooks (`~/.claude/settings.json`) | Requires active `claude` process — never hijacks idle iTerm2 |
 | **Cursor** | `com.todesktop.230313mzl4w4u92` | `~/.cursor/hooks.json` | Composer `⌘I`, Focus Chat `⌘L`, Accept `⌘↩` / Reject `⌘⌫` |
-| **Windsurf** | `com.codeium.windsurf` | `~/.codeium/windsurf/hooks.json` | Cascade `⌘L`, Submit `⌘↩`, Reject `⌘⌫` |
+| **Windsurf** | `com.codeium.windsurf` | Manual Webhook `/v1/hook/windsurf` / Process | Cascade `⌘L`, Submit `⌘↩`, Reject `⌘⌫` |
 | **Zed** | `dev.zed.Zed` | Process / Frontmost detection | Agent Panel `⌃⇧A`, Review Changes `⌃⇧R` |
 | **OpenCode** | `opencode` process / `:4096` | Local HTTP API (`127.0.0.1:4096`) | Works with both TUI and `opencode serve` |
 | **Custom Profiles** | Any Bundle ID / Process Name | Loopback Webhook `/v1/hook/<id>` / HTTP poll | Zero-code creation from UI with Shortcut / AppleScript / CLI / HTTP / Sequence actions |
+
+---
+
+## Default 3-Layer Keymap
+
+| Layer | Key 1 (Top) | Key 2 (Middle) | Key 3 (Bottom) | Knob (Rotate / Press / Long-Press) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Layer 1 · Active Agent** | **Push-to-Talk (Doubao PTT)** | Smart Confirm (`approve` when waiting, else `send`) · Hold: Focus | Smart Cancel (`reject` / `stop` / `new_chat`) · Hold: New Chat | Scroll Up/Down / Focus Target / Next Layer |
+| **Layer 2 · App Switcher** | Focus Antigravity · Hold: Lock | Focus Codex · Hold: Lock | Quick Switcher `⌘K` · Hold: Toggle Auto-Follow | Cycle Target / Confirm / Next Layer |
+| **Layer 3 · Workspace** | Toggle Sidebar `⌘B` · Hold: Diff | Toggle Terminal `⌘J` · Hold: Mode | Command Palette `⌘⇧P` · Hold: New Chat | Scroll Up/Down / Focus Target / Back to Layer 1 |
 
 ---
 
@@ -165,13 +175,13 @@ npm --prefix frontend ci
 # Run live development app
 make dev
 
-# Run go vet, unit/soak tests, and frontend unit tests/build
+# Run go vet, frontend unit tests, and Go test suite (CGO_ENABLED=0)
 make test
 
 # Run full-stack browser E2E regression suite (real Go bridge + Vite + headless Chrome)
 make test-e2e
 
-# Build & package macOS .app, .zip, .dmg, and SHA256SUMS.txt into dist/
+# Build & package BOTH darwin/arm64 and darwin/amd64 .app, .zip, .dmg, and SHA256SUMS.txt into dist/
 make package-macos
 
 # Strictly read-only AU05 hardware probe (acc=0x01 queries only, supports --json)

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"structs"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -48,13 +49,15 @@ const (
 	nsAppActivateAllWindows        uintptr = 1 << 0 // NSApplicationActivateAllWindows
 	nsAppActivateIgnoringOtherApps uintptr = 1 << 1 // NSApplicationActivateIgnoringOtherApps (legacy)
 
-	axIPCTimeoutSec  float32 = 0.06
+	axIPCTimeoutSec  float32 = 0.25
 	axWalkMaxDepth           = 14
 	axWalkMaxNodes           = 400
 	axWalkDeadline           = 80 * time.Millisecond
 	axMinInputWidth          = 160.0
 	maxManualAXCache         = 64
 	dictationCacheTTL        = 30 * time.Second
+	tisDispatchTimeout       = 500 * time.Millisecond
+	appleScriptTimeout       = 500 * time.Millisecond
 )
 
 type cgPoint struct {
@@ -142,6 +145,7 @@ type darwinAPIs struct {
 	objcMsgSendBool1           func(recv, sel, arg1 uintptr) uint8
 	clsNSWorkspace             uintptr
 	clsNSRunningApplication    uintptr
+	clsNSThread                uintptr
 	selSharedWorkspace         uintptr
 	selFrontmostApplication    uintptr
 	selRunningApplications     uintptr
@@ -153,6 +157,7 @@ type darwinAPIs struct {
 	selRunningAppsWithBundleID uintptr
 	selActivateWithOptions     uintptr
 	selUnhide                  uintptr
+	selIsMainThread            uintptr
 
 	// libSystem libproc (zero-fork CLI process enumeration)
 	procListAllPIDs func(buffer unsafe.Pointer, buffersize int32) int32
@@ -313,6 +318,7 @@ func (d *darwinAPIs) load() error {
 
 			d.clsNSWorkspace = d.objcGetClass("NSWorkspace")
 			d.clsNSRunningApplication = d.objcGetClass("NSRunningApplication")
+			d.clsNSThread = d.objcGetClass("NSThread")
 			d.selSharedWorkspace = d.selRegisterName("sharedWorkspace")
 			d.selFrontmostApplication = d.selRegisterName("frontmostApplication")
 			d.selRunningApplications = d.selRegisterName("runningApplications")
@@ -324,6 +330,7 @@ func (d *darwinAPIs) load() error {
 			d.selRunningAppsWithBundleID = d.selRegisterName("runningApplicationsWithBundleIdentifier:")
 			d.selActivateWithOptions = d.selRegisterName("activateWithOptions:")
 			d.selUnhide = d.selRegisterName("unhide")
+			d.selIsMainThread = d.selRegisterName("isMainThread")
 
 			d.objcReady = d.clsNSWorkspace != 0 && d.clsNSRunningApplication != 0 &&
 				d.selSharedWorkspace != 0 && d.selFrontmostApplication != 0 &&
@@ -410,17 +417,20 @@ func (d *darwinAPIs) axBoolAttr(elem uintptr, attrName string) (bool, bool) {
 	return d.cfBooleanGetValue(val) != 0, true
 }
 
-func (d *darwinAPIs) axIsAttrSettable(elem uintptr, attrName string) bool {
+func (d *darwinAPIs) axIsAttrSettable(elem uintptr, attrName string) (settable bool, known bool) {
 	if elem == 0 || d.axUIElementIsAttributeSettable == nil {
-		return false
+		return false, false
 	}
 	key := d.cfStr(attrName)
 	if key == 0 {
-		return false
+		return false, false
 	}
 	defer d.cfRelease(key)
-	var settable uint8
-	return d.axUIElementIsAttributeSettable(elem, key, &settable) == kAXErrorSuccess && settable != 0
+	var val uint8
+	if d.axUIElementIsAttributeSettable(elem, key, &val) != kAXErrorSuccess {
+		return false, false
+	}
+	return val != 0, true
 }
 
 func (d *darwinAPIs) axRect(elem uintptr) (cgPoint, cgSize, bool) {
@@ -465,6 +475,34 @@ func (d *darwinAPIs) axSetBool(elem uintptr, attrName string, on bool) bool {
 	return d.axUIElementSetAttributeValue(elem, key, cfVal) == kAXErrorSuccess
 }
 
+// evaluateEditableAX decides whether an AX element is an editable text composer.
+// Trusts AXEditable when present (critical for Electron/Chromium contenteditable composers where AXValue
+// may not report settable); otherwise falls back to AXValue/AXSelectedText settable checks, rejecting only
+// when settable is explicitly known to be false.
+func evaluateEditableAX(role, subrole string, hasEditable, editable, valueSettable, valueKnown, selSettable, selKnown bool) bool {
+	if subrole == "AXSearchField" {
+		return false
+	}
+	switch role {
+	case "AXTextArea", "AXTextField", "AXComboBox":
+	default:
+		return false
+	}
+	if hasEditable {
+		return editable
+	}
+	if (valueKnown && valueSettable) || (selKnown && selSettable) {
+		return true
+	}
+	if valueKnown && !valueSettable && (!selKnown || !selSettable) {
+		return false
+	}
+	if selKnown && !selSettable && !valueKnown {
+		return false
+	}
+	return true
+}
+
 func isEditableAXElement(elem uintptr) bool {
 	role := darwinLib.axStringAttr(elem, "AXRole")
 	subrole := darwinLib.axStringAttr(elem, "AXSubrole")
@@ -476,24 +514,36 @@ func isEditableAXElement(elem uintptr) bool {
 	default:
 		return false
 	}
-	if editable, has := darwinLib.axBoolAttr(elem, "AXEditable"); has && !editable {
+	editable, hasEditable := darwinLib.axBoolAttr(elem, "AXEditable")
+	if hasEditable {
+		return editable
+	}
+	valSet, valKnown := darwinLib.axIsAttrSettable(elem, "AXValue")
+	selSet, selKnown := darwinLib.axIsAttrSettable(elem, "AXSelectedText")
+	return evaluateEditableAX(role, subrole, false, false, valSet, valKnown, selSet, selKnown)
+}
+
+func isMainThread() bool {
+	if !darwinLib.objcReady || darwinLib.clsNSThread == 0 || darwinLib.selIsMainThread == 0 {
 		return false
 	}
-	if !darwinLib.axIsAttrSettable(elem, "AXValue") {
-		return false
-	}
-	return true
+	return darwinLib.objcMsgSendBool0(darwinLib.clsNSThread, darwinLib.selIsMainThread) != 0
 }
 
 // runWithTISLock runs fn synchronized under tisMu, marshaling onto the AppKit main thread
-// when a dispatcher is registered (GUI mode) or pinning the OS thread with an autorelease pool (CLI mode).
-func runWithTISLock(fn func()) {
-	tisMu.Lock()
-	defer tisMu.Unlock()
+// when a dispatcher is registered and the caller is not already on the main thread.
+// Never holds tisMu across main-thread dispatch wait and never blocks forever if dispatch drops the callback or ctx cancels.
+func runWithTISLock(ctx context.Context, fn func()) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	execWithPool := func() {
-		// Pin OS thread inside execWithPool (LockOSThread is re-entrant/counted in Go)
-		// so objc_autoreleasePoolPush/Pop ALWAYS execute on the same pthread TLS even with custom dispatchers.
+	execUnderTISLock := func() {
+		tisMu.Lock()
+		defer tisMu.Unlock()
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		if darwinLib.objcReady && darwinLib.objcAutoreleasePoolPush != nil && darwinLib.objcAutoreleasePoolPop != nil {
@@ -503,17 +553,35 @@ func runWithTISLock(fn func()) {
 		fn()
 	}
 
-	if dispatch := getMainThreadDispatcher(); dispatch != nil {
+	if dispatch := getMainThreadDispatcher(); dispatch != nil && !isMainThread() {
 		done := make(chan struct{})
-		dispatch(func() {
+		var ran atomic.Bool
+		go func() {
 			defer close(done)
-			execWithPool()
-		})
-		<-done
-		return
+			dispatch(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				ran.Store(true)
+				execUnderTISLock()
+			})
+		}()
+		select {
+		case <-done:
+			if !ran.Load() {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return context.Canceled
+			}
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
-	execWithPool()
+	execUnderTISLock()
+	return nil
 }
 
 // DarwinExecutor implements Executor on macOS using purego (CGO_ENABLED=0).
@@ -856,13 +924,15 @@ func matchesTargetFrontmost(front FrontmostApp, bundleID string, appName string)
 }
 
 func activateViaAppleScriptArgv(ctx context.Context, bundleID, appName string) error {
+	subCtx, cancel := context.WithTimeout(ctx, appleScriptTimeout)
+	defer cancel()
 	if bundleID != "" {
 		script := "on run argv\ntell application id (item 1 of argv) to activate\nend run"
-		return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, "--", bundleID).Run()
+		return exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", bundleID).Run()
 	}
 	if appName != "" {
 		script := "on run argv\ntell application (item 1 of argv) to activate\nend run"
-		return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, "--", appName).Run()
+		return exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", appName).Run()
 	}
 	return nil
 }
@@ -1112,9 +1182,6 @@ func (e *DarwinExecutor) isFocusedElementEditable(axApp uintptr) bool {
 		return false
 	}
 	defer darwinLib.cfRelease(sysWide)
-	if darwinLib.axUIElementSetMessagingTimeout != nil {
-		_ = darwinLib.axUIElementSetMessagingTimeout(sysWide, axIPCTimeoutSec)
-	}
 	focused, ok := darwinLib.axCopyAttr(sysWide, "AXFocusedUIElement")
 	if !ok {
 		return false
@@ -1328,21 +1395,21 @@ func findBottomMostComposer(ctx context.Context, root uintptr, winPt cgPoint, wi
 		queue = queue[1:]
 		visited++
 
-		if hidden, hasHidden := darwinLib.axBoolAttr(item.elem, "AXHidden"); hasHidden && hidden {
-			continue
-		}
-
+		// Check AXRole/editable first before AXHidden to minimize AX IPC overhead on container nodes.
 		if isEditableAXElement(item.elem) {
-			enabled, hasEnabled := darwinLib.axBoolAttr(item.elem, "AXEnabled")
-			if !hasEnabled || enabled {
-				if pt, sz, hasRect := darwinLib.axRect(item.elem); hasRect && sz.W >= axMinInputWidth && sz.H >= 16 {
-					if !hasWinRect || rectCenterInsideWindow(pt, sz, winPt, winSz) {
-						bottom := pt.Y + sz.H
-						if bottom > bestBottom {
-							bestBottom = bottom
-							bestElem = item.elem
-							bestPt = pt
-							bestSz = sz
+			hidden, hasHidden := darwinLib.axBoolAttr(item.elem, "AXHidden")
+			if !hasHidden || !hidden {
+				enabled, hasEnabled := darwinLib.axBoolAttr(item.elem, "AXEnabled")
+				if !hasEnabled || enabled {
+					if pt, sz, hasRect := darwinLib.axRect(item.elem); hasRect && sz.W >= axMinInputWidth && sz.H >= 16 {
+						if !hasWinRect || rectCenterInsideWindow(pt, sz, winPt, winSz) {
+							bottom := pt.Y + sz.H
+							if bottom > bestBottom {
+								bestBottom = bottom
+								bestElem = item.elem
+								bestPt = pt
+								bestSz = sz
+							}
 						}
 					}
 				}
@@ -1389,8 +1456,11 @@ func ListInputSourceIDs() ([]string, error) {
 		return nil, errors.New("Carbon TIS APIs unavailable")
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), tisDispatchTimeout)
+	defer cancel()
+
 	var out []string
-	runWithTISLock(func() {
+	if err := runWithTISLock(ctx, func() {
 		// includeAllInstalled = 0 returns only enabled input sources (matches SelectInputSource).
 		list := darwinLib.tisCreateInputSourceList(0, 0)
 		if list == 0 {
@@ -1410,7 +1480,9 @@ func ListInputSourceIDs() ([]string, error) {
 				out = append(out, idStr)
 			}
 		}
-	})
+	}); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -1452,8 +1524,11 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 		return errors.New("Carbon TIS APIs unavailable")
 	}
 
+	subCtx, cancel := context.WithTimeout(ctx, tisDispatchTimeout)
+	defer cancel()
+
 	var selectErr error
-	runWithTISLock(func() {
+	if err := runWithTISLock(subCtx, func() {
 		list := darwinLib.tisCreateInputSourceList(0, 0)
 		if list == 0 {
 			selectErr = fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
@@ -1506,7 +1581,9 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 			lastID = c.id
 		}
 		selectErr = fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", lastID, lastStatus)
-	})
+	}); err != nil {
+		return err
+	}
 	return selectErr
 }
 
@@ -1534,6 +1611,10 @@ func readDictationSymbolicHotkey(ctx context.Context) (SymbolicHotkeyDictation, 
 	dictationCacheMu.Unlock()
 
 	val, ok := loadDictationSymbolicHotkeyUncached(ctx)
+	// Skip caching if the caller's context was canceled/timed out so we don't poison the cache.
+	if ctx.Err() != nil {
+		return val, ok
+	}
 	dictationCacheMu.Lock()
 	dictationCacheVal = val
 	dictationCacheOK = ok
@@ -1595,13 +1676,13 @@ func (e *DarwinExecutor) TriggerDictation(ctx context.Context) error {
 }
 
 func (e *DarwinExecutor) OpenURL(ctx context.Context, rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return errors.New("empty URL")
+	trimmed, err := ValidateOpenURL(rawURL)
+	if err != nil {
+		return err
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Scheme == "" {
 		return fmt.Errorf("invalid URL %q", rawURL)
 	}
-	return exec.CommandContext(ctx, "/usr/bin/open", trimmed).Run()
+	return exec.CommandContext(ctx, "/usr/bin/open", "--", trimmed).Run()
 }

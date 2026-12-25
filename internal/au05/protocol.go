@@ -690,7 +690,10 @@ func (g *GestureRecognizer) PressedControls() []ControlID {
 }
 
 // Reset cancels all active press timers and clears held & debounce state.
+// Acquires emitMu before mu so any in-flight fireLongPress completes before Reset returns.
 func (g *GestureRecognizer) Reset() {
+	g.emitMu.Lock()
+	defer g.emitMu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for i := 0; i < controlCount; i++ {

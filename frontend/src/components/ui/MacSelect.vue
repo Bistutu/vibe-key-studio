@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+
+let nextSelectUid = 1;
 
 export interface MacSelectOption {
   value: string | number;
@@ -31,10 +33,31 @@ const emit = defineEmits<{
 }>();
 
 const open = ref(false);
+const listboxId = `mac-select-listbox-${nextSelectUid++}`;
 const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLDivElement | null>(null);
 const activeIndex = ref(-1);
 const menuStyle = ref<Record<string, string>>({});
+
+const activeDescendantId = computed(() =>
+  open.value && activeIndex.value >= 0 && activeIndex.value < props.options.length
+    ? `${listboxId}-opt-${activeIndex.value}`
+    : undefined
+);
+
+watch(
+  () => props.options,
+  (opts) => {
+    if (!open.value) return;
+    if (opts.length === 0) {
+      activeIndex.value = -1;
+    } else if (activeIndex.value >= opts.length) {
+      activeIndex.value = opts.length - 1;
+    } else if (activeIndex.value < 0) {
+      activeIndex.value = 0;
+    }
+  }
+);
 
 const selectedOption = computed(
   () => props.options.find((opt) => opt.value === props.modelValue) ?? null
@@ -171,9 +194,19 @@ function onTriggerKeydown(ev: KeyboardEvent) {
     }
   } else if (ev.key === "Escape" && open.value) {
     ev.preventDefault();
+    ev.stopPropagation();
     closeMenu(true);
   } else if (ev.key === "Tab" && open.value) {
     closeMenu(false);
+  }
+}
+
+function onDocumentKeydown(ev: KeyboardEvent) {
+  if (!open.value) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeMenu(true);
   }
 }
 
@@ -185,22 +218,29 @@ function onDocumentPointerDown(ev: PointerEvent) {
   closeMenu(false);
 }
 
-function onWindowScrollOrResize(ev: Event) {
+function onWindowResize() {
   if (!open.value) return;
-  if (ev.target && menuRef.value?.contains(ev.target as Node)) return;
   updatePosition();
 }
 
+function onAncestorScroll(ev: Event) {
+  if (!open.value) return;
+  if (ev.target && menuRef.value?.contains(ev.target as Node)) return;
+  closeMenu(false);
+}
+
 onMounted(() => {
+  document.addEventListener("keydown", onDocumentKeydown, true);
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
-  window.addEventListener("resize", onWindowScrollOrResize);
-  window.addEventListener("scroll", onWindowScrollOrResize, true);
+  window.addEventListener("resize", onWindowResize);
+  window.addEventListener("scroll", onAncestorScroll, true);
 });
 
 onUnmounted(() => {
+  document.removeEventListener("keydown", onDocumentKeydown, true);
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
-  window.removeEventListener("resize", onWindowScrollOrResize);
-  window.removeEventListener("scroll", onWindowScrollOrResize, true);
+  window.removeEventListener("resize", onWindowResize);
+  window.removeEventListener("scroll", onAncestorScroll, true);
 });
 </script>
 
@@ -212,6 +252,8 @@ onUnmounted(() => {
     role="combobox"
     aria-haspopup="listbox"
     :aria-expanded="open"
+    :aria-controls="open ? listboxId : undefined"
+    :aria-activedescendant="activeDescendantId"
     :aria-label="ariaLabel"
     :disabled="disabled"
     :data-testid="testId"
@@ -248,6 +290,7 @@ onUnmounted(() => {
     <Transition name="popover-fade">
       <div
         v-if="open"
+        :id="listboxId"
         ref="menuRef"
         role="listbox"
         class="mac-select-menu"
@@ -258,6 +301,7 @@ onUnmounted(() => {
           <div v-if="grp.group" class="mac-select-group">{{ grp.group }}</div>
           <button
             v-for="{ opt, flatIdx } in grp.items"
+            :id="`${listboxId}-opt-${flatIdx}`"
             :key="String(opt.value)"
             type="button"
             role="option"

@@ -452,6 +452,57 @@ func TestRound2AConfigSecurityAndHardening(t *testing.T) {
 	}
 }
 
+func TestRound2CBlockedSchemesAndKeyAliases(t *testing.T) {
+	// Blocked URL schemes from Round 2B audit (#114-6).
+	for _, rawURL := range []string{
+		"applescript://com.apple.scripteditor?action=new&script=do+shell+script",
+		"terminal://run",
+		"vnc://127.0.0.1:5900",
+		"rdp://host",
+		"x-man-page://ls",
+		"data:text/html,<script>alert(1)</script>",
+	} {
+		p := ProfileSpec{
+			Name:    "BlockedScheme",
+			Actions: map[string]ActionSpec{"open": {Type: "url", URL: rawURL}},
+		}
+		if err := ValidateProfile(&p); err == nil {
+			t.Fatalf("expected blocked URL scheme rejected: %s", rawURL)
+		}
+	}
+
+	// All macos.NormalizeKeyName aliases accepted by ValidateTriggerKeys.
+	validCombos := [][]string{
+		{"⌘"},
+		{"⌥"},
+		{"⌃"},
+		{"⇧"},
+		{"lcmd"},
+		{"rcmd"},
+		{"lopt"},
+		{"ropt"},
+		{"lctrl"},
+		{"rctrl"},
+		{"lshift"},
+		{"rshift"},
+		{"右option"},
+		{"⌘+⇧+space"},
+		{"cmd++"},
+		{"cmd + -"},
+		{"cmd+ "},
+	}
+	for _, keys := range validCombos {
+		if err := ValidateTriggerKeys(keys); err != nil {
+			t.Fatalf("ValidateTriggerKeys(%v) unexpectedly failed: %v", keys, err)
+		}
+	}
+
+	// Duplicate alias double-tap still rejected (e.g. ["⌥", "opt"]).
+	if err := ValidateTriggerKeys([]string{"⌥", "opt"}); err == nil {
+		t.Fatalf("expected duplicate alias double-tap rejected")
+	}
+}
+
 func TestStoreCustomProfileCRUD(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)

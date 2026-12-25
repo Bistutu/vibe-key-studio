@@ -16,6 +16,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -289,7 +290,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
     },
     async click(testId) {
       await this.waitVisible(testId);
-      const needsPointer = testId.startsWith("deck-key-") || testId.startsWith("deck-knob-");
+      const needsPointer = /^deck-key-[123]$/.test(testId) || testId === "deck-knob-press";
       if (needsPointer) {
         await evalJS(`(() => {
           const el = document.querySelector('[data-testid="${testId}"]');
@@ -515,15 +516,17 @@ async function main() {
       stdio: "pipe",
     });
 
+    const bridgeToken = crypto.randomBytes(16).toString("hex");
     const isolatedHome = path.join(tmpDir, "home");
     fs.mkdirSync(isolatedHome, { recursive: true });
-    console.log(`[e2e] starting Go headless bridge on ${bridgeUrl} (hook=${hookUrl})...`);
+    console.log(`[e2e] starting Go headless bridge on ${bridgeUrl} (hook=${hookUrl}, token-auth=on)...`);
     goProc = spawn(bridgeBin, ["--headless-bridge", `127.0.0.1:${bridgePort}`], {
       cwd: repoRoot,
       detached: true,
       env: {
         ...process.env,
         HOME: isolatedHome,
+        VIBE_KEY_BRIDGE_TOKEN: bridgeToken,
         VIBE_KEY_CONFIG_DIR: path.join(tmpDir, "config"),
         VIBE_KEY_HOOK_HOME: isolatedHome,
         VIBE_KEY_HOOK_PORT: String(hookPort),
@@ -547,6 +550,7 @@ async function main() {
         env: {
           ...process.env,
           VITE_BRIDGE_HTTP_URL: bridgeUrl,
+          VITE_BRIDGE_HTTP_TOKEN: bridgeToken,
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -583,10 +587,15 @@ async function main() {
 
     // 3. Live dynamic key labels on real HTTP Hook PermissionRequest:
     //    Lock active target onto antigravity so local services (e.g. T3 Code on :3773) cannot hijack auto_follow.
-    //    VibeKeyDeck.vue uses 1-indexed keys: deck-key-1 (PTT), deck-key-2 (smart_confirm), deck-key-3 (smart_cancel).
+    //    Also verifies authenticated HTTP bridge rejects unauthenticated requests (401) and accepts Bearer token (200).
+    const unauthRes = await fetch(`${bridgeUrl}/api/state`);
+    assert.equal(unauthRes.status, 401, "unauthenticated /api/state must return 401 when token is enabled");
     const lockRes = await fetch(`${bridgeUrl}/api/active-target`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bridgeToken}`,
+      },
       body: JSON.stringify({ targetId: "antigravity", lock: true }),
     });
     assert.equal(lockRes.status, 200, "lock antigravity must return 200");
@@ -715,7 +724,9 @@ async function main() {
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {
-      const stRes = await fetch(`${bridgeUrl}/api/state`);
+      const stRes = await fetch(`${bridgeUrl}/api/state`, {
+        headers: typeof bridgeToken === "string" ? { Authorization: `Bearer ${bridgeToken}` } : undefined,
+      });
       if (stRes.ok) {
         const st = await stRes.json();
         console.error("[e2e] bridge state summary:", JSON.stringify({

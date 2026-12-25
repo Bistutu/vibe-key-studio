@@ -233,6 +233,136 @@ func TestManagerSleepingClearedWriteAckIsolationAndBoundsValidation(t *testing.T
 	if mgr.State().Brightness != 72 {
 		t.Fatalf("non-CmdDevice frame mutated brightness: got %d", mgr.State().Brightness)
 	}
+
+	// Verify Write-ACK (AccessWrite+0x10 = 0x12) status byte 0x00 never corrupts cached state.
+	writeAck := ParsedFrame{
+		Cmd:     CmdDevice,
+		IsReply: true,
+		Group:   OpBrightness.Group,
+		Op:      OpBrightness.Op,
+		Access:  AccessWrite + 0x10,
+	}
+	writeAck.Raw[4] = 0
+	mgr.applyReplyState(writeAck)
+	if mgr.State().Brightness != 72 {
+		t.Fatalf("Write-ACK (0x12) corrupted cached brightness: got %d, want 72", mgr.State().Brightness)
+	}
+}
+
+func TestManagerStaleTransportCallbackIgnoredAndSetterUnlocksQueryMuBeforeEmit(t *testing.T) {
+	var (
+		staleConnMu sync.Mutex
+		staleOnConn func(bool, error)
+		staleOnRep  func([]byte)
+	)
+	mgr := NewManager(ManagerOptions{
+		InitialMode: ModeHardware,
+		HardwareFactory: func() DeviceTransport {
+			vt := NewVirtualTransport()
+			return &capturingTransport{
+				VirtualTransport: vt,
+				onCapture: func(onRep func([]byte), onConn func(bool, error)) {
+					staleConnMu.Lock()
+					staleOnRep = onRep
+					staleOnConn = onConn
+					staleConnMu.Unlock()
+				},
+			}
+		},
+		HeartbeatInterval: 50 * time.Millisecond,
+		RequestTimeout:    300 * time.Millisecond,
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected && mgr.State().SoftwareOnline {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Verify queryMu is unlocked before emitState() inside setters (re-entrant queryOp in subscriber must NOT deadlock).
+	var reentrantOnce sync.Once
+	reentrantDone := make(chan error, 1)
+	unsub := mgr.SubscribeState(func(st DeviceState) {
+		if st.Brightness == 55 {
+			reentrantOnce.Do(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				defer cancel()
+				_, err := mgr.queryOp(ctx, OpBattery)
+				reentrantDone <- err
+			})
+		}
+	})
+	if err := mgr.SetBrightness(context.Background(), 55); err != nil {
+		t.Fatalf("SetBrightness(55) error: %v", err)
+	}
+	unsub()
+	select {
+	case err := <-reentrantDone:
+		if err != nil {
+			t.Fatalf("re-entrant queryOp inside SubscribeState failed: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("re-entrant queryOp inside SubscribeState deadlocked or did not run")
+	}
+
+	// Disconnect cleanly, then fire stale callbacks from the old transport -> MUST be ignored!
+	if err := mgr.SafeDisconnect(); err != nil {
+		t.Fatalf("SafeDisconnect error: %v", err)
+	}
+	staleConnMu.Lock()
+	cCB, rCB := staleOnConn, staleOnRep
+	staleConnMu.Unlock()
+
+	cCB(true, nil)
+	pt := BuildKeyNotice(ControlKey1, true, 0x70)
+	var enc [ReportSize]byte
+	EncodeReportInto(&enc, &pt)
+	rCB(enc[:])
+
+	if mgr.State().Connected {
+		t.Fatalf("stale transport onConn(true) flipped Connected back to true after SafeDisconnect")
+	}
+}
+
+type capturingTransport struct {
+	*VirtualTransport
+	onCapture func(onRep func([]byte), onConn func(bool, error))
+}
+
+func (c *capturingTransport) Start(onRep func([]byte), onConn func(bool, error)) error {
+	if c.onCapture != nil {
+		c.onCapture(onRep, onConn)
+	}
+	return c.VirtualTransport.Start(onRep, onConn)
+}
+
+func TestGestureRecognizerResetSerializesWithLongPress(t *testing.T) {
+	var postResetEvents atomic.Int32
+	var resetDone atomic.Bool
+	rec := NewGestureRecognizer(25*time.Millisecond, func(ev InputEvent) {
+		if resetDone.Load() {
+			postResetEvents.Add(1)
+		}
+	})
+	rec.SetDebounceWindow(0)
+
+	for i := 0; i < 20; i++ {
+		resetDone.Store(false)
+		rec.HandleRaw(ControlKey1, true, 0x70, false)
+		time.Sleep(24 * time.Millisecond)
+		rec.Reset()
+		resetDone.Store(true)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := postResetEvents.Load(); got != 0 {
+		t.Fatalf("received %d events after Reset() returned", got)
+	}
 }
 
 func TestManagerSystemSleepAndWakeHandoff(t *testing.T) {

@@ -152,7 +152,7 @@ func TestHTTPBridge_EndToEnd(t *testing.T) {
 
 	// GET /api/state
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/state", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
@@ -166,7 +166,7 @@ func TestHTTPBridge_EndToEnd(t *testing.T) {
 
 	// POST /api/trigger (knob long press -> next_layer -> Layer 1)
 	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodPost, "/api/trigger", bytes.NewBufferString(`{"control":3,"gesture":"long_press"}`))
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/trigger", bytes.NewBufferString(`{"control":3,"gesture":"long_press"}`))
 	req2.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK {
@@ -182,7 +182,7 @@ func TestHTTPBridge_EndToEnd(t *testing.T) {
 
 	// POST /api/hooks/install (install into isolated t.TempDir())
 	rec3 := httptest.NewRecorder()
-	req3 := httptest.NewRequest(http.MethodPost, "/api/hooks/install", bytes.NewBufferString(`{"targetId":"antigravity"}`))
+	req3 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hooks/install", bytes.NewBufferString(`{"targetId":"antigravity"}`))
 	req3.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusOK {
@@ -265,7 +265,7 @@ func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
 	recCfg := httptest.NewRecorder()
 	reqCfg := httptest.NewRequest(
 		http.MethodPost,
-		"/api/ptt",
+		"http://127.0.0.1/api/ptt",
 		bytes.NewBufferString(`{"enabled":true,"triggerKeys":["right_opt"],"autoFocusInput":true,"autoSendOnRelease":true,"autoSendDelayMs":10,"switchInputSource":true,"inputSourceId":"com.bytedance.inputmethod.doubaoime","maxHoldSec":45}`),
 	)
 	reqCfg.Header.Set("Content-Type", "application/json")
@@ -285,7 +285,7 @@ func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
 
 	// 3. Hold Key 1 down via POST /api/key-hold -> pttActive=true, HoldKeyDown(["right_opt"])
 	recDown := httptest.NewRecorder()
-	reqDown := httptest.NewRequest(http.MethodPost, "/api/key-hold", bytes.NewBufferString(`{"control":0,"down":true}`))
+	reqDown := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/key-hold", bytes.NewBufferString(`{"control":0,"down":true}`))
 	reqDown.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recDown, reqDown)
 	if recDown.Code != http.StatusOK {
@@ -301,7 +301,7 @@ func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
 
 	// 4. Release Key 1 via POST /api/key-hold -> pttActive=false, HoldKeyUp(["right_opt"]) + auto-send return
 	recUp := httptest.NewRecorder()
-	reqUp := httptest.NewRequest(http.MethodPost, "/api/key-hold", bytes.NewBufferString(`{"control":0,"down":false}`))
+	reqUp := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/key-hold", bytes.NewBufferString(`{"control":0,"down":false}`))
 	reqUp.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recUp, reqUp)
 	if recUp.Code != http.StatusOK {
@@ -356,7 +356,7 @@ func TestStudioService_ThemePersistenceAndDisconnectedBattery(t *testing.T) {
 
 	// Switch to light via HTTP bridge
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"light"}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/theme", bytes.NewBufferString(`{"theme":"light"}`))
 	req.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -387,9 +387,17 @@ func TestHTTPBridge_SecurityHardeningAndLoopbackGuard(t *testing.T) {
 	svc, _ := newTestStudioService(t)
 	handler := NewHTTPBridgeHandler(svc)
 
+	// 0. Reject non-loopback Host header (DNS rebinding protection).
+	recHost := httptest.NewRecorder()
+	reqHost := httptest.NewRequest(http.MethodGet, "http://evil.example.com/api/state", nil)
+	handler.ServeHTTP(recHost, reqHost)
+	if recHost.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback Host header, got %d", recHost.Code)
+	}
+
 	// 1. Reject non-localhost Origin with 403 Forbidden (prevents cross-origin browser CSRF).
 	recEvil := httptest.NewRecorder()
-	reqEvil := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
+	reqEvil := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
 	reqEvil.Header.Set("Origin", "https://evil.example.com")
 	reqEvil.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recEvil, reqEvil)
@@ -399,7 +407,7 @@ func TestHTTPBridge_SecurityHardeningAndLoopbackGuard(t *testing.T) {
 
 	// 2. Reject Sec-Fetch-Site: cross-site without Origin with 403 Forbidden.
 	recCross := httptest.NewRecorder()
-	reqCross := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
+	reqCross := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
 	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
 	reqCross.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recCross, reqCross)
@@ -409,7 +417,7 @@ func TestHTTPBridge_SecurityHardeningAndLoopbackGuard(t *testing.T) {
 
 	// 3. Allow localhost Origin and echo exact origin (never wildcard "*").
 	recLocal := httptest.NewRecorder()
-	reqLocal := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"light"}`))
+	reqLocal := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/theme", bytes.NewBufferString(`{"theme":"light"}`))
 	reqLocal.Header.Set("Origin", "http://127.0.0.1:5173")
 	reqLocal.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recLocal, reqLocal)
@@ -422,31 +430,79 @@ func TestHTTPBridge_SecurityHardeningAndLoopbackGuard(t *testing.T) {
 
 	// 4. Reject GET on mutating route with 405 Method Not Allowed.
 	recMethod := httptest.NewRecorder()
-	handler.ServeHTTP(recMethod, httptest.NewRequest(http.MethodGet, "/api/theme", nil))
+	handler.ServeHTTP(recMethod, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/theme", nil))
 	if recMethod.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for GET /api/theme, got %d", recMethod.Code)
 	}
 
-	// 5. Reject non-JSON Content-Type on mutating route with 415 Unsupported Media Type.
+	// 5. Reject missing OR non-JSON Content-Type on mutating route with 415 Unsupported Media Type.
+	recNoCT := httptest.NewRecorder()
+	reqNoCT := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
+	handler.ServeHTTP(recNoCT, reqNoCT)
+	if recNoCT.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for missing Content-Type POST, got %d", recNoCT.Code)
+	}
 	recCT := httptest.NewRecorder()
-	reqCT := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`theme=dark`))
+	reqCT := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/theme", bytes.NewBufferString(`theme=dark`))
 	reqCT.Header.Set("Content-Type", "text/plain")
 	handler.ServeHTTP(recCT, reqCT)
 	if recCT.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415 for text/plain POST, got %d", recCT.Code)
 	}
 
-	// 6. Reject unknown targetID in SimulateStatus with 400 Bad Request.
+	// 6. Reject cli/applescript profile creation over unauthenticated HTTP bridge with 403 Forbidden.
+	recUnsafe := httptest.NewRecorder()
+	reqUnsafe := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/profiles", bytes.NewBufferString(`{"name":"Unsafe","actions":{"custom":{"type":"cli","command":"echo hi"}}}`))
+	reqUnsafe.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recUnsafe, reqUnsafe)
+	if recUnsafe.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cli profile action without bridge token, got %d", recUnsafe.Code)
+	}
+
+	// 7. Reject unknown targetID in SimulateStatus with 400 Bad Request.
 	recUnknown := httptest.NewRecorder()
-	reqUnknown := httptest.NewRequest(http.MethodPost, "/api/simulate-status", bytes.NewBufferString(`{"targetId":"nonexistent-bot","status":"running"}`))
+	reqUnknown := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/simulate-status", bytes.NewBufferString(`{"targetId":"nonexistent-bot","status":"running"}`))
 	reqUnknown.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recUnknown, reqUnknown)
 	if recUnknown.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown targetId in SimulateStatus, got %d", recUnknown.Code)
 	}
 
-	// 7. ServeHTTPBridge must refuse non-loopback bind addresses.
+	// 8. ServeHTTPBridge must refuse non-loopback bind addresses.
 	if err := ServeHTTPBridge(context.Background(), "0.0.0.0:17866", svc); err == nil {
 		t.Fatalf("expected ServeHTTPBridge to refuse 0.0.0.0 bind address")
+	}
+
+	// 9. SaveCustomProfile delegates ID derivation to config.ValidateProfile (Chinese name + bundleId -> bundle slug, reserved name -> custom- prefix).
+	stCN, err := svc.SaveCustomProfile(CustomProfileInput{
+		Name:      "豆包",
+		BundleIDs: []string{"com.bytedance.doubao"},
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomProfile Chinese app: %v", err)
+	}
+	foundCN := false
+	for _, tgt := range stCN.Targets {
+		if tgt.ID == "com-bytedance-doubao" && tgt.Kind == "custom" {
+			foundCN = true
+		}
+	}
+	if !foundCN {
+		t.Fatalf("expected Chinese profile with bundleId to derive id=com-bytedance-doubao")
+	}
+	stReserved, err := svc.SaveCustomProfile(CustomProfileInput{
+		Name: "Zed",
+	})
+	if err != nil {
+		t.Fatalf("SaveCustomProfile reserved name Zed: %v", err)
+	}
+	foundReserved := false
+	for _, tgt := range stReserved.Targets {
+		if tgt.ID == "custom-zed" && tgt.Kind == "custom" {
+			foundReserved = true
+		}
+	}
+	if !foundReserved {
+		t.Fatalf("expected reserved custom name Zed to auto-prefix custom-zed")
 	}
 }

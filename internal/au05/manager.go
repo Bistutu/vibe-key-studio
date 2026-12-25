@@ -443,17 +443,22 @@ func (m *Manager) RefreshTelemetry(ctx context.Context) error {
 // SetStandbySeconds updates standby timeout (0 = disabled) using read-before-write,
 // waiting for Write ACK (0x12), and verifying with Read-Back (0x11).
 func (m *Manager) SetStandbySeconds(ctx context.Context, seconds uint32) error {
-	m.queryMu.Lock()
-	defer m.queryMu.Unlock()
+	if err := func() error {
+		m.queryMu.Lock()
+		defer m.queryMu.Unlock()
 
-	if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
-		return fmt.Errorf("standby read-before-write failed: %w", err)
-	}
-	if _, err := m.writeOpLocked(ctx, OpStandbyTime, AccessWrite, BuildSetStandbyTime(seconds)); err != nil {
-		return fmt.Errorf("write standby time: %w", err)
-	}
-	if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
-		return fmt.Errorf("verify standby time: %w", err)
+		if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
+			return fmt.Errorf("standby read-before-write failed: %w", err)
+		}
+		if _, err := m.writeOpLocked(ctx, OpStandbyTime, AccessWrite, BuildSetStandbyTime(seconds)); err != nil {
+			return fmt.Errorf("write standby time: %w", err)
+		}
+		if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
+			return fmt.Errorf("verify standby time: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	m.emitState()
 	return nil
@@ -461,17 +466,22 @@ func (m *Manager) SetStandbySeconds(ctx context.Context, seconds uint32) error {
 
 // SetSleepSeconds updates sleep timeout using read-before-write, Write ACK, and Read-Back verify.
 func (m *Manager) SetSleepSeconds(ctx context.Context, seconds uint32) error {
-	m.queryMu.Lock()
-	defer m.queryMu.Unlock()
+	if err := func() error {
+		m.queryMu.Lock()
+		defer m.queryMu.Unlock()
 
-	if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
-		return fmt.Errorf("sleep read-before-write failed: %w", err)
-	}
-	if _, err := m.writeOpLocked(ctx, OpSleepTime, AccessWrite, BuildSetSleepTime(seconds)); err != nil {
-		return fmt.Errorf("write sleep time: %w", err)
-	}
-	if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
-		return fmt.Errorf("verify sleep time: %w", err)
+		if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
+			return fmt.Errorf("sleep read-before-write failed: %w", err)
+		}
+		if _, err := m.writeOpLocked(ctx, OpSleepTime, AccessWrite, BuildSetSleepTime(seconds)); err != nil {
+			return fmt.Errorf("write sleep time: %w", err)
+		}
+		if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
+			return fmt.Errorf("verify sleep time: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	m.emitState()
 	return nil
@@ -482,18 +492,23 @@ func (m *Manager) SetBrightness(ctx context.Context, level uint8) error {
 	if level > 100 {
 		level = 100
 	}
-	m.queryMu.Lock()
-	defer m.queryMu.Unlock()
+	if err := func() error {
+		m.queryMu.Lock()
+		defer m.queryMu.Unlock()
 
-	if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
-		return fmt.Errorf("brightness read-before-write failed: %w", err)
-	}
-	req := BuildWriteOpRaw(OpBrightness, AccessWrite, []byte{level})
-	if _, err := m.writeOpLocked(ctx, OpBrightness, AccessWrite, req); err != nil {
-		return fmt.Errorf("write brightness: %w", err)
-	}
-	if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
-		return fmt.Errorf("verify brightness: %w", err)
+		if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
+			return fmt.Errorf("brightness read-before-write failed: %w", err)
+		}
+		req := BuildWriteOpRaw(OpBrightness, AccessWrite, []byte{level})
+		if _, err := m.writeOpLocked(ctx, OpBrightness, AccessWrite, req); err != nil {
+			return fmt.Errorf("write brightness: %w", err)
+		}
+		if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
+			return fmt.Errorf("verify brightness: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	m.emitState()
 	return nil
@@ -513,23 +528,28 @@ func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
 		return fmt.Errorf("au05: invalid LED mode %q", mode)
 	}
 
-	m.queryMu.Lock()
-	defer m.queryMu.Unlock()
+	if err := func() error {
+		m.queryMu.Lock()
+		defer m.queryMu.Unlock()
 
-	reply, err := m.queryOpLocked(ctx, OpIndicatorLED)
-	if err != nil {
-		return fmt.Errorf("led read-before-write failed: %w", err)
-	}
-	payload := make([]byte, 4)
-	copy(payload, reply.Payload[:4])
-	payload[0] = code
+		reply, err := m.queryOpLocked(ctx, OpIndicatorLED)
+		if err != nil {
+			return fmt.Errorf("led read-before-write failed: %w", err)
+		}
+		payload := make([]byte, 4)
+		copy(payload, reply.Payload[:4])
+		payload[0] = code
 
-	req := BuildWriteOpRaw(OpIndicatorLED, AccessWrite, payload)
-	if _, err := m.writeOpLocked(ctx, OpIndicatorLED, AccessWrite, req); err != nil {
-		return fmt.Errorf("write led mode: %w", err)
-	}
-	if _, err := m.queryOpLocked(ctx, OpIndicatorLED); err != nil {
-		return fmt.Errorf("verify led mode: %w", err)
+		req := BuildWriteOpRaw(OpIndicatorLED, AccessWrite, payload)
+		if _, err := m.writeOpLocked(ctx, OpIndicatorLED, AccessWrite, req); err != nil {
+			return fmt.Errorf("write led mode: %w", err)
+		}
+		if _, err := m.queryOpLocked(ctx, OpIndicatorLED); err != nil {
+			return fmt.Errorf("verify led mode: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	m.emitState()
 	return nil
@@ -541,23 +561,28 @@ func (m *Manager) SetNoiseReduction(ctx context.Context, level uint8) error {
 	if level > 2 {
 		level = 2
 	}
-	m.queryMu.Lock()
-	defer m.queryMu.Unlock()
+	if err := func() error {
+		m.queryMu.Lock()
+		defer m.queryMu.Unlock()
 
-	reply, err := m.queryOpLocked(ctx, OpMicNoiseReduction)
-	if err != nil {
-		return fmt.Errorf("noise reduction read-before-write failed: %w", err)
-	}
-	payload := make([]byte, 4)
-	copy(payload, reply.Payload[:4])
-	payload[0] = level
+		reply, err := m.queryOpLocked(ctx, OpMicNoiseReduction)
+		if err != nil {
+			return fmt.Errorf("noise reduction read-before-write failed: %w", err)
+		}
+		payload := make([]byte, 4)
+		copy(payload, reply.Payload[:4])
+		payload[0] = level
 
-	req := BuildWriteOpRaw(OpMicNoiseReduction, AccessWrite, payload)
-	if _, err := m.writeOpLocked(ctx, OpMicNoiseReduction, AccessWrite, req); err != nil {
-		return fmt.Errorf("write noise reduction: %w", err)
-	}
-	if _, err := m.queryOpLocked(ctx, OpMicNoiseReduction); err != nil {
-		return fmt.Errorf("verify noise reduction: %w", err)
+		req := BuildWriteOpRaw(OpMicNoiseReduction, AccessWrite, payload)
+		if _, err := m.writeOpLocked(ctx, OpMicNoiseReduction, AccessWrite, req); err != nil {
+			return fmt.Errorf("write noise reduction: %w", err)
+		}
+		if _, err := m.queryOpLocked(ctx, OpMicNoiseReduction); err != nil {
+			return fmt.Errorf("verify noise reduction: %w", err)
+		}
+		return nil
+	}(); err != nil {
+		return err
 	}
 	m.emitState()
 	return nil
@@ -618,7 +643,13 @@ func (m *Manager) activateModeLocked(mode TransportMode) error {
 	m.state.UpdatedAt = time.Now()
 	m.mu.Unlock()
 
-	if err := tr.Start(m.handleRawReport, m.handleConnChange); err != nil {
+	reportCB := func(raw []byte) {
+		m.handleRawReportFor(tr, raw)
+	}
+	connCB := func(connected bool, err error) {
+		m.handleConnChangeFor(tr, connected, err)
+	}
+	if err := tr.Start(reportCB, connCB); err != nil {
 		m.mu.Lock()
 		m.state.LastError = err.Error()
 		m.state.UpdatedAt = time.Now()
@@ -687,9 +718,9 @@ func (m *Manager) teardownTransportLocked(sendOffline bool) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) handleConnChange(connected bool, err error) {
+func (m *Manager) handleConnChangeFor(tr DeviceTransport, connected bool, err error) {
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || m.transport != tr {
 		m.mu.Unlock()
 		return
 	}
@@ -792,7 +823,14 @@ func (m *Manager) backgroundLoop(ctx context.Context) {
 	}
 }
 
-func (m *Manager) handleRawReport(raw []byte) {
+func (m *Manager) handleRawReportFor(tr DeviceTransport, raw []byte) {
+	m.mu.Lock()
+	if m.closed || m.transport != tr {
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+
 	var pt [PlaintextSize]byte
 	if err := DecodeReportInto(&pt, raw); err != nil {
 		return
@@ -848,7 +886,9 @@ func (m *Manager) handleRawReport(raw []byte) {
 }
 
 func (m *Manager) applyReplyState(f ParsedFrame) {
-	if f.Cmd != CmdDevice {
+	// Only apply Read-Back replies (AccessRead+0x10 = 0x11) so Write-ACK status bytes (0x12)
+	// never corrupt cached device telemetry/settings.
+	if f.Cmd != CmdDevice || f.Access != AccessRead+0x10 {
 		return
 	}
 

@@ -82,7 +82,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "1.27.5"
 
       - name: Install, test & build frontend
         run: |
@@ -115,7 +115,7 @@ jobs:
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-            security list-keychain -d user -s "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
             security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             echo "identity=${APPLE_SIGNING_IDENTITY}" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -126,27 +126,30 @@ jobs:
 
       - name: Build, sign, notarize & package macOS arm64 and amd64 artifacts
         env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          IS_SIGNED: ${{ steps.signing.outputs.signed }}
           APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
           APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           chmod +x scripts/package-macos.sh
           NOTARY_FLAG=()
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -n "${APPLE_NOTARY_APPLE_ID:-}" ]; then
+          if [ "$IS_SIGNED" = "true" ] && [ -n "${APPLE_NOTARY_APPLE_ID:-}" ]; then
             NOTARY_FLAG=(--notarize)
           fi
           bash scripts/package-macos.sh \
             --arch arm64 \
-            --version "${{ needs.prepare.outputs.version }}" \
-            --sign "${{ steps.signing.outputs.identity }}" \
+            --version "$RELEASE_VERSION" \
+            --sign "$SIGN_IDENTITY" \
             --skip-frontend \
             --require-dmg \
             "${NOTARY_FLAG[@]}" \
             --out-dir "dist"
           bash scripts/package-macos.sh \
             --arch amd64 \
-            --version "${{ needs.prepare.outputs.version }}" \
-            --sign "${{ steps.signing.outputs.identity }}" \
+            --version "$RELEASE_VERSION" \
+            --sign "$SIGN_IDENTITY" \
             --skip-frontend \
             --require-dmg \
             "${NOTARY_FLAG[@]}" \

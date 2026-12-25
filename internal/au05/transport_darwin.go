@@ -463,9 +463,38 @@ func (t *IOKitTransport) enqueueEvent(ev hidDispatchEvent) {
 
 	select {
 	case ch <- ev:
+		return
 	case <-stop:
+		return
 	default:
-		// Drop oldest report if consumer is stalled rather than blocking CFRunLoop.
+	}
+
+	// Channel is full: evict an oldest non-conn report so newest events (e.g. GestureUp
+	// PTT release) and connection transitions (USB unplug) are never silently dropped.
+	for range 4 {
+		select {
+		case old, ok := <-ch:
+			if !ok {
+				return
+			}
+			if old.kind == hidEventConn && ev.kind != hidEventConn {
+				select {
+				case ch <- old:
+				default:
+				}
+				continue
+			}
+		case <-stop:
+			return
+		default:
+		}
+		select {
+		case ch <- ev:
+			return
+		case <-stop:
+			return
+		default:
+		}
 	}
 }
 

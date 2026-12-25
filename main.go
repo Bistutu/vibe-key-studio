@@ -228,11 +228,12 @@ func main() {
 	}
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		// Unregister main-thread dispatchers & tray/HUD callbacks FIRST so worker goroutines
+		// Unregister main-thread dispatchers & tray/theme/HUD callbacks FIRST so worker goroutines
 		// can never deadlock waiting on mygo.onMain while OnBeforeQuit runs on the AppKit main thread.
 		quitting.Store(true)
 		macos.SetMainThreadDispatcher(nil)
 		app.SetTraySyncCallback(svc, nil)
+		app.SetThemeSyncCallback(svc, nil)
 		app.SetHUDFeedbackCallback(svc, nil)
 		trayStopOnce.Do(func() { close(trayStopCh) })
 
@@ -247,8 +248,10 @@ func main() {
 		_ = app.CloseService(svc)
 	})
 
+	// Run HandleSystemSleep synchronously on suspend (pure CGEvent/IOKit, zero mygo.onMain)
+	// so Software Offline (01 01 10 00 00) reaches AU05 before macOS powers down USB.
 	mygo.Power.OnSuspend(func() {
-		go app.HandleSystemSleep(svc)
+		app.HandleSystemSleep(svc)
 	})
 	mygo.Power.OnResume(func() {
 		go app.HandleSystemWake(svc)
@@ -346,10 +349,10 @@ func main() {
 			if quitting.Load() || mainWin == nil || !mygo.NotificationsSupported() {
 				return
 			}
-			if mainWin.IsVisible() && !mainWin.IsMinimized() {
-				return
-			}
 			go func() {
+				if quitting.Load() || (mainWin.IsVisible() && !mainWin.IsMinimized()) {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = mygo.NewNotification(mygo.NotificationOptions{

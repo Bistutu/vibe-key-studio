@@ -59,3 +59,44 @@ func TestIOKitTransportConcurrentSendAndClose(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestIOKitTransportEnqueueEventEvictsOldestPreservesConnAndNewest(t *testing.T) {
+	tr := &IOKitTransport{
+		dispatchCh: make(chan hidDispatchEvent, 4),
+		stopCh:     make(chan struct{}),
+	}
+
+	// Fill buffer with 4 reports [0, 1, 2, 3].
+	for i := byte(0); i < 4; i++ {
+		tr.enqueueEvent(hidDispatchEvent{kind: hidEventReport, report: []byte{i}})
+	}
+	// Enqueue an unplug connection event -> must evict oldest report (0), never drop unplug!
+	tr.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: false})
+	// Enqueue a newest GestureUp report -> must evict next oldest report (1), preserving conn and newest!
+	tr.enqueueEvent(hidDispatchEvent{kind: hidEventReport, report: []byte{99}})
+
+	var (
+		sawUnplug bool
+		sawNewest bool
+		sawOldest bool
+	)
+	close(tr.dispatchCh)
+	for ev := range tr.dispatchCh {
+		switch ev.kind {
+		case hidEventConn:
+			if !ev.connected {
+				sawUnplug = true
+			}
+		case hidEventReport:
+			if len(ev.report) == 1 && ev.report[0] == 99 {
+				sawNewest = true
+			}
+			if len(ev.report) == 1 && ev.report[0] == 0 {
+				sawOldest = true
+			}
+		}
+	}
+	if !sawUnplug || !sawNewest || sawOldest {
+		t.Fatalf("eviction failed: sawUnplug=%v sawNewest=%v sawOldest=%v (want true, true, false)", sawUnplug, sawNewest, sawOldest)
+	}
+}

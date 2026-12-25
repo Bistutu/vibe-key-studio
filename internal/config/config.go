@@ -235,19 +235,27 @@ func ValidateTriggerKeys(keys []string) error {
 	if len(tokens) > MaxTriggerKeyLen {
 		return fmt.Errorf("ptt triggerKeys has too many keys (%d > %d)", len(tokens), MaxTriggerKeyLen)
 	}
-	if len(tokens) == 1 {
-		if _, ok := validHoldKeys[tokens[0]]; !ok {
-			return fmt.Errorf("unsupported ptt trigger key %q", tokens[0])
+	norm := make([]string, 0, len(tokens))
+	for _, raw := range tokens {
+		n := normalizeKeyAlias(raw)
+		if n == "" {
+			continue
 		}
+		if _, ok := validHoldKeys[n]; !ok {
+			return fmt.Errorf("unsupported ptt trigger key %q", raw)
+		}
+		norm = append(norm, n)
+	}
+	if len(norm) == 0 {
+		return errors.New("ptt triggerKeys cannot be empty")
+	}
+	if len(norm) == 1 {
 		return nil
 	}
-	// Multi-key combo: reject double-tap (same modifier repeated) and ensure exactly one non-modifier key.
+	// Multi-key combo: reject double-tap (same key repeated) and ensure exactly one non-modifier key.
 	nonModCount := 0
-	seen := make(map[string]bool, len(tokens))
-	for _, tok := range tokens {
-		if _, ok := validHoldKeys[tok]; !ok {
-			return fmt.Errorf("unsupported ptt trigger key %q", tok)
-		}
+	seen := make(map[string]bool, len(norm))
+	for _, tok := range norm {
 		if seen[tok] {
 			return fmt.Errorf("duplicate key %q in ptt triggerKeys (double-tap is not supported for hold)", tok)
 		}
@@ -265,6 +273,10 @@ func ValidateTriggerKeys(keys []string) error {
 func expandShortcutTokens(keys []string) []string {
 	out := make([]string, 0, len(keys))
 	for _, raw := range keys {
+		if raw == " " {
+			out = append(out, " ")
+			continue
+		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			continue
@@ -273,30 +285,143 @@ func expandShortcutTokens(keys []string) []string {
 			out = append(out, "+")
 			continue
 		}
-		if strings.Contains(trimmed, "+") && len(trimmed) > 1 {
-			parts := strings.Split(trimmed, "+")
-			for _, part := range parts {
-				if p := strings.ToLower(strings.TrimSpace(part)); p != "" {
+		// Handle trailing literal "+" like "cmd++" or "cmd+shift++" and trailing space like "cmd+ ".
+		if strings.Contains(raw, "+") && len(trimmed) > 1 {
+			if strings.HasSuffix(trimmed, "++") {
+				prefix := strings.TrimSuffix(trimmed, "++")
+				for _, part := range strings.Split(prefix, "+") {
+					if p := strings.TrimSpace(part); p != "" {
+						out = append(out, p)
+					}
+				}
+				out = append(out, "+")
+				continue
+			}
+			parts := strings.Split(raw, "+")
+			for i, part := range parts {
+				if part == " " && i == len(parts)-1 {
+					out = append(out, " ")
+					continue
+				}
+				if p := strings.TrimSpace(part); p != "" {
 					out = append(out, p)
 				}
 			}
 			continue
 		}
-		out = append(out, strings.ToLower(trimmed))
+		out = append(out, trimmed)
 	}
 	return out
 }
 
+// normalizeKeyAlias matches internal/macos.NormalizeKeyName 1:1 without importing internal/macos.
+func normalizeKeyAlias(raw string) string {
+	if raw == " " {
+		return "space"
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch trimmed {
+	case "-":
+		return "-"
+	case "+":
+		return "="
+	}
+	k := strings.ToLower(trimmed)
+	k = strings.ReplaceAll(k, "-", "_")
+	k = strings.ReplaceAll(k, " ", "_")
+	switch k {
+	case "command", "meta", "super", "⌘":
+		return "cmd"
+	case "left_command", "lcmd", "lcommand":
+		return "left_cmd"
+	case "right_command", "rcmd", "rcommand":
+		return "right_cmd"
+	case "control", "ctl", "⌃":
+		return "ctrl"
+	case "left_control", "lctrl", "lcontrol":
+		return "left_ctrl"
+	case "right_control", "rctrl", "rcontrol":
+		return "right_ctrl"
+	case "option", "alt", "⌥":
+		return "opt"
+	case "left_option", "left_alt", "lopt", "lalt":
+		return "left_opt"
+	case "right_option", "right_alt", "ropt", "ralt", "右option":
+		return "right_opt"
+	case "⇧":
+		return "shift"
+	case "lshift":
+		return "left_shift"
+	case "rshift":
+		return "right_shift"
+	case "globe":
+		return "fn"
+	case "enter", "cr", "↩", "⏎":
+		return "return"
+	case "esc", "⎋":
+		return "escape"
+	case "⇥":
+		return "tab"
+	case "spacebar":
+		return "space"
+	case "delete", "del", "bksp", "⌫":
+		return "backspace"
+	case "fwddelete", "⌦":
+		return "forwarddelete"
+	case "caps", "caps_lock", "⇪":
+		return "capslock"
+	case "arrowup", "↑":
+		return "up"
+	case "arrowdown", "↓":
+		return "down"
+	case "arrowleft", "←":
+		return "left"
+	case "arrowright", "→":
+		return "right"
+	case "page_up", "pgup":
+		return "pageup"
+	case "page_down", "pgdn":
+		return "pagedown"
+	case "period", "dot":
+		return "."
+	case "comma":
+		return ","
+	case "slash":
+		return "/"
+	case "backslash":
+		return "\\"
+	case "backtick", "grave":
+		return "`"
+	case "minus", "dash":
+		return "-"
+	case "equal", "equals", "plus":
+		return "="
+	case "lbracket", "bracketleft":
+		return "["
+	case "rbracket", "bracketright":
+		return "]"
+	case "semicolon":
+		return ";"
+	case "quote", "apostrophe":
+		return "'"
+	default:
+		return k
+	}
+}
+
 var validModifierKeys = map[string]bool{
-	"cmd": true, "command": true, "meta": true, "super": true, "left_cmd": true, "right_cmd": true, "left_command": true, "right_command": true,
-	"ctrl": true, "control": true, "ctl": true, "left_ctrl": true, "right_ctrl": true, "left_control": true, "right_control": true,
-	"opt": true, "option": true, "alt": true, "left_opt": true, "right_opt": true, "left_option": true, "right_option": true,
+	"cmd": true, "left_cmd": true, "right_cmd": true,
+	"ctrl": true, "left_ctrl": true, "right_ctrl": true,
+	"opt": true, "left_opt": true, "right_opt": true,
 	"shift": true, "left_shift": true, "right_shift": true,
-	"fn": true, "globe": true,
+	"fn": true,
 }
 
 var validHoldKeys = func() map[string]bool {
-	m := make(map[string]bool, 128)
+	m := make(map[string]bool, 96)
 	for k := range validModifierKeys {
 		m[k] = true
 	}
@@ -310,13 +435,9 @@ var validHoldKeys = func() map[string]bool {
 		m[fmt.Sprintf("f%d", i)] = true
 	}
 	for _, k := range []string{
-		"return", "enter", "cr", "tab", "space", "spacebar", "backspace", "delete", "del", "bksp",
-		"forwarddelete", "fwddelete", "escape", "esc", "capslock", "caps", "caps_lock", "caps-lock",
-		"home", "end", "pageup", "page_up", "pgup", "pagedown", "page_down", "pgdn",
-		"left", "right", "up", "down", "arrowleft", "arrowright", "arrowup", "arrowdown",
-		"=", "-", "]", "[", "'", ";", "\\", ",", "/", ".", "`", "+",
-		"period", "dot", "comma", "slash", "backslash", "backtick", "grave", "minus", "dash",
-		"equal", "equals", "plus", "lbracket", "rbracket", "bracketleft", "bracketright", "semicolon", "quote", "apostrophe",
+		"return", "tab", "space", "backspace", "forwarddelete", "escape", "capslock",
+		"home", "end", "pageup", "pagedown", "left", "right", "up", "down",
+		"=", "-", "]", "[", "'", ";", "\\", ",", "/", ".", "`",
 	} {
 		m[k] = true
 	}
@@ -526,18 +647,23 @@ var (
 )
 
 var blockedURLSchemes = map[string]bool{
-	"file":       true,
-	"smb":        true,
-	"cifs":       true,
-	"ssh":        true,
-	"sftp":       true,
-	"ftp":        true,
-	"afp":        true,
-	"nfs":        true,
-	"telnet":     true,
-	"javascript": true,
-	"vbscript":   true,
-	"data":       true,
+	"file":        true,
+	"smb":         true,
+	"cifs":        true,
+	"ssh":         true,
+	"sftp":        true,
+	"ftp":         true,
+	"afp":         true,
+	"nfs":         true,
+	"telnet":      true,
+	"javascript":  true,
+	"vbscript":    true,
+	"data":        true,
+	"applescript": true,
+	"terminal":    true,
+	"vnc":         true,
+	"rdp":         true,
+	"x-man-page":  true,
 }
 
 // NormalizeProfileID turns an arbitrary label or ID into a filesystem-safe slug.

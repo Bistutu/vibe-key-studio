@@ -703,3 +703,76 @@ func TestRound2AJSONLTornWriteTruncationNonLifecycleAndDeepCopy(t *testing.T) {
 		t.Fatal("CodexAdapter.ProfileSpec() leaked internal Actions map")
 	}
 }
+
+func TestRound2CPTTFailureDisconnectAutoSendCancelAndRequireProcess(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	_ = mgr.SetLockedTarget("antigravity")
+
+	// 1. Failed startPTT (missing Accessibility) must clear heldPTTControls & suppressGesture so switching to tap_hold doesn't swallow next tap.
+	mock.Permissions.Accessibility = false
+	failEntry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if failEntry == nil || failEntry.OK {
+		t.Fatalf("expected failed startPTT without AX, got %+v", failEntry)
+	}
+	mock.Permissions.Accessibility = true
+	layers := eng.Layers()
+	layers[0].Keys[0].Mode = config.KeyModeTapHold
+	_ = eng.UpdateLayers(layers)
+	if okTap := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress}); okTap == nil || !okTap.OK {
+		t.Fatalf("expected tap after failed startPTT to succeed, got %+v", okTap)
+	}
+
+	// 2. ReleaseActivePTT (disconnect/sleep) clears heldPTTControls & suppressGesture so next tap is never swallowed.
+	_ = eng.ResetLayer(0)
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	eng.ReleaseActivePTT(ctx)
+	layers = eng.Layers()
+	layers[0].Keys[0].Mode = config.KeyModeTapHold
+	_ = eng.UpdateLayers(layers)
+	if okTap := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress}); okTap == nil || !okTap.OK {
+		t.Fatalf("expected tap after ReleaseActivePTT disconnect to succeed, got %+v", okTap)
+	}
+
+	// 3. Manual ActionSend cancels pending AutoSendOnRelease timer (no double Return!).
+	_ = eng.ResetLayer(0)
+	ptt := eng.PTTConfig()
+	ptt.AutoSendOnRelease = true
+	ptt.AutoSendDelayMs = 40
+	_ = eng.UpdatePTTConfig(ptt)
+	mock.ResetCalls()
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	// User manually hits Key 2 (smart_confirm -> send) immediately -> must cancel pending AutoSend timer!
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	time.Sleep(70 * time.Millisecond)
+	sendCount := 0
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "SendShortcut" {
+			sendCount++
+		}
+	}
+	if sendCount != 1 {
+		t.Fatalf("expected exactly 1 SendShortcut (manual send canceled AutoSend timer), got %d", sendCount)
+	}
+
+	// 4. PTT targeting claude-code (RequireProcess="claude") when claude is NOT running must NOT activate iTerm2!
+	_ = mgr.SetLockedTarget("claude-code")
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"})
+	mock.ResetCalls()
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("startPTT must NOT activate terminal when RequireProcess (claude) is offline; calls=%+v", mock.RecordedCalls())
+		}
+	}
+
+	// 5. SetActiveLayer propagates persister errors.
+	wantErr := context.DeadlineExceeded
+	eng.SetConfigPersister(func(func(*config.AppConfig)) error { return wantErr })
+	if err := eng.SetActiveLayer(1); err != wantErr {
+		t.Fatalf("SetActiveLayer error = %v, want %v", err, wantErr)
+	}
+}

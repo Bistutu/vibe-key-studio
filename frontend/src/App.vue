@@ -58,13 +58,20 @@ watch(
     if (typeof document !== "undefined") {
       document.documentElement.dataset.theme = val;
     }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => state.value?.theme,
+  (mode) => {
+    if (!mode) return;
     try {
-      localStorage.setItem("vibe-key-theme", val);
+      localStorage.setItem("vibe-key-theme", mode);
     } catch {
       // ignore storage errors
     }
-  },
-  { immediate: true }
+  }
 );
 
 watch(
@@ -130,6 +137,37 @@ async function handleSaveCustomProfile(profile: CustomProfileInput): Promise<voi
   const next = await studioBridge.saveCustomProfile(profile);
   applyState(next);
   notify(`已保存 ${profile.name}`);
+}
+
+async function handleUpdateLayer(layer: LayerConfig): Promise<void> {
+  try {
+    const next = await studioBridge.updateLayer(layer);
+    applyState(next);
+  } catch (err) {
+    notify(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+}
+
+async function handleUpdatePtt(ptt: PTTConfig): Promise<void> {
+  try {
+    const next = await studioBridge.updatePTTConfig(ptt);
+    applyState(next);
+  } catch (err) {
+    notify(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+}
+
+async function handleImportConfig(raw: string): Promise<void> {
+  try {
+    const next = await studioBridge.importConfig(raw);
+    applyState(next);
+    notify("配置已成功导入");
+  } catch (err) {
+    notify(err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 }
 
 async function handleOpenSystemSettings(pane: "accessibility" | "input_monitoring") {
@@ -441,12 +479,12 @@ onUnmounted(() => {
             v-if="activeTab === 'deck'"
             key="deck"
             :state="state"
+            :on-update-layer="handleUpdateLayer"
+            :on-update-ptt="handleUpdatePtt"
             @select-layer="(idx: number) => runUpdate(() => studioBridge.setActiveLayer(idx), state?.showHud ? `切换到 Layer ${idx + 1}` : undefined)"
-            @update-layer="(layer: LayerConfig) => runUpdate(() => studioBridge.updateLayer(layer))"
             @reset-layer="(idx: number) => runUpdate(() => studioBridge.resetLayer(idx), `已恢复 Layer ${idx + 1} 默认键位`)"
             @trigger-control="(c: ControlIndex, g: GestureKind) => runUpdate(() => studioBridge.triggerControl(c, g))"
             @key-hold="(c: ControlIndex, down: boolean) => runUpdate(() => studioBridge.simulateKeyHold(c, down))"
-            @update-ptt="(ptt: PTTConfig) => runUpdate(() => studioBridge.updatePTTConfig(ptt))"
             @clear-activities="() => runUpdate(() => studioBridge.clearActivities(), '已清空活动记录')"
             @request-accessibility="() => runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
             @enable-virtual-mode="() => runUpdate(() => studioBridge.setTransportMode('virtual'), '已开启虚拟模拟器模式')"
@@ -480,13 +518,13 @@ onUnmounted(() => {
             key="hardware"
             :state="state"
             :bridge-mode="studioBridge.mode"
+            :on-import-config="handleImportConfig"
             @set-transport-mode="(m: TransportMode) => runUpdate(() => studioBridge.setTransportMode(m), '连接模式已切换')"
             @update-settings="(s: HardwareSettings) => runUpdate(() => studioBridge.updateHardwareSettings(s), '硬件参数已保存')"
             @reconnect="() => runUpdate(() => studioBridge.reconnectDevice(), '已重新连接 AU05')"
             @safe-disconnect="() => runUpdate(() => studioBridge.safeDisconnect(), '已安全断开并归还离线预设')"
             @set-reduced-motion="(v: boolean) => runUpdate(() => studioBridge.setReducedMotion(v), v ? '已开启减少动效' : '已恢复常规动效')"
             @set-show-hud="(v: boolean) => runUpdate(() => studioBridge.setShowHud(v), v ? '已开启浮层提示' : '已关闭浮层提示')"
-            @import-config="(raw: string) => runUpdate(() => studioBridge.importConfig(raw), '配置已成功导入')"
             @notify="(msg: string) => notify(msg)"
           />
         </Transition>

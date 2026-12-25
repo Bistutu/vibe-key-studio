@@ -458,3 +458,40 @@ func TestRound2AMacOSRegressions(t *testing.T) {
 		t.Logf("Enabled input sources: %d", len(ids))
 	}
 }
+
+func TestRound2CBlockedURLSchemesAndTrailingSpace(t *testing.T) {
+	// Blocked URL schemes rejected.
+	for _, u := range []string{
+		"file:///etc/passwd",
+		"smb://server/share",
+		"ssh://user@host",
+		"javascript:alert(1)",
+		"data:text/html,hi",
+		"applescript://com.apple.scripteditor",
+		"terminal://run",
+		"vnc://host",
+		"rdp://host",
+		"x-man-page://ls",
+		"",
+		"not-a-url",
+	} {
+		if _, err := ValidateOpenURL(u); err == nil {
+			t.Errorf("ValidateOpenURL(%q): expected error, got nil", u)
+		}
+	}
+	// Allowed schemes accepted.
+	for _, u := range []string{"https://example.com", "antigravity://open?prompt=hi", "codex://new"} {
+		if _, err := ValidateOpenURL(u); err != nil {
+			t.Errorf("ValidateOpenURL(%q): unexpected error: %v", u, err)
+		}
+	}
+
+	// "cmd+ " must parse as Cmd + Space (not fail as modifiers-only).
+	sc, err := ParseShortcut([]string{"cmd+ "})
+	if err != nil {
+		t.Fatalf("ParseShortcut([\"cmd+ \"]): %v", err)
+	}
+	if sc.KeyCode != 0x31 || sc.Flags != FlagCommand {
+		t.Fatalf("ParseShortcut([\"cmd+ \"]) = %+v, want space+cmd", sc)
+	}
+}

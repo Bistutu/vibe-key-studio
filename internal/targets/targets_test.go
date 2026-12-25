@@ -1037,3 +1037,65 @@ func TestT3CodeProbeNoNegativeCacheOnSQLiteBusy(t *testing.T) {
 		t.Fatalf("expected retry after transient busy to return running (calls=%d), got %+v", calls, snap2)
 	}
 }
+
+func TestMergeMatcherHooksDeduplicatesLegacyDuplicates(t *testing.T) {
+	home := t.TempDir()
+	installer, err := NewHookInstaller(home, func() string { return "http://127.0.0.1:17865" })
+	if err != nil {
+		t.Fatalf("NewHookInstaller: %v", err)
+	}
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(claudePath), 0o700); err != nil {
+		t.Fatalf("mkdir .claude: %v", err)
+	}
+	// Seed 3 duplicate Vibe Key entries across shared & separate matchers alongside a user hook.
+	seed := `{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {"type": "command", "command": "echo keep-user-hook"},
+          {"type": "http", "url": "http://127.0.0.1:17860/v1/hook/claude-code", "async": true},
+          {"type": "http", "url": "http://127.0.0.1:17861/v1/hook/claude-code", "async": true}
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "http", "url": "http://127.0.0.1:17862/v1/hook/claude-code", "async": true}
+        ]
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(claudePath, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+
+	if _, err := installer.InstallHook("claude-code"); err != nil {
+		t.Fatalf("InstallHook: %v", err)
+	}
+	raw, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	preList := parsed["hooks"].(map[string]any)["PreToolUse"].([]any)
+	if len(preList) != 1 {
+		t.Fatalf("expected second duplicate-only matcher pruned so 1 matcher remains, got %d: %s", len(preList), string(raw))
+	}
+	inner := preList[0].(map[string]any)["hooks"].([]any)
+	if len(inner) != 2 {
+		t.Fatalf("expected exactly 2 inner hooks (1 user + 1 updated vibe-key), got %d: %s", len(inner), string(raw))
+	}
+	if !strings.Contains(string(raw), "keep-user-hook") || !strings.Contains(string(raw), "http://127.0.0.1:17865/v1/hook/claude-code") {
+		t.Fatalf("expected user hook preserved and updated port URL written: %s", string(raw))
+	}
+	if strings.Contains(string(raw), "17860") || strings.Contains(string(raw), "17861") || strings.Contains(string(raw), "17862") {
+		t.Fatalf("legacy duplicate URLs still present: %s", string(raw))
+	}
+}

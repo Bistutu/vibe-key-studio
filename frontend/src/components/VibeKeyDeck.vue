@@ -28,14 +28,14 @@ const props = defineProps<{
   keyPreviews?: KeyPreview[];
   activeTarget: TargetSummary | null;
   targets: TargetSummary[];
+  onUpdateLayer: (layer: LayerConfig) => Promise<void>;
+  onUpdatePtt: (ptt: PTTConfig) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
   trigger: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
-  updateLayer: [layer: LayerConfig];
   resetLayer: [layerIndex: number];
-  updatePtt: [ptt: PTTConfig];
 }>();
 
 type SelectedSlot = 0 | 1 | 2 | "knob";
@@ -106,6 +106,7 @@ const pttForm = reactive<PTTConfig>({
 const triggerPreset = ref<string>("right_opt");
 const customKeysText = ref<string>("right_opt");
 let lastSyncedPttJson = "";
+let inFlightPttJson = "";
 
 function syncPttFromProps(ptt: PTTConfig) {
   const serialized = JSON.stringify(ptt);
@@ -141,7 +142,7 @@ watch(
   { immediate: true, deep: true }
 );
 
-function commitPTT() {
+async function commitPTT() {
   const keys =
     triggerPreset.value === "custom"
       ? customKeysText.value
@@ -153,9 +154,22 @@ function commitPTT() {
     ...pttForm,
     triggerKeys: keys.length > 0 ? keys : ["right_opt"],
   };
-  lastSyncedPttJson = JSON.stringify(payload);
-  emit("updatePtt", payload);
-  flashSavedWhisper();
+  const serialized = JSON.stringify(payload);
+  if (serialized === lastSyncedPttJson || serialized === inFlightPttJson) {
+    return;
+  }
+  inFlightPttJson = serialized;
+  try {
+    await props.onUpdatePtt(payload);
+    lastSyncedPttJson = serialized;
+    flashSavedWhisper();
+  } catch {
+    // Error toast is shown by App.vue; keep lastSyncedPttJson untouched so user can fix and retry.
+  } finally {
+    if (inFlightPttJson === serialized) {
+      inFlightPttJson = "";
+    }
+  }
 }
 
 function onPresetChange(val: string | number) {
@@ -419,7 +433,7 @@ function onKnobWheel(ev: WheelEvent) {
   rotateKnob(ev.deltaY > 0 ? "cw" : "ccw");
 }
 
-function updateKeyField(
+async function updateKeyField(
   index: 0 | 1 | 2,
   field: "short" | "long" | "label" | "targetOverride" | "mode",
   value: string | number
@@ -435,15 +449,23 @@ function updateKeyField(
   } else {
     next.keys[index][field] = str as ActionID;
   }
-  emit("updateLayer", next);
-  flashSavedWhisper();
+  try {
+    await props.onUpdateLayer(next);
+    flashSavedWhisper();
+  } catch {
+    // Error toast is handled by App.vue.
+  }
 }
 
-function updateKnobField(field: "cw" | "ccw" | "press" | "longPress", value: string | number) {
+async function updateKnobField(field: "cw" | "ccw" | "press" | "longPress", value: string | number) {
   const next: LayerConfig = JSON.parse(JSON.stringify(props.layer));
   next.knob[field] = String(value) as ActionID;
-  emit("updateLayer", next);
-  flashSavedWhisper();
+  try {
+    await props.onUpdateLayer(next);
+    flashSavedWhisper();
+  } catch {
+    // Error toast is handled by App.vue.
+  }
 }
 
 const actionLabel = (id: ActionID) => ACTION_BY_ID[id]?.shortLabel ?? id;

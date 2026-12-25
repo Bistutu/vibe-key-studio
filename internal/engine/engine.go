@@ -128,7 +128,7 @@ func (e *ActionEngine) SetConfigPersister(fn func(mutate func(*config.AppConfig)
 // SyncConfig replaces ActionEngine's in-memory AppConfig snapshot (e.g. after ImportBundle)
 // without writing back to disk.
 func (e *ActionEngine) SyncConfig(cfg config.AppConfig) {
-	e.ReleaseActivePTT(context.Background())
+	e.releaseActivePTTPreserveHeld(context.Background())
 
 	cp := cfg.Clone()
 	cp.Normalize()
@@ -224,7 +224,7 @@ func (e *ActionEngine) UpdatePTTConfig(ptt config.PTTConfig) error {
 	e.mu.Unlock()
 
 	if shouldRelease {
-		e.ReleaseActivePTT(context.Background())
+		e.releaseActivePTTPreserveHeld(context.Background())
 	}
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.PTT = ptt
@@ -243,7 +243,7 @@ func (e *ActionEngine) ActiveLayer() int {
 // Any active Push-to-Talk hold or pending AutoSend timer is safely cancelled first,
 // while preserving gesture suppression for any key still physically held down.
 func (e *ActionEngine) SetActiveLayer(idx int) error {
-	e.ReleaseActivePTT(context.Background())
+	e.releaseActivePTTPreserveHeld(context.Background())
 
 	e.mu.Lock()
 	if idx < 0 || idx >= len(e.cfg.Layers) {
@@ -256,10 +256,9 @@ func (e *ActionEngine) SetActiveLayer(idx int) error {
 	e.pruneStaleSuppressLocked()
 	e.mu.Unlock()
 
-	_ = e.persistConfig(func(c *config.AppConfig) {
+	return e.persistConfig(func(c *config.AppConfig) {
 		c.ActiveLayer = idx
 	})
-	return nil
 }
 
 // Layers returns a copy of the configured keymap layers.
@@ -275,7 +274,7 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 	if len(layers) == 0 {
 		return errors.New("at least one layer is required")
 	}
-	e.ReleaseActivePTT(context.Background())
+	e.releaseActivePTTPreserveHeld(context.Background())
 
 	e.mu.Lock()
 	e.cfg.Layers = layers
@@ -301,7 +300,7 @@ func (e *ActionEngine) ResetLayer(layerIdx int) error {
 	if layerIdx < 0 || layerIdx >= len(defaults) {
 		return fmt.Errorf("layer index %d out of range [0, %d)", layerIdx, len(defaults))
 	}
-	e.ReleaseActivePTT(context.Background())
+	e.releaseActivePTTPreserveHeld(context.Background())
 
 	e.mu.Lock()
 	for len(e.cfg.Layers) <= layerIdx {
@@ -320,7 +319,7 @@ func (e *ActionEngine) ResetLayer(layerIdx int) error {
 
 // ResetAllLayers restores all keymap layers to factory defaults and resets ActiveLayer to 0.
 func (e *ActionEngine) ResetAllLayers() error {
-	e.ReleaseActivePTT(context.Background())
+	e.releaseActivePTTPreserveHeld(context.Background())
 
 	e.mu.Lock()
 	e.cfg.Layers = config.DefaultLayers()
@@ -768,7 +767,7 @@ func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent)
 
 func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05.ControlID, targetOverride string) ActivityEntry {
 	// Ensure any previous PTT session or pending AutoSend timer is cleanly cancelled first.
-	e.ReleaseActivePTT(ctx)
+	e.releaseActivePTTPreserveHeld(ctx)
 
 	e.mu.Lock()
 	e.cancelAutoSendLocked()
@@ -795,11 +794,16 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 	e.activePTT = sess
 	e.mu.Unlock()
 
-	clearPending := func() {
+	clearPending := func(failed bool) {
 		cancelFn()
 		e.mu.Lock()
 		if e.activePTT == sess {
 			e.activePTT = nil
+		}
+		if failed {
+			delete(e.heldPTTControls, control)
+			delete(e.suppressGesture, control)
+			delete(e.longSuppressed, control)
 		}
 		e.mu.Unlock()
 	}
@@ -817,7 +821,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 	}
 
 	if e.exec == nil {
-		clearPending()
+		clearPending(true)
 		entry.OK = false
 		entry.Message = "macOS 执行器未初始化"
 		e.appendActivity(entry)
@@ -851,17 +855,29 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 			focusHint = hp.FocusInputShortcut()
 		}
 
+		// For RequireProcess CLI targets (e.g. claude-code / opencode), never pop open a blank terminal
+		// window when the required CLI process is not actually running.
+		canFocus := true
+		if strings.TrimSpace(rule.RequireProcess) != "" {
+			if run, err := adapter.DetectRunning(pttCtx); err != nil || !run {
+				canFocus = false
+				primaryBundleID = ""
+			}
+		}
+
 		alreadyFront := false
-		if front, err := e.exec.FrontmostApp(pttCtx); err == nil {
-			for _, bid := range rule.BundleIDs {
-				if strings.EqualFold(front.BundleID, bid) {
-					alreadyFront = true
-					primaryBundleID = front.BundleID
-					break
+		if canFocus {
+			if front, err := e.exec.FrontmostApp(pttCtx); err == nil {
+				for _, bid := range rule.BundleIDs {
+					if strings.EqualFold(front.BundleID, bid) {
+						alreadyFront = true
+						primaryBundleID = front.BundleID
+						break
+					}
 				}
 			}
 		}
-		if !alreadyFront {
+		if canFocus && !alreadyFront {
 			_ = adapter.ExecuteAction(pttCtx, targets.ActionFocus, nil)
 			if activateWait > 0 {
 				select {
@@ -886,7 +902,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 
 	// Abort before FocusInputBox/HoldKeyDown if released/canceled during activation!
 	if e.isSessionCanceled(sess) || pttCtx.Err() != nil {
-		clearPending()
+		clearPending(false)
 		entry.Message = "按住说话在唤醒阶段已取消"
 		e.appendActivity(entry)
 		return entry
@@ -913,7 +929,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 
 	// Final cancellation check immediately prior to HoldKeyDown!
 	if e.isSessionCanceled(sess) || pttCtx.Err() != nil {
-		clearPending()
+		clearPending(false)
 		entry.Message = "按住说话在触发前已松开"
 		e.appendActivity(entry)
 		return entry
@@ -921,7 +937,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 
 	// 4. Press & hold configured trigger key (default: Right Option).
 	if err := e.exec.HoldKeyDown(pttCtx, pttCfg.TriggerKeys); err != nil {
-		clearPending()
+		clearPending(true)
 		entry.OK = false
 		if errors.Is(err, macos.ErrAccessibilityRequired) {
 			entry.Message = "按住说话需要 macOS 辅助功能 (Accessibility) 权限，请前往「状态与权限」开启"
@@ -1124,9 +1140,17 @@ func (e *ActionEngine) scheduleAutoSend(delay time.Duration, expectedBundleID st
 	e.mu.Unlock()
 }
 
-// ReleaseActivePTT safely releases any held Push-to-Talk trigger key and cancels pending AutoSend (idempotent).
-// Call on layer switch, AU05 disconnect, system sleep, or application quit so modifiers can never get stuck.
-func (e *ActionEngine) ReleaseActivePTT(ctx context.Context) {
+// ResetHeldControls clears all tracked held PTT controls and gesture suppression state.
+// Invoked automatically by ReleaseActivePTT on hardware disconnect/sleep/close where no GestureUp will follow.
+func (e *ActionEngine) ResetHeldControls() {
+	e.mu.Lock()
+	clear(e.heldPTTControls)
+	clear(e.suppressGesture)
+	clear(e.longSuppressed)
+	e.mu.Unlock()
+}
+
+func (e *ActionEngine) releaseActivePTTPreserveHeld(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1134,6 +1158,14 @@ func (e *ActionEngine) ReleaseActivePTT(ctx context.Context) {
 	e.cancelAutoSendLocked()
 	e.mu.Unlock()
 	e.releasePTTSession(ctx, 0, "safety_release", false)
+}
+
+// ReleaseActivePTT safely releases any held Push-to-Talk trigger key, cancels pending AutoSend,
+// and resets held-control tracking (idempotent). Call on AU05 disconnect, system sleep, or app quit
+// so modifiers can never stay stuck and the next tap is never swallowed.
+func (e *ActionEngine) ReleaseActivePTT(ctx context.Context) {
+	e.releaseActivePTTPreserveHeld(ctx)
+	e.ResetHeldControls()
 }
 
 func resolveLayerBinding(layer config.LayerConfig, control au05.ControlID, gesture au05.GestureType) (string, string) {
@@ -1224,9 +1256,10 @@ func (e *ActionEngine) ExecuteAction(
 		}
 	}
 
-	// Cancel any pending PTT AutoSend timer when the user invokes a cancel/stop/reject or routing action.
+	// Cancel any pending PTT AutoSend timer when the user invokes a manual send/confirm/cancel or routing action.
 	switch action {
-	case targets.ActionReject, targets.ActionStop, targets.ActionSmartCancel,
+	case targets.ActionSend, targets.ActionSmartConfirm, targets.ActionApprove, targets.ActionNewChat,
+		targets.ActionReject, targets.ActionStop, targets.ActionSmartCancel,
 		targets.ActionNextLayer, targets.ActionPrevLayer, targets.ActionCycleTarget, targets.ActionPrevTarget:
 		e.mu.Lock()
 		e.cancelAutoSendLocked()

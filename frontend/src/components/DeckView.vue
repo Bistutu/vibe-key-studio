@@ -12,15 +12,15 @@ import VibeKeyDeck from "./VibeKeyDeck.vue";
 
 const props = defineProps<{
   state: StudioState;
+  onUpdateLayer: (layer: LayerConfig) => Promise<void>;
+  onUpdatePtt: (ptt: PTTConfig) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
   selectLayer: [index: number];
-  updateLayer: [layer: LayerConfig];
   resetLayer: [layerIndex: number];
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
-  updatePtt: [ptt: PTTConfig];
   clearActivities: [];
   requestAccessibility: [];
   enableVirtualMode: [];
@@ -113,10 +113,11 @@ const visibleActivities = computed(() => {
     <!-- Layer Switcher Bar (Hairline Bottom Divider) -->
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-line)] px-5 py-2.5">
       <div
-        class="seg-track h-7 grid-cols-3"
+        class="seg-track h-7"
         role="tablist"
         aria-label="键位层"
         data-testid="layer-switcher"
+        :style="{ gridTemplateColumns: `repeat(${Math.max(1, state.layers.length)}, minmax(0, 1fr))` }"
       >
         <span
           class="seg-thumb"
@@ -160,11 +161,11 @@ const visibleActivities = computed(() => {
         :key-previews="state.keyPreviews"
         :active-target="activeTarget"
         :targets="state.targets"
+        :on-update-layer="props.onUpdateLayer"
+        :on-update-ptt="props.onUpdatePtt"
         @trigger="(c, g) => emit('triggerControl', c, g)"
         @key-hold="(c, down) => emit('keyHold', c, down)"
-        @update-layer="(l) => emit('updateLayer', l)"
         @reset-layer="(idx) => emit('resetLayer', idx)"
-        @update-ptt="(p) => emit('updatePtt', p)"
       />
     </div>
 

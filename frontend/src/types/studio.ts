@@ -215,7 +215,6 @@ export interface SelfCheckItem {
   label: string;
   status: SelfCheckStatus;
   detail: string;
-  actionHint?: string;
 }
 
 export interface SelfCheckReport {

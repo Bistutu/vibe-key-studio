@@ -14,7 +14,7 @@ Thank you for your interest in contributing to **Vibe Key Studio**! Contribution
 vibe-key-studio/
 ├── main.go                    # MyGo app entry, tray menu, headless bridge mode
 ├── mygo.json                  # MyGo bundle config (dev.vibekey.studio, LSUIElement)
-├── assets/                    # App icon (SVG / PNG / ICNS)
+├── assets/                    # App icon (SVG / PNG / ICNS) & entitlements.plist
 ├── cmd/
 │   ├── au05-probe/            # Read-only AU05 Vendor HID diagnostic CLI
 │   └── real-check/            # Real macOS permissions, apps & IME diagnostic CLI
@@ -26,7 +26,9 @@ vibe-key-studio/
 │   ├── engine/                # Antigravity/Codex adapters & 3-layer ActionEngine + PTT lifecycle
 │   └── app/                   # Bound StudioService RPCs, SSE events & HTTP bridge
 ├── frontend/                  # Vue 3 + TypeScript + Tailwind CSS v4 studio UI
-└── scripts/                   # macOS multi-arch packaging script
+└── scripts/
+    ├── package-macos.sh       # Multi-arch macOS .app / .zip / .dmg packager
+    └── e2e-regression.mjs     # Full-stack browser E2E regression runner
 ```
 
 ## Development Workflow

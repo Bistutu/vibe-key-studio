@@ -185,6 +185,7 @@ type ServiceOptions struct {
 // StudioService wires config, macOS automation, TargetManager, HookServer, ActionEngine,
 // and AU05 Manager into a single thread-safe RPC service bound to MyGo and HTTP Bridge.
 type StudioService struct {
+	lifecycleMu sync.Mutex
 	mu          sync.RWMutex
 	broadcastMu sync.Mutex
 
@@ -221,7 +222,7 @@ type StudioService struct {
 	hasBroadcast      bool
 
 	// Serialized background workers (prevent HID thread blocking, LED goroutine pileup, and broadcast revision races).
-	workerStopCh   chan struct{}
+	workerCancel   context.CancelFunc
 	workerWG       sync.WaitGroup
 	broadcastSigCh chan struct{}
 	inputCh        chan au05.InputEvent
@@ -446,6 +447,16 @@ func SetHUDFeedbackCallback(s *StudioService, fn func(title, body string)) {
 
 // HandleSystemSleep releases any held PTT modifier and puts AU05 cleanly into offline preset mode before macOS sleeps.
 func HandleSystemSleep(s *StudioService) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	s.mu.RLock()
+	active := s.started && !s.closed
+	s.mu.RUnlock()
+	if !active {
+		return
+	}
+
 	s.actionEngine.ReleaseActivePTT(context.Background())
 	s.au05Mgr.HandleSystemSleep()
 	s.requestBroadcast()
@@ -453,6 +464,16 @@ func HandleSystemSleep(s *StudioService) {
 
 // HandleSystemWake resumes AU05 after macOS wakes from sleep and refreshes telemetry/state.
 func HandleSystemWake(s *StudioService) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	s.mu.RLock()
+	active := s.started && !s.closed
+	s.mu.RUnlock()
+	if !active {
+		return
+	}
+
 	s.au05Mgr.HandleSystemWake()
 	s.syncPersistedPrefsToVirtualDevice()
 	s.requestBroadcast()
@@ -488,6 +509,9 @@ func HookHandler(s *StudioService) *targets.HookServer {
 
 // StartService activates the loopback HookServer, background workers, AU05 Manager, and TargetManager polling.
 func StartService(s *StudioService, ctx context.Context) error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
@@ -496,15 +520,15 @@ func StartService(s *StudioService, ctx context.Context) error {
 	needResub := len(s.unsubs) == 0
 	s.started = true
 	s.closed = false
-	stopCh := make(chan struct{})
-	s.workerStopCh = stopCh
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	s.workerCancel = workerCancel
 	s.mu.Unlock()
 
 	if needResub {
 		s.registerSubscriptions()
 	}
 
-	s.startWorkers(stopCh)
+	s.startWorkers(workerCtx)
 
 	if err := s.hookSrv.Start(); err == nil {
 		s.mu.Lock()
@@ -525,14 +549,14 @@ func StartService(s *StudioService, ctx context.Context) error {
 	return nil
 }
 
-func (s *StudioService) startWorkers(stopCh <-chan struct{}) {
+func (s *StudioService) startWorkers(workerCtx context.Context) {
 	// 1. Coalesced serialized state broadcast worker.
 	s.workerWG.Add(1)
 	go func() {
 		defer s.workerWG.Done()
 		for {
 			select {
-			case <-stopCh:
+			case <-workerCtx.Done():
 				return
 			case <-s.broadcastSigCh:
 				s.broadcastState()
@@ -546,10 +570,10 @@ func (s *StudioService) startWorkers(stopCh <-chan struct{}) {
 		defer s.workerWG.Done()
 		for {
 			select {
-			case <-stopCh:
+			case <-workerCtx.Done():
 				return
 			case ev := <-s.inputCh:
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
 				s.actionEngine.HandleInputEvent(ctx, ev)
 				cancel()
 				s.requestBroadcast()
@@ -563,7 +587,7 @@ func (s *StudioService) startWorkers(stopCh <-chan struct{}) {
 		defer s.workerWG.Done()
 		for {
 			select {
-			case <-stopCh:
+			case <-workerCtx.Done():
 				return
 			case <-s.ledSigCh:
 				s.ledMu.Lock()
@@ -574,7 +598,7 @@ func (s *StudioService) startWorkers(stopCh <-chan struct{}) {
 				if !has || !s.au05Mgr.State().Connected {
 					continue
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+				ctx, cancel := context.WithTimeout(workerCtx, 400*time.Millisecond)
 				_ = s.au05Mgr.SetLEDMode(ctx, mode)
 				cancel()
 			}
@@ -582,9 +606,12 @@ func (s *StudioService) startWorkers(stopCh <-chan struct{}) {
 	}()
 }
 
-// CloseService gracefully stops HookServer, TargetManager, PTT, AU05 (sending Software Offline synchronously),
-// and internal worker goroutines without risking main-thread tray deadlocks.
+// CloseService gracefully stops HookServer, TargetManager, internal workers, PTT, and AU05
+// (sending Software Offline synchronously) without risking main-thread deadlocks or stuck keys.
 func CloseService(s *StudioService) error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -593,11 +620,12 @@ func CloseService(s *StudioService) error {
 	s.closed = true
 	s.started = false
 	s.onTraySync = nil
+	s.onThemeSync = nil
 	s.onHUDFeedback = nil
 	unsubs := s.unsubs
 	s.unsubs = nil
-	stopCh := s.workerStopCh
-	s.workerStopCh = nil
+	workerCancel := s.workerCancel
+	s.workerCancel = nil
 	s.mu.Unlock()
 
 	s.actionEngine.SetLEDHintCallback(nil)
@@ -617,17 +645,26 @@ func CloseService(s *StudioService) error {
 
 	s.targetMgr.Stop()
 
-	// 2. Release any held Push-to-Talk modifier (e.g. Right Option) before closing AU05.
-	s.actionEngine.ReleaseActivePTT(context.Background())
-
-	// 3. Synchronously send Software Offline (01 01 10 00 00) and close AU05.
-	_ = s.au05Mgr.Close()
-
-	// 4. Stop internal workers and wait cleanly for zero goroutine leaks.
-	if stopCh != nil {
-		close(stopCh)
+	// 2. Stop internal workers and drain queued HID input BEFORE releasing PTT so no in-flight
+	// inputWorker can call HoldKeyDown after final cleanup.
+	if workerCancel != nil {
+		workerCancel()
 	}
 	s.workerWG.Wait()
+	for {
+		select {
+		case <-s.inputCh:
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	// 3. Release any held Push-to-Talk modifier (e.g. Right Option) before closing AU05.
+	s.actionEngine.ReleaseActivePTT(context.Background())
+
+	// 4. Synchronously send Software Offline (01 01 10 00 00) and close AU05.
+	_ = s.au05Mgr.Close()
 	return nil
 }
 
@@ -1452,11 +1489,10 @@ func (s *StudioService) FocusTarget(targetID string, lock bool) (StudioState, er
 }
 
 // SaveCustomProfile creates or updates a user-defined JSON app profile.
+// When input.ID is empty, spec.ID and HookEndpoint are left blank so config.ValidateProfile
+// runs deriveProfileID (bundleId slug for Chinese names + "custom-" prefix for reserved built-in IDs).
 func (s *StudioService) SaveCustomProfile(input CustomProfileInput) (StudioState, error) {
 	id := strings.TrimSpace(input.ID)
-	if id == "" {
-		id = config.NormalizeProfileID(input.Name)
-	}
 	actions := input.Actions
 	if actions == nil {
 		actions = map[string]config.ActionSpec{}
@@ -1480,7 +1516,6 @@ func (s *StudioService) SaveCustomProfile(input CustomProfileInput) (StudioState
 		Actions: actions,
 		Status: config.StatusConfig{
 			Source:         "http_hook",
-			HookEndpoint:   "/v1/hook/" + id,
 			IdleTimeoutSec: 300,
 		},
 	}

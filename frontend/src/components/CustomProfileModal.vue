@@ -21,13 +21,43 @@ const emit = defineEmits<{
   save: [profile: CustomProfileInput];
 }>();
 
+const dialogRef = ref<HTMLDivElement | null>(null);
 const nameInputRef = ref<HTMLInputElement | null>(null);
 let previouslyFocused: HTMLElement | null = null;
 
+function getFocusableElements(): HTMLElement[] {
+  const root = dialogRef.value;
+  if (!root) return [];
+  const selector =
+    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) => el.offsetParent !== null || el.getClientRects().length > 0
+  );
+}
+
 function onGlobalKeydown(ev: KeyboardEvent) {
-  if (props.open && ev.key === "Escape" && !props.saving) {
+  if (!props.open) return;
+  if (ev.defaultPrevented) return;
+  if (ev.key === "Escape" && !props.saving) {
     ev.preventDefault();
     emit("close");
+    return;
+  }
+  if (ev.key === "Tab") {
+    const focusables = getFocusableElements();
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (ev.shiftKey) {
+      if (!active || active === first || !dialogRef.value?.contains(active)) {
+        ev.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !dialogRef.value?.contains(active)) {
+      ev.preventDefault();
+      first.focus();
+    }
   }
 }
 
@@ -208,6 +238,7 @@ function submit() {
         @click.self="emit('close')"
       >
         <div
+          ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="custom-profile-modal-title"

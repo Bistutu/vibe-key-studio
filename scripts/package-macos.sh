@@ -13,6 +13,18 @@ SKIP_DMG=0
 REQUIRE_DMG=0
 SKIP_FRONTEND=0
 NOTARIZE=0
+NOTARY_ZIP=""
+STAGE_DIR=""
+
+cleanup_temp() {
+  if [[ -n "$NOTARY_ZIP" ]]; then
+    rm -f "$NOTARY_ZIP"
+  fi
+  if [[ -n "$STAGE_DIR" ]]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup_temp EXIT
 
 require_arg() {
   if [[ "$1" -lt 2 ]]; then
@@ -169,7 +181,6 @@ DMG_NAME="Vibe-Key-Studio-${VERSION}-darwin-${ARCH}.dmg"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 if [[ "$SKIP_DMG" -eq 0 ]]; then
   STAGE_DIR="$(mktemp -d)"
-  trap 'rm -rf "$STAGE_DIR"' EXIT
   ditto --noclone "${APP_PATH}" "${STAGE_DIR}/Vibe Key Studio.app"
   ln -s /Applications "${STAGE_DIR}/Applications"
   rm -f "${DMG_PATH}"
@@ -177,18 +188,18 @@ if [[ "$SKIP_DMG" -eq 0 ]]; then
   DMG_OK=0
   DMG_ERR=""
   for attempt in 1 2 3; do
-    if DMG_ERR="$(hdiutil create -volname "Vibe Key Studio" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
-      DMG_OK=1
-      break
-    fi
-    rm -f "${DMG_PATH}"
-    if [[ "$attempt" -eq 2 ]]; then
+    if [[ "$attempt" -eq 1 ]]; then
+      if DMG_ERR="$(hdiutil create -volname "Vibe Key Studio" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
+        DMG_OK=1
+        break
+      fi
+    else
       if DMG_ERR="$(hdiutil create -volname "Vibe Key Studio" -fs APFS -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
         DMG_OK=1
         break
       fi
-      rm -f "${DMG_PATH}"
     fi
+    rm -f "${DMG_PATH}"
     sleep 2
   done
 

@@ -769,42 +769,52 @@ func mergeMatcherHooks(root map[string]any, events []string, marker string, entr
 		hooksMap = map[string]any{}
 		root["hooks"] = hooksMap
 	}
+	replacementHooks, _ := entry["hooks"].([]any)
+
 	for _, ev := range events {
 		var list []any
 		if existing, ok := hooksMap[ev].([]any); ok {
 			list = existing
 		}
+
+		// Scan ALL matcher entries and ALL inner hooks so any duplicate legacy Vibe Key
+		// entries are deduplicated cleanly while preserving unrelated user hooks.
 		replaced := false
-		for i, item := range list {
+		deduped := make([]any, 0, len(list)+1)
+		for _, item := range list {
 			if matcherObj, isMap := item.(map[string]any); isMap {
 				if innerHooks, hasInner := matcherObj["hooks"].([]any); hasInner {
-					for j, ih := range innerHooks {
+					keptInner := make([]any, 0, len(innerHooks))
+					for _, ih := range innerHooks {
 						if entryContainsMarker(ih, marker) {
-							if replacementHooks, ok := entry["hooks"].([]any); ok && len(replacementHooks) > 0 {
-								innerHooks[j] = deepCopyAny(replacementHooks[0])
-								matcherObj["hooks"] = innerHooks
-								list[i] = matcherObj
+							if !replaced && len(replacementHooks) > 0 {
+								keptInner = append(keptInner, deepCopyAny(replacementHooks[0]))
 								replaced = true
-								break
 							}
+							continue
 						}
+						keptInner = append(keptInner, ih)
 					}
-					if replaced {
-						break
+					if len(keptInner) > 0 {
+						matcherObj["hooks"] = keptInner
+						deduped = append(deduped, matcherObj)
 					}
 					continue
 				}
 			}
 			if entryContainsMarker(item, marker) {
-				list[i] = deepCopyMap(entry)
-				replaced = true
-				break
+				if !replaced {
+					deduped = append(deduped, deepCopyMap(entry))
+					replaced = true
+				}
+				continue
 			}
+			deduped = append(deduped, item)
 		}
 		if !replaced {
-			list = append(list, deepCopyMap(entry))
+			deduped = append(deduped, deepCopyMap(entry))
 		}
-		hooksMap[ev] = list
+		hooksMap[ev] = deduped
 	}
 }
 

@@ -115,11 +115,11 @@ func run(jsonMode bool, timeout time.Duration) (probeOutputJSON, int) {
 			return
 		}
 		f := au05.ParseFrame(pt)
-		if f.IsReply {
+		if f.IsReply && f.Cmd == au05.CmdDevice && f.Access == au05.AccessRead+0x10 {
 			mu.Lock()
 			replies[au05.OpKey{Group: f.Group, Op: f.Op}] = pt
 			mu.Unlock()
-		} else if !jsonMode {
+		} else if !f.IsReply && !jsonMode {
 			fmt.Printf("  [rx async] cmd=0x%02x sub=0x%02x pt[0:16]=%s\n", f.Cmd, f.NoticeSub, hex.EncodeToString(pt[:16]))
 		}
 	}

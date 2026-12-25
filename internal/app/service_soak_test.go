@@ -111,7 +111,7 @@ func TestStudioService_Phase7FeaturesAndDirtyCheck(t *testing.T) {
 	}
 
 	recExp := httptest.NewRecorder()
-	handler.ServeHTTP(recExp, httptest.NewRequest(http.MethodGet, "/api/config/export", nil))
+	handler.ServeHTTP(recExp, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/config/export", nil))
 	if recExp.Code != http.StatusOK {
 		t.Fatalf("GET /api/config/export status = %d", recExp.Code)
 	}
@@ -128,7 +128,9 @@ func TestStudioService_Phase7FeaturesAndDirtyCheck(t *testing.T) {
 
 	impBody, _ := json.Marshal(map[string]string{"json": expResp.JSON})
 	recImp := httptest.NewRecorder()
-	handler.ServeHTTP(recImp, httptest.NewRequest(http.MethodPost, "/api/config/import", bytes.NewReader(impBody)))
+	reqImp := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/config/import", bytes.NewReader(impBody))
+	reqImp.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recImp, reqImp)
 	if recImp.Code != http.StatusOK {
 		t.Fatalf("POST /api/config/import status = %d body=%s", recImp.Code, recImp.Body.String())
 	}

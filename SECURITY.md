@@ -4,7 +4,7 @@
 
 **Vibe Key Studio** is designed to run 100% locally on your Mac:
 
-- **Zero Telemetry & Zero Cloud Calls**: The app never phones home, sends analytics, or transmits prompts, audio, or keystrokes to external servers. (Custom HTTP actions you configure yourself only contact URLs you explicitly enter.)
+- **Zero Telemetry & Zero Cloud Calls**: The app never phones home, sends analytics, or transmits prompts, audio, or keystrokes to external servers. Custom HTTP actions and `status.pollUrl` probes are restricted strictly to loopback hosts (`127.0.0.1`, `localhost`, `::1`) by default with cross-host redirects disabled, and portable `ImportBundle` rejects untrusted `cli`/`applescript` actions unless explicitly opted in.
 - **Loopback-Only Hook Receiver**: The built-in status webhook server binds strictly to `127.0.0.1` (default port `17865`) and never listens on `0.0.0.0` or LAN interfaces.
 - **Safe, Reversible Hook Installation**: One-click Hook Installers for Antigravity, Codex, Claude Code, and Cursor always create a timestamped `.vibe-key.<timestamp>.bak` backup before modifying any existing JSON file, merge entries idempotently without removing your existing hooks, and return fail-open `200 {}` so your coding agents never stall.
 

@@ -40,7 +40,8 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed; use POST"})
 			return false
 		}
-		if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "application/json") {
+		ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+		if ct == "" || !strings.HasPrefix(strings.ToLower(ct), "application/json") {
 			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
 			return false
 		}
@@ -288,6 +289,10 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		if !decodeBody(w, r, &req) {
 			return
 		}
+		if bridgeToken == "" && containsUnsafeProfileActions(req.Actions) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cli/applescript profile actions via HTTP bridge require VIBE_KEY_BRIDGE_TOKEN"})
+			return
+		}
 		st, err := svc.SaveCustomProfile(req)
 		writeStateOrErr(w, st, err)
 	})
@@ -432,11 +437,21 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		})
 		defer unsub()
 
+		// Helper enforcing a bounded 5s deadline around each SSE frame write+flush so half-open clients cannot wedge.
+		writeSSE := func(payload string) bool {
+			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, werr := io.WriteString(w, payload)
+			if werr == nil {
+				flusher.Flush()
+			}
+			_ = rc.SetWriteDeadline(time.Time{})
+			return werr == nil
+		}
+
 		if data, err := json.Marshal(svc.GetSnapshot()); err == nil {
-			if _, werr := fmt.Fprintf(w, "event: stateUpdated\ndata: %s\n\n", data); werr != nil {
+			if !writeSSE(fmt.Sprintf("event: stateUpdated\ndata: %s\n\n", data)) {
 				return
 			}
-			flusher.Flush()
 		}
 
 		ping := time.NewTicker(ssePingInterval)
@@ -449,22 +464,25 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 			case <-shutdownCh:
 				return
 			case <-ping.C:
-				if _, werr := io.WriteString(w, ": ping\n\n"); werr != nil {
+				if !writeSSE(": ping\n\n") {
 					return
 				}
-				flusher.Flush()
 			case st := <-ch:
 				if data, err := json.Marshal(st); err == nil {
-					if _, werr := fmt.Fprintf(w, "event: stateUpdated\ndata: %s\n\n", data); werr != nil {
+					if !writeSSE(fmt.Sprintf("event: stateUpdated\ndata: %s\n\n", data)) {
 						return
 					}
-					flusher.Flush()
 				}
 			}
 		}
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHostHeader(r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden non-loopback Host header"})
+			return
+		}
+
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
 
@@ -494,14 +512,57 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 			}
 		}
 
-		// Apply bounded write deadline for normal JSON routes (SSE clears it inside its handler).
+		// Apply bounded read/write deadlines for normal JSON routes (SSE manages per-frame write deadlines internally).
 		if r.URL.Path != "/api/events" {
 			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(15 * time.Second))
 			_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		}
 
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isLoopbackHostHeader(hostHeader string) bool {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func containsUnsafeProfileActions(actions map[string]config.ActionSpec) bool {
+	var walk func(spec config.ActionSpec, depth int) bool
+	walk = func(spec config.ActionSpec, depth int) bool {
+		if depth > 8 {
+			return true
+		}
+		switch strings.ToLower(strings.TrimSpace(spec.Type)) {
+		case "cli", "applescript":
+			return true
+		case "sequence":
+			for _, step := range spec.Steps {
+				if walk(step, depth+1) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, spec := range actions {
+		if walk(spec, 0) {
+			return true
+		}
+	}
+	return false
 }
 
 func isAllowedLocalOrigin(origin string) bool {
