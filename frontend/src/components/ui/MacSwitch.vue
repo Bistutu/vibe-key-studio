@@ -88,7 +88,7 @@ function onChange(ev: Event) {
   height: 16px;
   border-radius: 9999px;
   background: var(--ui-switch-track);
-  transition: background-color 0.18s var(--motion-ease);
+  transition: background-color var(--dur-fast) var(--ease-glide);
 }
 
 .mac-switch-track.is-checked {
@@ -108,11 +108,11 @@ function onChange(ev: Event) {
   border-radius: 9999px;
   background: var(--ui-switch-thumb);
   box-shadow: var(--ui-switch-shadow);
-  transform: translateX(0);
-  transition: transform 0.18s var(--motion-ease);
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--dur-fast) var(--ease-glide);
 }
 
 .mac-switch-track.is-checked .mac-switch-thumb {
-  transform: translateX(12px);
+  transform: translate3d(12px, 0, 0);
 }
 </style>

@@ -2,10 +2,12 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* ============================================================================
-   Weave × Native macOS Sequoia Studio Design System (Phase 9)
-   Strict 4-step radius: 4px / 6px / 8px / 14px
-   Strict typography: 11px labels · 12px body/controls · 13px headings
-   Restrained silky motion: cubic-bezier(.18, .76, .24, 1) (zero cartoonish bounce)
+   Vibe Key Studio — Design Engineering System (.interface-design/system.md)
+   Weave Calm Paper & Steel Blue × macOS Sequoia × Emil Kowalski / Rauno Motion
+   - 4-Tier Surfaces + Multi-Layer Soft Shadows + Alpha Hairline Rings
+   - Concentric Border-Radius Math (R_outer = R_inner + padding)
+   - GPU-Only Interruptible Motion (transform / opacity / clip-path, <= 240ms)
+   - Zero transition-all, Zero box-shadow/blur hot loops, Zero font-weight shift
    ============================================================================ */
 
 :root,
@@ -14,218 +16,314 @@
   --ui-font: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Noto Sans CJK SC", system-ui, sans-serif;
   --ui-mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
 
-  /* Surfaces & Lines */
+  /* 4-Tier Surface Hierarchy */
+  --ui-sidebar: #f2f4f7;
+  --ui-canvas: #f7f8fa;
+  --ui-surface: #ffffff;
   --ui-paper: #ffffff;
-  --ui-surface-subtle: #f9fafc;
-  --ui-sidebar: #f4f6f9;
-  --ui-topbar: rgba(246, 248, 251, 0.88);
-  --ui-control: #f1f4f8;
-  --ui-hover: #ebf0f7;
-  --ui-selection: #e6eefb;
-  --ui-line: #e2e7ed;
-  --ui-line-subtle: #edf1f5;
-  --ui-scrollbar: #c5cfd6;
-  --ui-scrim: rgba(29, 43, 64, 0.24);
+  --ui-elevated: #ffffff;
+  --ui-topbar: #f5f7fa;
+  --ui-control: #eceff4;
+  --ui-hover: rgba(29, 36, 41, 0.048);
+  --ui-active-tint: rgba(50, 78, 120, 0.09);
+  --ui-selection: rgba(50, 78, 120, 0.11);
 
-  /* Layered Studio Depth & Specular Edge */
-  --ui-shadow-card: 0 1px 2px rgba(24, 39, 62, 0.04), 0 4px 12px rgba(24, 39, 62, 0.035);
-  --ui-shadow-card-hover: 0 2px 6px rgba(24, 39, 62, 0.06), 0 8px 20px rgba(24, 39, 62, 0.055);
+  /* Structural Dividers ONLY */
+  --ui-divider: rgba(23, 35, 53, 0.085);
+  --ui-divider-subtle: rgba(23, 35, 53, 0.055);
+  --ui-line: rgba(23, 35, 53, 0.10);
+  --ui-line-subtle: rgba(23, 35, 53, 0.06);
+  --ui-scrollbar: rgba(29, 36, 41, 0.22);
+  --ui-scrim: rgba(18, 28, 44, 0.26);
+
+  /* Multi-Layer Soft Shadows + Alpha Hairline Rings */
+  --ui-ring: 0 0 0 1px rgba(23, 35, 53, 0.085);
+  --ui-ring-hover: 0 0 0 1px rgba(50, 78, 120, 0.24);
+  --ui-ring-brand: 0 0 0 1.5px rgba(50, 78, 120, 0.72);
   --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  --studio-stage-bg: radial-gradient(ellipse 72% 65% at 32% 48%, #f3f6fb 0%, #f9fafd 52%, #ffffff 100%);
+
+  --ui-shadow-control:
+    0 0 0 1px rgba(23, 35, 53, 0.09),
+    0 1px 1px rgba(23, 35, 53, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ui-shadow-card:
+    0 0 0 1px rgba(23, 35, 53, 0.068),
+    0 1px 2px rgba(23, 35, 53, 0.04),
+    0 3px 8px rgba(23, 35, 53, 0.03);
+  --ui-shadow-card-hover:
+    0 0 0 1px rgba(50, 78, 120, 0.18),
+    0 2px 5px rgba(23, 35, 53, 0.06),
+    0 8px 18px rgba(23, 35, 53, 0.05);
+  --ui-shadow-thumb:
+    0 0 0 0.5px rgba(23, 35, 53, 0.06),
+    0 1px 2px rgba(23, 35, 53, 0.09),
+    0 0.5px 1px rgba(23, 35, 53, 0.06);
+  --ui-shadow-menu:
+    0 0 0 1px rgba(23, 35, 53, 0.085),
+    0 8px 22px rgba(23, 35, 53, 0.12),
+    0 2px 5px rgba(23, 35, 53, 0.06);
+  --ui-shadow-dialog:
+    0 0 0 1px rgba(23, 35, 53, 0.09),
+    0 20px 54px rgba(23, 35, 53, 0.20),
+    0 4px 12px rgba(23, 35, 53, 0.08);
+  --ui-shadow-primary:
+    0 1px 2px rgba(24, 42, 70, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+
+  /* Stage Backdrop */
+  --studio-stage-bg: radial-gradient(ellipse 74% 68% at 34% 48%, #f1f4f9 0%, #f7f9fc 55%, #ffffff 100%);
   --studio-grid-dot: rgba(50, 78, 120, 0.075);
 
-  /* Ink & Brand (Weave Steel Blue) */
-  --ui-ink: #1f262b;
-  --ui-ink-secondary: #37424a;
-  --ui-muted: #5c6870;
+  /* Ink & Weave Steel Blue Brand */
+  --ui-ink: #1d2429;
+  --ui-ink-secondary: #3b4650;
+  --ui-muted: #5e6a75;
   --ui-brand: #324e78;
   --ui-brand-strong: #263d60;
   --ui-brand-thread: #8171b2;
   --ui-brand-wash: #edf2fb;
   --ui-on-brand: #ffffff;
-  --ui-focus: #738caf;
+  --ui-focus: #5f82b5;
 
-  /* Switches & Overlays */
-  --ui-switch-track: #d3dbe4;
+  /* Switch */
+  --ui-switch-track: #cfd7e1;
   --ui-switch-thumb: #ffffff;
-  --ui-switch-shadow: 0 1px 2px rgba(23, 46, 67, 0.22);
-  --ui-shadow-menu: 0 10px 30px #26364e18, 0 2px 6px #26364e0a;
-  --ui-shadow-dialog: 0 22px 64px #26364e28, 0 3px 12px #26364e0f;
-  --ui-shadow-thumb: 0 1px 2px rgba(35, 42, 46, 0.09);
-
-  /* 4-Step Radius Scale */
-  --ui-radius-xs: 4px;
-  --ui-radius-sm: 6px;
-  --ui-radius-card: 8px;
-  --ui-radius-panel: 14px;
+  --ui-switch-shadow: 0 1px 2.5px rgba(18, 30, 48, 0.24), 0 0 0 0.5px rgba(18, 30, 48, 0.06);
 
   /* Semantic Status (Weave Soft-Tinted Palette) */
-  --ui-todo: #606972;
-  --ui-card-todo: #f3f5f7;
+  --ui-todo: #5d6770;
+  --ui-card-todo: #f1f3f6;
   --ui-doing: #1d63b8;
   --ui-card-doing: #e8f2fd;
-  --ui-waiting: #9a6718;
-  --ui-card-waiting: #fdf7eb;
+  --ui-waiting: #946113;
+  --ui-card-waiting: #fdf6e9;
   --ui-review: #67509d;
   --ui-card-review: #f6f3fb;
-  --ui-done: #26744c;
-  --ui-card-done: #ecf8f0;
+  --ui-done: #226f48;
+  --ui-card-done: #ebf7ef;
   --ui-blocked: #b54333;
   --ui-card-blocked: #fdf1ef;
-  --ui-warn-border: #ebd5ae;
+  --ui-warn-border: rgba(148, 97, 19, 0.26);
 
-  /* Ambient Studio Aura Tints (Light) */
-  --aura-idle: rgba(50, 78, 120, 0.13);
-  --aura-doing: rgba(29, 99, 184, 0.18);
-  --aura-waiting: rgba(200, 138, 34, 0.20);
-  --aura-done: rgba(38, 116, 76, 0.22);
-  --aura-blocked: rgba(181, 67, 51, 0.18);
+  /* Soft Ambient Stage Halo Tints (Pure Radial Stops, Zero filter:blur) */
+  --aura-idle: rgba(50, 78, 120, 0.10);
+  --aura-doing: rgba(29, 99, 184, 0.16);
+  --aura-waiting: rgba(200, 138, 34, 0.17);
+  --aura-done: rgba(34, 111, 72, 0.19);
+  --aura-blocked: rgba(181, 67, 51, 0.16);
 
-  /* AU05 Hardware — Real Vertical CNC Silver Aluminum + Ivory Keycaps (Light) */
-  --hw-alu-top: #edf0f4;
-  --hw-alu-mid: #e0e5ec;
-  --hw-alu-bot: #d2d8e1;
-  --hw-alu-border: #c1cad6;
-  --hw-alu-bevel: rgba(255, 255, 255, 0.96);
-  --hw-alu-shadow: 0 18px 40px rgba(27, 42, 64, 0.13), 0 4px 10px rgba(27, 42, 64, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(120, 134, 150, 0.30);
-  --hw-engrave: #6b7683;
-  --hw-grille-slot: #282e37;
+  /* AU05 Hardware — CNC Machined Silver Aluminum + Warm Ivory Keycaps */
+  --hw-alu-top: #eef1f5;
+  --hw-alu-mid: #e1e6ed;
+  --hw-alu-bot: #d3dae3;
+  --hw-alu-shadow:
+    0 14px 30px rgba(24, 38, 60, 0.13),
+    0 3px 8px rgba(24, 38, 60, 0.08),
+    0 0 0 1px rgba(24, 38, 60, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(120, 134, 150, 0.28);
+  --hw-engrave: #687482;
+  --hw-grille-slot: #262c35;
   --hw-grille-edge: rgba(255, 255, 255, 0.72);
-  --hw-knob-ring: #b5bfc9;
-  --hw-knob-face: conic-gradient(from 20deg, #f1f4f8 0deg, #dce2e9 65deg, #f8fafc 140deg, #d2d9e2 225deg, #eff2f6 305deg, #f1f4f8 360deg);
-  --hw-knob-shadow: 0 5px 14px rgba(27, 42, 64, 0.16), 0 1px 3px rgba(27, 42, 64, 0.10), inset 0 1px 1px rgba(255, 255, 255, 0.95);
+  --hw-knob-ring: rgba(140, 154, 170, 0.52);
+  --hw-knob-face: conic-gradient(from 20deg, #f3f6f9 0deg, #dde3eb 65deg, #f9fbfd 140deg, #d3dae4 225deg, #f0f3f7 305deg, #f3f6f9 360deg);
+  --hw-knob-shadow:
+    0 4px 10px rgba(24, 38, 60, 0.16),
+    0 1px 2px rgba(24, 38, 60, 0.10),
+    inset 0 1px 1px rgba(255, 255, 255, 0.95);
   --hw-knob-tick: #596573;
-  --hw-keywell-bg: #58616d;
-  --hw-keycap-bg: #f5f0e7;
-  --hw-keycap-dish: linear-gradient(155deg, #fbf8f3 0%, #f1ebe0 55%, #e6ded0 100%);
-  --hw-keycap-border: #d8cfc0;
-  --hw-keycap-shadow: 0 2.5px 0 #c4bbb0, 0 2px 4px rgba(35, 42, 46, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  --hw-keycap-pressed: inset 0 2px 4px rgba(35, 42, 46, 0.24);
-  --hw-keycap-ink: #3c3a37;
+  --hw-keywell-bg: #515a66;
+  --hw-keycap-bg: #f6f1e8;
+  --hw-keycap-dish: linear-gradient(155deg, #fcf9f4 0%, #f2ece1 55%, #e8e0d2 100%);
+  --hw-keycap-border: rgba(164, 152, 134, 0.48);
+  --hw-keycap-shadow:
+    0 2px 0 #c2b8aa,
+    0 2.5px 4px rgba(31, 38, 43, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.90);
+  --hw-keycap-press-tint: rgba(24, 36, 52, 0.09);
+  --hw-keycap-ink: #383633;
   --hw-key-selected-bg: #f3f7fe;
-  --hw-key-selected-border: #324e78;
   --hw-chip-bg: #edf1f6;
   --hw-chip-ink: #46535e;
 
-  /* Restrained Silky Motion */
-  --motion-ease: cubic-bezier(.18, .76, .24, 1);
-  --panel-enter-time: .24s;
-  --panel-exit-time: .16s;
-  --status-time: .22s;
+  /* Concentric Radius Scale */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-card: 10px;
+  --r-panel: 14px;
+  --r-chassis: 16px;
+
+  /* Emil Kowalski / Rauno Motion Grammar */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-glide: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-instant: 90ms;
+  --dur-micro: 120ms;
+  --dur-fast: 160ms;
+  --dur-base: 200ms;
+  --dur-view: 220ms;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces & Lines (Weave Calm Graphite) */
-  --ui-paper: #111419;
-  --ui-surface-subtle: #151922;
-  --ui-sidebar: #161a23;
-  --ui-topbar: rgba(20, 24, 33, 0.88);
-  --ui-control: #1d2330;
-  --ui-hover: #242c3b;
-  --ui-selection: #20314b;
-  --ui-line: #272f3d;
-  --ui-line-subtle: #1f2633;
-  --ui-scrollbar: #364152;
-  --ui-scrim: rgba(5, 7, 11, 0.70);
+  /* 4-Tier Surface Hierarchy (Weave Calm Graphite) */
+  --ui-sidebar: #12151c;
+  --ui-canvas: #0f1218;
+  --ui-surface: #181d27;
+  --ui-paper: #161b24;
+  --ui-elevated: #1e2431;
+  --ui-topbar: #141821;
+  --ui-control: #131720;
+  --ui-hover: rgba(232, 237, 244, 0.06);
+  --ui-active-tint: rgba(122, 162, 227, 0.14);
+  --ui-selection: rgba(122, 162, 227, 0.16);
 
-  /* Layered Studio Depth & Specular Edge */
-  --ui-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px rgba(0, 0, 0, 0.22);
-  --ui-shadow-card-hover: 0 2px 8px rgba(0, 0, 0, 0.42), 0 10px 24px rgba(0, 0, 0, 0.30);
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-  --studio-stage-bg: radial-gradient(ellipse 72% 65% at 32% 48%, #181e2b 0%, #131720 55%, #111419 100%);
+  /* Structural Dividers ONLY */
+  --ui-divider: rgba(255, 255, 255, 0.08);
+  --ui-divider-subtle: rgba(255, 255, 255, 0.05);
+  --ui-line: rgba(255, 255, 255, 0.09);
+  --ui-line-subtle: rgba(255, 255, 255, 0.055);
+  --ui-scrollbar: rgba(232, 237, 244, 0.22);
+  --ui-scrim: rgba(4, 6, 10, 0.72);
+
+  /* Multi-Layer Dark Shadows + Specular Edge Rings */
+  --ui-ring: 0 0 0 1px rgba(255, 255, 255, 0.085);
+  --ui-ring-hover: 0 0 0 1px rgba(122, 162, 227, 0.32);
+  --ui-ring-brand: 0 0 0 1.5px rgba(122, 162, 227, 0.75);
+  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --ui-shadow-control:
+    0 0 0 1px rgba(255, 255, 255, 0.09),
+    0 1px 2px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --ui-shadow-card:
+    0 0 0 1px rgba(255, 255, 255, 0.075),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --ui-shadow-card-hover:
+    0 0 0 1px rgba(122, 162, 227, 0.26),
+    0 4px 14px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --ui-shadow-thumb:
+    0 0 0 0.5px rgba(255, 255, 255, 0.10),
+    0 1px 3px rgba(0, 0, 0, 0.45);
+  --ui-shadow-menu:
+    0 0 0 1px rgba(255, 255, 255, 0.10),
+    0 12px 32px rgba(0, 0, 0, 0.58),
+    0 2px 8px rgba(0, 0, 0, 0.38);
+  --ui-shadow-dialog:
+    0 0 0 1px rgba(255, 255, 255, 0.11),
+    0 24px 64px rgba(0, 0, 0, 0.68),
+    0 4px 14px rgba(0, 0, 0, 0.44);
+  --ui-shadow-primary:
+    0 1px 3px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  /* Stage Backdrop */
+  --studio-stage-bg: radial-gradient(ellipse 74% 68% at 34% 48%, #181f2c 0%, #131720 55%, #101319 100%);
   --studio-grid-dot: rgba(148, 163, 184, 0.085);
 
   /* Ink & Brand */
   --ui-ink: #e8edf4;
-  --ui-ink-secondary: #cbd5e1;
-  --ui-muted: #94a3b8;
+  --ui-ink-secondary: #c6d0de;
+  --ui-muted: #8f9eb3;
   --ui-brand: #7aa2e3;
   --ui-brand-strong: #93b5ec;
   --ui-brand-thread: #a899d6;
   --ui-brand-wash: #1d293f;
-  --ui-on-brand: #0f1722;
+  --ui-on-brand: #0e1521;
   --ui-focus: #7aa2e3;
 
-  /* Switches & Overlays */
-  --ui-switch-track: #323c4c;
+  /* Switch */
+  --ui-switch-track: #303a4b;
   --ui-switch-thumb: #f1f5f9;
-  --ui-switch-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
-  --ui-shadow-menu: 0 12px 34px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36);
-  --ui-shadow-dialog: 0 24px 68px rgba(0, 0, 0, 0.65), 0 4px 14px rgba(0, 0, 0, 0.42);
-  --ui-shadow-thumb: 0 1px 2px rgba(0, 0, 0, 0.38);
+  --ui-switch-shadow: 0 1px 3px rgba(0, 0, 0, 0.48);
 
   /* Semantic Status (Dark Desaturated) */
-  --ui-todo: #98a2ad;
-  --ui-card-todo: #1b1f27;
+  --ui-todo: #9aa5b4;
+  --ui-card-todo: #1f2531;
   --ui-doing: #6cb4ff;
-  --ui-card-doing: #142a44;
+  --ui-card-doing: rgba(29, 99, 184, 0.22);
   --ui-waiting: #e2b15c;
-  --ui-card-waiting: #262015;
+  --ui-card-waiting: rgba(200, 138, 34, 0.18);
   --ui-review: #b69ee6;
-  --ui-card-review: #221c30;
+  --ui-card-review: rgba(129, 113, 178, 0.20);
   --ui-done: #6ec498;
-  --ui-card-done: #15261e;
+  --ui-card-done: rgba(38, 116, 76, 0.22);
   --ui-blocked: #ea8679;
-  --ui-card-blocked: #2c1b1a;
-  --ui-warn-border: #4a3a1e;
+  --ui-card-blocked: rgba(181, 67, 51, 0.22);
+  --ui-warn-border: rgba(226, 177, 92, 0.30);
 
-  /* Ambient Studio Aura Tints (Dark) */
-  --aura-idle: rgba(122, 162, 227, 0.16);
-  --aura-doing: rgba(108, 180, 255, 0.22);
-  --aura-waiting: rgba(226, 177, 92, 0.22);
-  --aura-done: rgba(110, 196, 152, 0.26);
-  --aura-blocked: rgba(234, 134, 121, 0.20);
+  /* Ambient Stage Halo Tints (Dark) */
+  --aura-idle: rgba(122, 162, 227, 0.14);
+  --aura-doing: rgba(108, 180, 255, 0.20);
+  --aura-waiting: rgba(226, 177, 92, 0.20);
+  --aura-done: rgba(110, 196, 152, 0.23);
+  --aura-blocked: rgba(234, 134, 121, 0.18);
 
-  /* AU05 Hardware — Real Vertical Anodized Space-Gray Titanium + Stone Keycaps (Dark) */
-  --hw-alu-top: #303848;
-  --hw-alu-mid: #242b38;
-  --hw-alu-bot: #1a202b;
-  --hw-alu-border: #3a465b;
-  --hw-alu-bevel: rgba(255, 255, 255, 0.10);
-  --hw-alu-shadow: 0 20px 44px rgba(0, 0, 0, 0.56), 0 4px 10px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 -1px 0 rgba(0, 0, 0, 0.52);
+  /* AU05 Hardware — Anodized Space-Gray Titanium + Matte Slate Keycaps */
+  --hw-alu-top: #323b4c;
+  --hw-alu-mid: #252d3b;
+  --hw-alu-bot: #1b212d;
+  --hw-alu-shadow:
+    0 18px 38px rgba(0, 0, 0, 0.54),
+    0 4px 10px rgba(0, 0, 0, 0.36),
+    0 0 0 1px rgba(255, 255, 255, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.52);
   --hw-engrave: #8a99b0;
-  --hw-grille-slot: #0c0f15;
+  --hw-grille-slot: #0b0e14;
   --hw-grille-edge: rgba(255, 255, 255, 0.07);
-  --hw-knob-ring: #404c62;
-  --hw-knob-face: conic-gradient(from 20deg, #353e50 0deg, #262e3d 65deg, #3e485c 140deg, #1f2633 225deg, #333c4e 305deg, #353e50 360deg);
-  --hw-knob-shadow: 0 6px 16px rgba(0, 0, 0, 0.54), 0 1px 3px rgba(0, 0, 0, 0.42), inset 0 1px 1px rgba(255, 255, 255, 0.13);
+  --hw-knob-ring: rgba(255, 255, 255, 0.14);
+  --hw-knob-face: conic-gradient(from 20deg, #364053 0deg, #272f3f 65deg, #404b60 140deg, #202735 225deg, #343e51 305deg, #364053 360deg);
+  --hw-knob-shadow:
+    0 5px 14px rgba(0, 0, 0, 0.52),
+    0 1px 3px rgba(0, 0, 0, 0.42),
+    inset 0 1px 1px rgba(255, 255, 255, 0.13);
   --hw-knob-tick: #9aa8bc;
-  --hw-keywell-bg: #0e1219;
-  --hw-keycap-bg: #323947;
-  --hw-keycap-dish: linear-gradient(155deg, #3d4556 0%, #313847 55%, #272d3a 100%);
-  --hw-keycap-border: #485368;
-  --hw-keycap-shadow: 0 2.5px 0 #131720, 0 2px 4px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --hw-keycap-pressed: inset 0 2px 4px rgba(0, 0, 0, 0.62);
-  --hw-keycap-ink: #e0e7f2;
-  --hw-key-selected-bg: #1c283d;
-  --hw-key-selected-border: #7aa2e3;
-  --hw-chip-bg: #232a38;
+  --hw-keywell-bg: #0d1118;
+  --hw-keycap-bg: #323a49;
+  --hw-keycap-dish: linear-gradient(155deg, #3e4759 0%, #323948 55%, #282f3d 100%);
+  --hw-keycap-border: rgba(255, 255, 255, 0.11);
+  --hw-keycap-shadow:
+    0 2px 0 #12161f,
+    0 2.5px 5px rgba(0, 0, 0, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --hw-keycap-press-tint: rgba(0, 0, 0, 0.24);
+  --hw-keycap-ink: #e2e8f2;
+  --hw-key-selected-bg: #1c283e;
+  --hw-chip-bg: #232b3a;
   --hw-chip-ink: #b2bfd4;
 }
 
 /* ============================================================================
-   Base Native macOS Typography & Window Chrome
+   Base Native macOS Typography & WKWebView Overscroll Hardening
    ============================================================================ */
 
 html,
-body,
-#app {
+body {
   height: 100%;
   width: 100%;
   margin: 0;
   overflow: hidden;
-  background: var(--ui-paper);
+  overscroll-behavior: none;
+  background: var(--ui-canvas);
   color: var(--ui-ink);
   font-family: var(--ui-font);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  transition: background-color 0.22s var(--motion-ease), color 0.22s var(--motion-ease);
+}
+
+#app {
+  height: 100%;
+  width: 100%;
 }
 
 ::selection {
@@ -237,6 +335,14 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.text-balance {
+  text-wrap: balance;
+}
+
+.text-pretty {
+  text-wrap: pretty;
+}
+
 .macos-drag {
   -webkit-app-region: drag;
 }
@@ -245,74 +351,112 @@ body,
   -webkit-app-region: no-drag;
 }
 
-/* Single-layer keyboard focus guardrail */
+/* Single-layer crisp keyboard focus guardrail */
 :is(button, input, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: 1px;
 }
 
-/* Subtle Layered Elevation Surface */
-.ui-surface-card {
-  background: var(--ui-paper);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--ui-radius-card);
-  box-shadow: var(--ui-shadow-card), var(--ui-specular);
-  transition: border-color var(--panel-exit-time) var(--motion-ease),
-    box-shadow var(--panel-enter-time) var(--motion-ease),
-    background-color var(--panel-enter-time) var(--motion-ease);
+/* Explicit crisp transitions (NEVER Tailwind default ease-in-out or transition-all) */
+.ui-tx-color {
+  transition:
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart),
+    border-color var(--dur-instant) var(--ease-out-quart);
 }
 
-.ui-surface-card:hover {
-  box-shadow: var(--ui-shadow-card-hover), var(--ui-specular);
+.ui-pressable {
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.ui-pressable:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 /* ============================================================================
-   Compact Native macOS Control Primitives (28px / 24px heights, 6px radius)
+   Sequoia Inset Grouped Cards (Layered Soft Shadows, Zero box-shadow Animation)
+   ============================================================================ */
+
+.ui-group-card {
+  position: relative;
+  background: var(--ui-surface);
+  border-radius: var(--r-card);
+  box-shadow: var(--ui-shadow-card);
+}
+
+.ui-surface-card {
+  position: relative;
+  background: var(--ui-surface);
+  border-radius: var(--r-card);
+  box-shadow: var(--ui-shadow-card);
+  transition: background-color var(--dur-instant) var(--ease-out-quart);
+}
+
+.ui-surface-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--ui-shadow-card-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-glide);
+}
+
+.ui-surface-card:hover::after {
+  opacity: 1;
+}
+
+.ui-surface-card.is-selected {
+  box-shadow: var(--ui-ring-brand), var(--ui-shadow-card);
+}
+
+.ui-surface-card.is-selected::after {
+  opacity: 0;
+}
+
+/* ============================================================================
+   Compact Native macOS Control Primitives (26px / 22px, :active scale(0.97))
    ============================================================================ */
 
 .ui-input {
-  height: 28px;
-  background: var(--ui-paper);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--ui-radius-sm);
+  height: 26px;
+  background: var(--ui-surface);
+  border: 0;
+  border-radius: var(--r-sm);
+  box-shadow: var(--ui-shadow-control);
   color: var(--ui-ink);
   font-size: 12px;
   line-height: 1;
   padding: 0 9px;
-  box-shadow: var(--ui-specular);
-  transition: border-color var(--panel-exit-time) var(--motion-ease),
-    background-color var(--panel-exit-time) var(--motion-ease),
-    box-shadow var(--panel-exit-time) var(--motion-ease);
+  transition: background-color var(--dur-instant) var(--ease-out-quart);
 }
 
 .ui-input::placeholder {
   color: var(--ui-muted);
 }
 
-.ui-input:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--ui-focus) 55%, var(--ui-line));
-}
-
 .ui-input:focus {
-  border-color: var(--ui-focus);
-  outline: 2px solid color-mix(in srgb, var(--ui-focus) 24%, transparent);
+  outline: 2px solid var(--ui-focus);
   outline-offset: 0;
 }
 
 .ui-textarea {
-  background: var(--ui-paper);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface);
+  border: 0;
+  border-radius: var(--r-sm);
+  box-shadow: var(--ui-shadow-control);
   color: var(--ui-ink);
   font-size: 11px;
   line-height: 1.5;
   padding: 8px 10px;
-  transition: border-color var(--panel-exit-time) var(--motion-ease);
 }
 
 .ui-textarea:focus {
-  border-color: var(--ui-focus);
-  outline: 2px solid color-mix(in srgb, var(--ui-focus) 24%, transparent);
+  outline: 2px solid var(--ui-focus);
   outline-offset: 0;
 }
 
@@ -321,20 +465,21 @@ body,
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--ui-radius-sm);
-  border: 1px solid transparent;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  border: 0;
   background: var(--ui-brand);
   color: var(--ui-on-brand);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(20, 34, 54, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  transition: background-color var(--panel-exit-time) var(--motion-ease),
-    transform 0.1s var(--motion-ease),
-    opacity var(--panel-exit-time) var(--motion-ease);
+  box-shadow: var(--ui-shadow-primary);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    opacity var(--dur-instant) var(--ease-out-quart);
 }
 
 .ui-btn-primary:hover:not(:disabled) {
@@ -342,7 +487,7 @@ body,
 }
 
 .ui-btn-primary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .ui-btn-primary:disabled {
@@ -355,29 +500,29 @@ body,
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 28px;
+  height: 26px;
   padding: 0 10px;
-  border-radius: var(--ui-radius-sm);
-  border: 1px solid var(--ui-line);
-  background: var(--ui-paper);
+  border-radius: var(--r-sm);
+  border: 0;
+  background: var(--ui-surface);
   color: var(--ui-ink);
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--ui-specular);
-  transition: background-color var(--panel-exit-time) var(--motion-ease),
-    border-color var(--panel-exit-time) var(--motion-ease),
-    transform 0.1s var(--motion-ease);
+  box-shadow: var(--ui-shadow-control);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
 }
 
 .ui-btn-secondary:hover:not(:disabled) {
   background: var(--ui-hover);
-  border-color: color-mix(in srgb, var(--ui-focus) 42%, var(--ui-line));
 }
 
 .ui-btn-secondary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .ui-btn-compact {
@@ -385,31 +530,30 @@ body,
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 24px;
+  height: 22px;
   padding: 0 8px;
-  border-radius: var(--ui-radius-sm);
-  border: 1px solid var(--ui-line);
-  background: var(--ui-paper);
+  border-radius: var(--r-sm);
+  border: 0;
+  background: var(--ui-surface);
   color: var(--ui-ink-secondary);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--ui-specular);
-  transition: background-color var(--panel-exit-time) var(--motion-ease),
-    border-color var(--panel-exit-time) var(--motion-ease),
-    color var(--panel-exit-time) var(--motion-ease),
-    transform 0.1s var(--motion-ease);
+  box-shadow: var(--ui-shadow-control);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
 }
 
 .ui-btn-compact:hover:not(:disabled) {
   background: var(--ui-hover);
   color: var(--ui-ink);
-  border-color: color-mix(in srgb, var(--ui-focus) 42%, var(--ui-line));
 }
 
 .ui-btn-compact:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .ui-btn-ghost {
@@ -417,18 +561,20 @@ body,
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 24px;
+  height: 22px;
   padding: 0 7px;
-  border-radius: var(--ui-radius-xs);
-  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  border: 0;
   background: transparent;
   color: var(--ui-muted);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--panel-exit-time) var(--motion-ease),
-    color var(--panel-exit-time) var(--motion-ease);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
 }
 
 .ui-btn-ghost:hover {
@@ -436,14 +582,21 @@ body,
   color: var(--ui-ink);
 }
 
-/* Segmented Control (macOS / Weave compact 28px or 24px) */
+.ui-btn-ghost:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* GPU-Gliding Segmented Control (Exact concentric math: 6px outer = 4px inner + 2px pad) */
 .seg-track {
+  --seg-count: 3;
+  --seg-index: 0;
   position: relative;
   display: grid;
-  background: var(--ui-control);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--ui-radius-sm);
+  grid-template-columns: repeat(var(--seg-count), minmax(0, 1fr));
   padding: 2px;
+  border-radius: var(--r-sm);
+  background: var(--ui-control);
+  box-shadow: inset 0 0 0 1px var(--ui-divider-subtle);
 }
 
 .seg-thumb {
@@ -451,15 +604,51 @@ body,
   top: 2px;
   bottom: 2px;
   left: 2px;
-  background: var(--ui-paper);
-  border-radius: var(--ui-radius-xs);
-  box-shadow: var(--ui-shadow-thumb), var(--ui-specular);
-  transition: transform var(--panel-enter-time) var(--motion-ease);
+  width: calc((100% - 4px) / var(--seg-count));
+  border-radius: var(--r-xs);
+  background: var(--ui-surface);
+  box-shadow: var(--ui-shadow-thumb);
+  transform: translate3d(calc(var(--seg-index) * 100%), 0, 0);
+  transition: transform var(--dur-base) var(--ease-out-quint);
   pointer-events: none;
 }
 
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--ui-muted);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.seg-btn:hover {
+  color: var(--ui-ink);
+}
+
+.seg-btn.is-active {
+  color: var(--ui-ink);
+}
+
+.seg-btn.is-brand-active {
+  color: var(--ui-brand);
+}
+
+.seg-btn:active {
+  transform: scale(0.97);
+}
+
 /* ============================================================================
-   Weave Soft-Tinted Semantic Status Pills (4px radius, zero loud glare)
+   Weave Soft-Tinted Semantic Status Pills (4px radius)
    ============================================================================ */
 
 .status-pill {
@@ -467,40 +656,22 @@ body,
   align-items: center;
   gap: 5px;
   height: 20px;
-  padding: 0 7px;
-  border-radius: var(--ui-radius-xs);
+  padding: 0 6px;
+  border-radius: var(--r-xs);
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
-  transition: background-color var(--status-time) var(--motion-ease),
-    color var(--status-time) var(--motion-ease);
+  transition:
+    background-color var(--dur-fast) var(--ease-glide),
+    color var(--dur-fast) var(--ease-glide);
 }
 
-.status-pill-doing {
-  background: var(--ui-card-doing);
-  color: var(--ui-doing);
-}
-
-.status-pill-waiting {
-  background: var(--ui-card-waiting);
-  color: var(--ui-waiting);
-}
-
-.status-pill-done {
-  background: var(--ui-card-done);
-  color: var(--ui-done);
-}
-
-.status-pill-blocked {
-  background: var(--ui-card-blocked);
-  color: var(--ui-blocked);
-}
-
-.status-pill-todo {
-  background: var(--ui-card-todo);
-  color: var(--ui-todo);
-}
+.status-pill-doing { background: var(--ui-card-doing); color: var(--ui-doing); }
+.status-pill-waiting { background: var(--ui-card-waiting); color: var(--ui-waiting); }
+.status-pill-done { background: var(--ui-card-done); color: var(--ui-done); }
+.status-pill-blocked { background: var(--ui-card-blocked); color: var(--ui-blocked); }
+.status-pill-todo { background: var(--ui-card-todo); color: var(--ui-todo); }
 
 .status-dot-doing { background: var(--ui-doing); }
 .status-dot-waiting { background: var(--ui-waiting); }
@@ -508,14 +679,15 @@ body,
 .status-dot-blocked { background: var(--ui-blocked); }
 .status-dot-todo { background: var(--ui-todo); }
 
-/* Range Slider (Restrained Weave Steel Blue) */
+/* Range Slider */
 .ui-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: var(--ui-line);
+  background: var(--ui-control);
+  box-shadow: inset 0 0 0 1px var(--ui-divider-subtle);
   outline: none;
   cursor: pointer;
 }
@@ -526,205 +698,204 @@ body,
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: var(--ui-paper);
+  background: var(--ui-surface);
   border: 1.5px solid var(--ui-brand);
   box-shadow: var(--ui-switch-shadow);
-  transition: transform var(--panel-exit-time) var(--motion-ease);
+  transition: transform var(--dur-micro) var(--ease-out-quart);
 }
 
 .ui-range::-webkit-slider-thumb:hover {
   transform: scale(1.08);
 }
 
+.ui-range::-webkit-slider-thumb:active {
+  transform: scale(0.96);
+}
+
 /* ============================================================================
-   Silky Modern macOS Transitions (Asymmetric Timing, Zero Elastic Overshoot)
+   Emil Kowalski / Rauno GPU-Only Transitions (Total <= 240ms, 100% Interruptible)
    ============================================================================ */
 
+/* View Switch (75ms exit + 155ms enter = 230ms total) */
 .view-fade-enter-active {
-  transition: opacity var(--panel-enter-time) var(--motion-ease),
-    transform var(--panel-enter-time) var(--motion-ease);
+  transition:
+    opacity 155ms var(--ease-out-expo),
+    transform 155ms var(--ease-out-expo);
 }
-
 .view-fade-leave-active {
-  transition: opacity var(--panel-exit-time) var(--motion-ease),
-    transform var(--panel-exit-time) var(--motion-ease);
+  transition: opacity 75ms var(--ease-out-quart);
 }
-
 .view-fade-enter-from {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translate3d(0, 6px, 0);
 }
-
 .view-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
 }
 
-/* Inspector Slot Glide */
+/* Inspector Slot Glide (75ms exit + 155ms enter = 230ms total) */
 .inspector-glide-enter-active {
-  transition: opacity 0.2s var(--motion-ease), transform 0.22s var(--motion-ease);
+  transition:
+    opacity 155ms var(--ease-out-expo),
+    transform 155ms var(--ease-out-expo);
 }
-
 .inspector-glide-leave-active {
-  transition: opacity 0.12s var(--motion-ease), transform 0.12s var(--motion-ease);
+  transition: opacity 75ms var(--ease-out-quart);
 }
-
 .inspector-glide-enter-from {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translate3d(0, 5px, 0);
 }
-
 .inspector-glide-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
 }
 
-/* Floating Virtual Preview Pill */
+/* Virtual Preview Pill (75ms exit + 150ms enter = 225ms total) */
 .preview-pill-enter-active {
-  transition: opacity 0.18s var(--motion-ease), transform 0.22s var(--motion-ease);
+  transition:
+    opacity 150ms var(--ease-glide),
+    transform 150ms var(--ease-glide);
 }
-
 .preview-pill-leave-active {
-  transition: opacity 0.16s var(--motion-ease), transform 0.16s var(--motion-ease);
+  transition:
+    opacity 75ms var(--ease-out-quart),
+    transform 75ms var(--ease-out-quart);
 }
-
 .preview-pill-enter-from {
   opacity: 0;
-  transform: translateY(6px) scale(0.97);
+  transform: translate3d(0, 5px, 0) scale(0.97);
 }
-
 .preview-pill-leave-to {
   opacity: 0;
-  transform: translateY(-4px) scale(0.98);
+  transform: translate3d(0, -3px, 0) scale(0.98);
 }
 
+/* Origin-Aware MacSelect Popover */
+.popover-fade-enter-active {
+  transition:
+    opacity var(--dur-fast) var(--ease-glide),
+    transform var(--dur-fast) var(--ease-glide);
+}
+.popover-fade-leave-active {
+  transition:
+    opacity 110ms var(--ease-out-quart),
+    transform 110ms var(--ease-out-quart);
+}
+.popover-fade-enter-from[data-side="bottom"],
+.popover-fade-leave-to[data-side="bottom"] {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0) scale(0.96);
+}
+.popover-fade-enter-from[data-side="top"],
+.popover-fade-leave-to[data-side="top"] {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0) scale(0.96);
+}
+
+/* Floating Activity Overlay Sheet */
+.sheet-up-enter-active {
+  transition:
+    opacity 180ms var(--ease-out-expo),
+    transform 180ms var(--ease-out-expo);
+}
+.sheet-up-leave-active {
+  transition:
+    opacity 115ms var(--ease-out-quart),
+    transform 115ms var(--ease-out-quart);
+}
+.sheet-up-enter-from,
+.sheet-up-leave-to {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+}
+
+/* Modal Dialog (14px sheet, scale 0.97) */
 .modal-fade-enter-active {
-  transition: opacity var(--panel-enter-time) var(--motion-ease);
+  transition: opacity 180ms var(--ease-out-expo);
 }
-
 .modal-fade-leave-active {
-  transition: opacity var(--panel-exit-time) var(--motion-ease);
+  transition: opacity 120ms var(--ease-out-quart);
 }
-
 .modal-fade-enter-active .modal-panel {
-  transition: transform var(--panel-enter-time) var(--motion-ease),
-    opacity var(--panel-enter-time) var(--motion-ease);
+  transition:
+    transform 200ms var(--ease-out-expo),
+    opacity 180ms var(--ease-out-expo);
 }
-
 .modal-fade-leave-active .modal-panel {
-  transition: transform var(--panel-exit-time) var(--motion-ease),
-    opacity var(--panel-exit-time) var(--motion-ease);
+  transition:
+    transform 120ms var(--ease-out-quart),
+    opacity 120ms var(--ease-out-quart);
 }
-
 .modal-fade-enter-from,
 .modal-fade-leave-to {
   opacity: 0;
 }
-
 .modal-fade-enter-from .modal-panel,
 .modal-fade-leave-to .modal-panel {
-  transform: translateY(8px) scale(0.985);
+  transform: translate3d(0, 6px, 0) scale(0.97);
   opacity: 0;
 }
 
-.popover-fade-enter-active {
-  transition: opacity 0.14s var(--motion-ease), transform 0.16s var(--motion-ease);
+/* Copy -> Check & Saved ✓ Blur-Scale Icon Morph (tiny icons <= 16px ONLY) */
+.icon-morph-enter-active,
+.icon-morph-leave-active {
+  transition:
+    opacity var(--dur-fast) var(--ease-glide),
+    transform var(--dur-fast) var(--ease-glide),
+    filter var(--dur-fast) var(--ease-glide);
 }
-
-.popover-fade-leave-active {
-  transition: opacity 0.1s var(--motion-ease);
-}
-
-.popover-fade-enter-from {
+.icon-morph-enter-from,
+.icon-morph-leave-to {
   opacity: 0;
-  transform: translateY(-3px);
+  transform: scale(0.84);
+  filter: blur(2px);
 }
 
-.popover-fade-leave-to {
-  opacity: 0;
-}
-
-.activity-slide-enter-active {
-  transition: opacity 0.18s var(--motion-ease), transform 0.18s var(--motion-ease);
-}
-
-.activity-slide-leave-active {
-  transition: opacity 0.12s var(--motion-ease);
-}
-
-.activity-slide-enter-from {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
-.activity-slide-leave-to {
-  opacity: 0;
-}
-
+/* Toast (bottom-right transform-origin) */
 .toast-pop-enter-active {
-  transition: opacity 0.18s var(--motion-ease), transform 0.2s var(--motion-ease);
+  transition:
+    opacity var(--dur-fast) var(--ease-glide),
+    transform var(--dur-fast) var(--ease-glide);
 }
-
 .toast-pop-leave-active {
-  transition: opacity 0.14s var(--motion-ease);
+  transition:
+    opacity 110ms var(--ease-out-quart),
+    transform 110ms var(--ease-out-quart);
 }
-
 .toast-pop-enter-from,
 .toast-pop-leave-to {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translate3d(0, 6px, 0) scale(0.97);
 }
 
 /* ============================================================================
-   Hardware Tactile & Studio Ambient Keyframes
+   Hardware Micro Keyframes (Strictly <= 240ms feedback, active-only LED/PTT)
    ============================================================================ */
 
 @keyframes led-breathe {
-  0%, 100% { opacity: 0.55; }
+  0%, 100% { opacity: 0.52; }
   50% { opacity: 1; }
-}
-
-@keyframes aura-breathe {
-  0%, 100% {
-    opacity: 0.72;
-    transform: scale(0.97);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.04);
-  }
 }
 
 @keyframes keycap-ripple {
   0% {
     opacity: 0.55;
-    transform: scale(0.75);
+    transform: scale(0.82);
   }
   100% {
     opacity: 0;
-    transform: scale(1.52);
+    transform: scale(1.38);
   }
 }
 
 @keyframes ptt-halo-pulse {
   0% {
-    opacity: 0.45;
+    opacity: 0.48;
     transform: scale(0.92);
   }
   100% {
     opacity: 0;
-    transform: scale(1.42);
-  }
-}
-
-@keyframes layer-stagger-in {
-  0% {
-    opacity: 0;
-    transform: translateX(8px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0);
+    transform: scale(1.36);
   }
 }
 
@@ -734,23 +905,15 @@ body,
 }
 
 .animate-led-breathe {
-  animation: led-breathe 2.4s ease-in-out infinite;
-}
-
-.animate-aura-breathe {
-  animation: aura-breathe 3.6s ease-in-out infinite;
+  animation: led-breathe 2.2s ease-in-out infinite;
 }
 
 .animate-keycap-ripple {
-  animation: keycap-ripple 0.46s var(--motion-ease) forwards;
+  animation: keycap-ripple 240ms var(--ease-out-expo) forwards;
 }
 
 .animate-ptt-halo {
-  animation: ptt-halo-pulse 1.25s var(--motion-ease) infinite;
-}
-
-.animate-layer-stagger {
-  animation: layer-stagger-in 0.24s var(--motion-ease) both;
+  animation: ptt-halo-pulse 1.15s var(--ease-out-expo) infinite;
 }
 
 .ptt-wave-bar {
@@ -761,13 +924,12 @@ body,
   animation: wave-bar 0.72s ease-in-out infinite;
 }
 
-/* Full Reduced Motion Respect (OS preference OR in-app reducedMotion toggle) */
+/* Strict Reduced Motion Compliance (animation: none leaves LED at full opacity 1) */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
+    animation: none !important;
     transition-duration: 0.01ms !important;
   }
 }
@@ -775,8 +937,7 @@ body,
 :root[data-reduced-motion="true"] *,
 :root[data-reduced-motion="true"] *::before,
 :root[data-reduced-motion="true"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
+  animation: none !important;
   transition-duration: 0.01ms !important;
 }
 

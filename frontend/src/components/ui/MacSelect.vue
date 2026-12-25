@@ -33,6 +33,7 @@ const emit = defineEmits<{
 }>();
 
 const open = ref(false);
+const openSide = ref<"bottom" | "top">("bottom");
 const listboxId = `mac-select-listbox-${nextSelectUid++}`;
 const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLDivElement | null>(null);
@@ -90,10 +91,11 @@ function updatePosition() {
   const el = triggerRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
-  const menuMaxH = 240;
+  const menuMaxH = 228;
   const spaceBelow = window.innerHeight - rect.bottom - 8;
-  const openAbove = spaceBelow < 160 && rect.top > spaceBelow;
-  const minWidth = Math.max(rect.width, 136);
+  const openAbove = spaceBelow < 150 && rect.top > spaceBelow;
+  openSide.value = openAbove ? "top" : "bottom";
+  const minWidth = Math.max(rect.width, 132);
   const left = Math.min(rect.left, window.innerWidth - minWidth - 8);
 
   if (openAbove) {
@@ -102,7 +104,7 @@ function updatePosition() {
       left: `${Math.max(8, left)}px`,
       bottom: `${window.innerHeight - rect.top + 4}px`,
       minWidth: `${minWidth}px`,
-      maxWidth: `${Math.max(minWidth, 280)}px`,
+      maxWidth: `${Math.max(minWidth, 260)}px`,
       maxHeight: `${Math.min(menuMaxH, rect.top - 12)}px`,
     };
   } else {
@@ -111,8 +113,8 @@ function updatePosition() {
       left: `${Math.max(8, left)}px`,
       top: `${rect.bottom + 4}px`,
       minWidth: `${minWidth}px`,
-      maxWidth: `${Math.max(minWidth, 280)}px`,
-      maxHeight: `${Math.min(menuMaxH, Math.max(120, spaceBelow))}px`,
+      maxWidth: `${Math.max(minWidth, 260)}px`,
+      maxHeight: `${Math.min(menuMaxH, Math.max(110, spaceBelow))}px`,
     };
   }
 }
@@ -266,7 +268,7 @@ onUnmounted(() => {
     @click.stop="toggleMenu"
     @keydown="onTriggerKeydown"
   >
-    <span class="mac-select-label">{{ displayLabel }}</span>
+    <span class="mac-select-label tabular-nums">{{ displayLabel }}</span>
     <svg
       class="mac-select-chevron"
       :class="open ? 'is-open' : ''"
@@ -293,6 +295,7 @@ onUnmounted(() => {
         :id="listboxId"
         ref="menuRef"
         role="listbox"
+        :data-side="openSide"
         class="mac-select-menu"
         :style="menuStyle"
         @click.stop
@@ -309,7 +312,7 @@ onUnmounted(() => {
             :aria-selected="opt.value === modelValue"
             :data-option-value="String(opt.value)"
             :data-flat-idx="flatIdx"
-            class="mac-select-option"
+            class="mac-select-option tabular-nums"
             :class="[
               opt.value === modelValue ? 'is-selected' : '',
               flatIdx === activeIndex ? 'is-highlighted' : '',
@@ -349,39 +352,44 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  background: var(--ui-paper);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface);
+  border: 0;
+  border-radius: var(--r-sm);
+  box-shadow: var(--ui-shadow-control);
   color: var(--ui-ink);
   text-align: left;
   cursor: pointer;
   user-select: none;
-  transition: background-color var(--panel-exit-time) var(--motion-ease),
-    border-color var(--panel-exit-time) var(--motion-ease);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart);
 }
 
 .mac-select-sm {
-  height: 28px;
-  padding: 0 28px 0 10px;
+  height: 26px;
+  padding: 0 26px 0 9px;
   font-size: 12px;
   line-height: 1;
 }
 
 .mac-select-xs {
-  height: 24px;
-  padding: 0 24px 0 8px;
+  height: 22px;
+  padding: 0 22px 0 7px;
   font-size: 11px;
   line-height: 1;
 }
 
 .mac-select-trigger:hover:not(:disabled) {
-  background: var(--ui-control);
-  border-color: color-mix(in srgb, var(--ui-focus) 48%, var(--ui-line));
+  background: var(--ui-hover);
+}
+
+.mac-select-trigger:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .mac-select-trigger.is-open {
-  border-color: var(--ui-focus);
-  background: var(--ui-paper);
+  background: var(--ui-surface);
+  box-shadow: var(--ui-ring-brand);
 }
 
 .mac-select-trigger:disabled {
@@ -397,33 +405,42 @@ onUnmounted(() => {
 
 .mac-select-chevron {
   position: absolute;
-  right: 10px;
+  right: 8px;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translate3d(0, -50%, 0);
   color: var(--ui-muted);
   pointer-events: none;
-  transition: transform var(--panel-exit-time) var(--motion-ease),
-    color var(--panel-exit-time) var(--motion-ease);
+  transition:
+    transform var(--dur-fast) var(--ease-glide),
+    color var(--dur-instant) var(--ease-out-quart);
 }
 
 .mac-select-xs .mac-select-chevron {
-  right: 7px;
+  right: 6px;
 }
 
 .mac-select-chevron.is-open {
-  transform: translateY(-50%) rotate(180deg);
+  transform: translate3d(0, -50%, 0) rotate(180deg);
   color: var(--ui-brand);
 }
 
+/* Concentric Popover: 10px outer = 6px inner option + 4px padding */
 .mac-select-menu {
   z-index: 80;
-  background: var(--ui-paper);
-  border: 1px solid var(--ui-line);
-  border-radius: var(--ui-radius-card);
+  background: var(--ui-elevated);
+  border-radius: var(--r-card);
   box-shadow: var(--ui-shadow-menu);
   padding: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.mac-select-menu[data-side="bottom"] {
+  transform-origin: top center;
+}
+
+.mac-select-menu[data-side="top"] {
+  transform-origin: bottom center;
 }
 
 .mac-select-group {
@@ -436,7 +453,7 @@ onUnmounted(() => {
 
 .mac-select-group:not(:first-child) {
   margin-top: 3px;
-  border-top: 1px solid var(--ui-line-subtle);
+  border-top: 1px solid var(--ui-divider-subtle);
   padding-top: 6px;
 }
 
@@ -447,14 +464,22 @@ onUnmounted(() => {
   width: 100%;
   height: 26px;
   padding: 0 8px 0 6px;
-  border: none;
-  border-radius: var(--ui-radius-xs);
+  border: 0;
+  border-radius: var(--r-sm);
   background: transparent;
   color: var(--ui-ink);
   font-size: 12px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.1s var(--motion-ease);
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.mac-select-option:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .mac-select-option.is-highlighted {
@@ -463,7 +488,6 @@ onUnmounted(() => {
 
 .mac-select-option.is-selected {
   color: var(--ui-brand);
-  font-weight: 500;
 }
 
 .mac-select-option.is-selected.is-highlighted {

@@ -48,6 +48,18 @@ export function formatSidebarBattery(device: DeviceInfo): string {
   return device.batteryLevel >= 0 ? `${device.batteryLevel}%` : "在线";
 }
 
+/**
+ * Compact bounded status token for titlebar / stage pills (never truncated).
+ */
+export function formatCompactDeviceBadge(device: DeviceInfo): string {
+  if (!device.connected) return "未连接";
+  if (device.transportMode === "virtual") {
+    return device.batteryLevel >= 0 ? `模拟 ${device.batteryLevel}%` : "模拟模式";
+  }
+  if (!device.bodyOnline) return "休眠中";
+  return device.batteryLevel >= 0 ? `在线 ${device.batteryLevel}%` : "AU05 在线";
+}
+
 export function resolveKeyPreviewClient(
   slot: KeySlotConfig,
   status: AgentStatus,

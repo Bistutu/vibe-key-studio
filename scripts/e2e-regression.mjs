@@ -151,7 +151,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       "--no-default-browser-check",
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${profileDir}`,
-      "--window-size=1120,740",
+      "--window-size=860,580",
       "about:blank",
     ],
     {
@@ -229,8 +229,8 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Emulation.setDeviceMetricsOverride", {
-    width: 1120,
-    height: 740,
+    width: 860,
+    height: 580,
     deviceScaleFactor: 1,
     mobile: false,
   });
@@ -393,7 +393,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
     }
   }
 
-  const context = await browser.newContext({ viewport: { width: 1120, height: 740 } });
+  const context = await browser.newContext({ viewport: { width: 860, height: 580 } });
   const page = await context.newPage();
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
@@ -572,14 +572,21 @@ async function main() {
     await driver.waitVisible("vibe-key-deck");
 
     // 1. Restrained topbar (no engineering bridge-mode badge), zero horizontal overflow,
-    //    and sidebar footer pinned cleanly inside the viewport (no bottom clipping) at 1120x740.
+    //    zero vertical scroll on DeckView, zero `transition-all` classes,
+    //    and sidebar footer pinned cleanly inside the viewport at default 860x580.
     assert.equal(await driver.count("bridge-mode"), 0, "bridge-mode engineering badge must not appear in topbar");
-    const overflow1120 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
-    assert.equal(overflow1120, false, "unexpected horizontal overflow at 1120x740");
-    const footerInView1120 = await driver.evalExpr(
+    const overflow860 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
+    assert.equal(overflow860, false, "unexpected horizontal overflow at 860x580");
+    const deckVScroll860 = await driver.evalExpr(
+      '(() => { const m = document.querySelector("main"); return !!m && m.scrollHeight > m.clientHeight + 2; })()'
+    );
+    assert.equal(deckVScroll860, false, "unexpected vertical scroll on DeckView at default 860x580");
+    const hasTransitionAll = await driver.evalExpr('document.querySelectorAll(".transition-all").length > 0');
+    assert.equal(hasTransitionAll, false, "rendered DOM must not use forbidden transition-all utility");
+    const footerInView860 = await driver.evalExpr(
       '(() => { const el = document.querySelector(\'[data-testid="sidebar-version"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
     );
-    assert.equal(footerInView1120, true, "sidebar footer (sidebar-version) must not clip below viewport at 1120x740");
+    assert.equal(footerInView860, true, "sidebar footer (sidebar-version) must not clip below viewport at 860x580");
 
     // 2. Theme switching (Light / Dark).
     await driver.click("theme-light");
@@ -623,13 +630,21 @@ async function main() {
 
     // 3b. Safe virtual preview check on AU05 hardware stage:
     //     Clicking deck-key-2 / deck-knob-press / holding deck-key-1 MUST only select & show virtual preview
-    //     WITHOUT triggering real backend OS actions or incrementing activity-item count!
-    const beforePreviewCount = await driver.count("activity-item");
+    //     WITHOUT triggering real backend OS actions (verified directly against backend activities.length)!
+    const getBackendActivityCount = async () => {
+      const r = await fetch(`${bridgeUrl}/api/state`, {
+        headers: { Authorization: `Bearer ${bridgeToken}` },
+      });
+      assert.equal(r.status, 200);
+      const s = await r.json();
+      return (s.activities || []).length;
+    };
+    const beforePreviewCount = await getBackendActivityCount();
     await driver.click("deck-knob-press");
     await driver.waitVisible("deck-virtual-preview");
     await driver.sleep(120);
     assert.equal(
-      await driver.count("activity-item"),
+      await getBackendActivityCount(),
       beforePreviewCount,
       "clicking deck-knob-press must only show virtual preview, not execute real action"
     );
@@ -638,7 +653,7 @@ async function main() {
     await driver.waitVisible("deck-virtual-preview");
     await driver.sleep(120);
     assert.equal(
-      await driver.count("activity-item"),
+      await getBackendActivityCount(),
       beforePreviewCount,
       "clicking deck-key-2 must only select + show virtual preview, not execute real action"
     );
@@ -743,17 +758,17 @@ async function main() {
     );
     if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "04-hardware-config.png"));
 
-    // 9. Compact viewport check (940x640 minimum window size) across all 4 tabs + sidebar footer visibility.
-    await driver.setViewport(940, 640);
+    // 9. Compact viewport check (760x520 minimum window size) across all 4 tabs + sidebar footer visibility.
+    await driver.setViewport(760, 520);
     for (const tab of ["tab-deck", "tab-targets", "tab-integrations", "tab-hardware"]) {
       await driver.click(tab);
       await driver.sleep(150);
-      const overflow940 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
-      assert.equal(overflow940, false, `unexpected horizontal overflow at 940x640 on ${tab}`);
-      const footerInView940 = await driver.evalExpr(
+      const overflow760 = await driver.evalExpr("document.documentElement.scrollWidth > window.innerWidth");
+      assert.equal(overflow760, false, `unexpected horizontal overflow at 760x520 on ${tab}`);
+      const footerInView760 = await driver.evalExpr(
         '(() => { const el = document.querySelector(\'[data-testid="sidebar-version"]\'); return !!el && el.getBoundingClientRect().bottom <= window.innerHeight; })()'
       );
-      assert.equal(footerInView940, true, `sidebar footer clipped below viewport at 940x640 on ${tab}`);
+      assert.equal(footerInView760, true, `sidebar footer clipped below viewport at 760x520 on ${tab}`);
     }
 
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);

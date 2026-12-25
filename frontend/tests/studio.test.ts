@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  formatCompactDeviceBadge,
   formatDeviceStatusPill,
   formatHumanActivity,
   formatSidebarBattery,
@@ -68,6 +69,10 @@ describe("studioHelpers", () => {
     const disconnected: DeviceInfo = { ...baseDevice, connected: false, connectionHint: "未检测到 AU05" };
     assert.equal(formatDeviceStatusPill(disconnected), "未检测到 AU05");
     assert.equal(formatSidebarBattery(disconnected), "未连接");
+    assert.equal(formatCompactDeviceBadge(baseDevice), "在线 85%");
+    assert.equal(formatCompactDeviceBadge(sleeping), "休眠中");
+    assert.equal(formatCompactDeviceBadge(virtualDev), "模拟 92%");
+    assert.equal(formatCompactDeviceBadge(disconnected), "未连接");
   });
 
   it("resolves context-smart key previews across idle, running, waiting_approval, and PTT active", () => {

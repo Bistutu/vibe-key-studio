@@ -274,13 +274,13 @@ func main() {
 
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Vibe Key Studio",
-			Width:           1120,
-			Height:          740,
-			MinWidth:        940,
-			MinHeight:       640,
+			Width:           860,
+			Height:          580,
+			MinWidth:        760,
+			MinHeight:       520,
 			TitleBarStyle:   mygo.TitleBarHiddenInset,
 			BackgroundColor: "light-dark(#ffffff, #111419)",
-			StateKey:        "main",
+			StateKey:        "main-compact",
 			URL:             "/",
 		})
 

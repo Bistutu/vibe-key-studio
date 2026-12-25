@@ -79,7 +79,7 @@ interface QuickStarter {
 }
 
 const QUICK_STARTERS: QuickStarter[] = [
-  { name: "ChatGPT", bundleId: "com.openai.chat", processName: "ChatGPT", accentColor: "#26744c", voiceShortcut: "opt+space", newChatShortcut: "cmd+n" },
+  { name: "ChatGPT", bundleId: "com.openai.chat", processName: "ChatGPT", accentColor: "#226f48", voiceShortcut: "opt+space", newChatShortcut: "cmd+n" },
   { name: "Gemini", bundleId: "com.google.gemini", processName: "Gemini", accentColor: "#324e78", voiceShortcut: "fn+fn", newChatShortcut: "cmd+n" },
   { name: "Qoder", bundleId: "com.qoder.desktop", processName: "Qoder", accentColor: "#1d63b8", voiceShortcut: "cmd+shift+d", newChatShortcut: "cmd+n" },
   { name: "DeepSeek Harness", bundleId: "com.deepseek.harness", processName: "DeepSeek Harness", accentColor: "#67509d", voiceShortcut: "fn+fn", newChatShortcut: "cmd+n" },
@@ -170,8 +170,6 @@ function applyStarter(starter: QuickStarter) {
 
 function submit() {
   if (!form.name.trim()) return;
-  // Non-destructive merge when editing an existing custom profile: preserve
-  // unedited actions (approve/reject/focus_input/headers/body/args) & extra matchers.
   const baseActions: CustomProfileInput["actions"] = props.editing
     ? JSON.parse(JSON.stringify(props.editing.actions ?? {}))
     : {};
@@ -237,17 +235,18 @@ function submit() {
         data-testid="custom-profile-modal"
         @click.self="emit('close')"
       >
+        <!-- Concentric macOS Sequoia 14px Modal Sheet -->
         <div
           ref="dialogRef"
           role="dialog"
           aria-modal="true"
           aria-labelledby="custom-profile-modal-title"
-          class="modal-panel w-full max-w-[460px] rounded-[8px] border border-[var(--ui-line)] bg-[var(--ui-paper)] p-4"
+          class="modal-panel max-h-[calc(100vh-32px)] w-full max-w-[440px] overflow-y-auto overscroll-contain rounded-[14px] bg-[var(--ui-elevated)] p-3.5"
           style="box-shadow: var(--ui-shadow-dialog);"
         >
-          <div class="flex items-start justify-between gap-3 border-b border-[var(--ui-line-subtle)] pb-2.5">
+          <div class="flex items-start justify-between gap-3 border-b border-[var(--ui-divider-subtle)] pb-2.5">
             <div class="min-w-0">
-              <h3 id="custom-profile-modal-title" class="text-[13px] font-medium text-[var(--ui-ink)]">
+              <h3 id="custom-profile-modal-title" class="text-[13px] font-semibold text-[var(--ui-ink)] text-balance">
                 {{ editing ? `编辑 · ${editing.name}` : "添加自定义 AI 应用" }}
               </h3>
               <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
@@ -264,7 +263,7 @@ function submit() {
             </button>
           </div>
 
-          <div v-if="!editing" class="mt-3">
+          <div v-if="!editing" class="mt-2.5">
             <div class="text-[11px] font-medium text-[var(--ui-muted)]">快速模板</div>
             <div class="mt-1.5 flex flex-wrap gap-1.5">
               <button
@@ -280,8 +279,8 @@ function submit() {
             </div>
           </div>
 
-          <form class="mt-3.5 space-y-3" @submit.prevent="submit">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <form class="mt-3 space-y-2.5" @submit.prevent="submit">
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label for="custom-app-name" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">应用名称 *</label>
                 <input
@@ -301,7 +300,8 @@ function submit() {
                     v-model="form.accentColor"
                     type="color"
                     aria-label="选择标识色"
-                    class="h-7 w-9 shrink-0 cursor-pointer rounded-[6px] border border-[var(--ui-line)] bg-[var(--ui-paper)] p-0.5"
+                    class="h-[26px] w-8 shrink-0 cursor-pointer rounded-[6px] border-0 bg-[var(--ui-surface)] p-0.5"
+                    style="box-shadow: var(--ui-shadow-control);"
                   />
                   <input
                     id="custom-app-color"
@@ -312,7 +312,7 @@ function submit() {
               </div>
             </div>
 
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label for="custom-app-bundle-id" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">Bundle ID</label>
                 <input
@@ -354,7 +354,7 @@ function submit() {
               </div>
             </div>
 
-            <div class="border-t border-[var(--ui-line-subtle)] pt-3">
+            <div class="border-t border-[var(--ui-divider-subtle)] pt-2.5">
               <div class="mb-1.5 text-[11px] font-medium text-[var(--ui-muted)]">可选扩展动作</div>
               <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <MacSelect
@@ -380,7 +380,7 @@ function submit() {
               {{ errorMessage }}
             </p>
 
-            <div class="flex justify-end gap-2 border-t border-[var(--ui-line-subtle)] pt-3">
+            <div class="flex justify-end gap-2 border-t border-[var(--ui-divider-subtle)] pt-2.5">
               <button
                 type="button"
                 :disabled="saving"

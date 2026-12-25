@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onUnmounted, reactive, ref, watch } from "vue";
 import { studioBridge, type BridgeMode } from "../lib/bridge";
 import { formatDeviceStatusPill } from "../lib/studioHelpers";
 import type { HardwareSettings, LEDMode, StudioState, TransportMode } from "../types/studio";
@@ -58,12 +58,24 @@ const batteryDisplay = computed(() => {
 const configPanelOpen = ref(false);
 const configJsonText = ref("");
 const importing = ref(false);
+const exportedCopied = ref(false);
+let exportTimer: ReturnType<typeof setTimeout> | null = null;
+
+onUnmounted(() => {
+  if (exportTimer) clearTimeout(exportTimer);
+});
 
 async function handleExportConfig() {
   try {
     const raw = await studioBridge.exportConfig();
     configJsonText.value = raw;
     configPanelOpen.value = true;
+    exportedCopied.value = true;
+    if (exportTimer) clearTimeout(exportTimer);
+    exportTimer = setTimeout(() => {
+      exportedCopied.value = false;
+      exportTimer = null;
+    }, 1800);
     try {
       await navigator.clipboard.writeText(raw);
       emit("notify", "配置 JSON 已导出并复制到剪贴板");
@@ -90,7 +102,7 @@ async function handleSubmitImport() {
     await props.onImportConfig(raw);
     configPanelOpen.value = false;
   } catch {
-    // Error toast is shown by App.vue; keep panel open so user can fix JSON.
+    // Error toast is handled by App.vue.
   } finally {
     importing.value = false;
   }
@@ -152,323 +164,355 @@ const ledModeOptions: MacSelectOption[] = [
 </script>
 
 <template>
-  <div class="divide-y divide-[var(--ui-line)]">
-    <!-- 1. Hardware Status & Connection Mode (Edge-to-Edge 2-Column Split) -->
-    <section class="grid grid-cols-1 divide-y divide-[var(--ui-line)] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-      <!-- Left: Hardware Status -->
-      <div class="p-5 lg:col-span-5">
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="text-[13px] font-medium text-[var(--ui-ink)]">AU05 硬件状态</h3>
-          <span
-            data-testid="hardware-connection-badge"
-            class="status-pill"
-            :class="state.device.connected ? 'status-pill-done' : 'status-pill-todo'"
-          >
-            {{ state.device.connected ? "已连接" : "未连接" }}
-          </span>
-        </div>
-
-        <p class="mt-1 text-[11.5px] text-[var(--ui-muted)]">
-          {{ statusSummary }}
-        </p>
-
-        <dl class="mt-3 divide-y divide-[var(--ui-line-subtle)] border-y border-[var(--ui-line-subtle)] text-[12px]">
-          <div class="flex items-center justify-between py-2">
-            <dt class="text-[var(--ui-muted)]">电量</dt>
-            <dd class="font-mono text-[11.5px] text-[var(--ui-ink)] tabular-nums">{{ batteryDisplay }}</dd>
-          </div>
-          <div class="flex items-center justify-between py-2">
-            <dt class="text-[var(--ui-muted)]">连接模式</dt>
-            <dd class="text-[var(--ui-ink)]">
-              {{
-                state.device.transportMode === "virtual"
-                  ? "虚拟模拟器"
-                  : state.device.transportMode === "hardware"
-                    ? "仅实机"
-                    : "自动探测"
-              }}
-            </dd>
-          </div>
-        </dl>
-
-        <div class="mt-3.5 flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="hardware-reconnect-btn"
-            class="ui-btn-primary"
-            @click="emit('reconnect')"
-          >
-            重新连接
-          </button>
-          <button
-            type="button"
-            data-testid="hardware-disconnect-btn"
-            class="ui-btn-secondary"
-            @click="emit('safeDisconnect')"
-          >
-            安全断开
-          </button>
-        </div>
-
-        <!-- Advanced Hardware Diagnostics Disclosure -->
-        <details
-          class="mt-3.5 rounded-[6px] border border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-3 py-2 text-[11.5px]"
-          data-testid="hardware-advanced-details"
-        >
-          <summary class="cursor-pointer select-none font-medium text-[var(--ui-ink-secondary)]">
-            高级 · 硬件诊断信息
-          </summary>
-          <dl class="mt-2 space-y-1.5 border-t border-[var(--ui-line-subtle)] pt-2 text-[11px]">
-            <div class="flex justify-between gap-2">
-              <dt class="text-[var(--ui-muted)]">USB VID / PID</dt>
-              <dd class="font-mono text-[var(--ui-ink)]">{{ state.device.vid }} : {{ state.device.pid }}</dd>
-            </div>
-            <div class="flex justify-between gap-2">
-              <dt class="text-[var(--ui-muted)]">固件 / 硬件</dt>
-              <dd class="font-mono text-[var(--ui-ink)]">
-                {{ state.device.firmwareVersion }} · {{ state.device.hardwareVersion }}
-              </dd>
-            </div>
-            <div class="flex justify-between gap-2">
-              <dt class="text-[var(--ui-muted)]">序列号</dt>
-              <dd class="font-mono text-[var(--ui-ink)]">{{ state.device.serialNumber }}</dd>
-            </div>
-            <div class="flex justify-between gap-2">
-              <dt class="text-[var(--ui-muted)]">运行环境</dt>
-              <dd class="font-mono text-[var(--ui-ink)]">
-                {{ state.platform }}/{{ state.arch }} · {{ bridgeMode }}
-              </dd>
-            </div>
-            <div class="flex justify-between gap-2">
-              <dt class="text-[var(--ui-muted)]">Go 版本</dt>
-              <dd class="font-mono text-[var(--ui-ink)]">{{ state.goVersion }}</dd>
-            </div>
-          </dl>
-        </details>
-      </div>
-
-      <!-- Right: Transport Mode Selector -->
-      <div class="p-5 lg:col-span-7">
-        <h3 class="text-[13px] font-medium text-[var(--ui-ink)]">连接方式</h3>
-        <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
-          macOS 原生直连 AU05，无需安装 Ulanzi 官方软件
-        </p>
-
-        <div class="mt-3 space-y-2" role="radiogroup" aria-label="连接方式">
-          <button
-            v-for="opt in transportOptions"
-            :key="opt.id"
-            type="button"
-            role="radio"
-            :aria-checked="state.device.transportMode === opt.id"
-            :data-testid="`transport-mode-${opt.id}`"
-            class="flex w-full items-center justify-between gap-3 rounded-[6px] border px-3 py-2.5 text-left transition-colors"
-            :class="
-              state.device.transportMode === opt.id
-                ? 'border-[var(--ui-brand)] bg-[var(--ui-selection)]'
-                : 'border-[var(--ui-line)] bg-[var(--ui-paper)] hover:bg-[var(--ui-hover)]'
-            "
-            @click="emit('setTransportMode', opt.id)"
-          >
-            <div>
-              <div class="text-[12px] font-medium text-[var(--ui-ink)]">{{ opt.label }}</div>
-              <div class="mt-0.5 text-[11px] text-[var(--ui-muted)]">{{ opt.desc }}</div>
-            </div>
-            <span
-              class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border"
-              :style="{
-                borderColor: state.device.transportMode === opt.id ? 'var(--ui-brand)' : 'var(--ui-line)',
-              }"
-            >
+  <div class="h-full overflow-y-auto overscroll-contain bg-[var(--ui-canvas)] p-3.5">
+    <div class="space-y-3">
+      <!-- 1. Hardware Status & Connection Mode (Compact 2-Column Sequoia Inset Cards) -->
+      <section class="grid grid-cols-1 gap-2.5 min-[580px]:grid-cols-12">
+        <!-- Left: AU05 Status -->
+        <div class="ui-group-card flex flex-col justify-between p-3.5 min-[580px]:col-span-5">
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-[12.5px] font-semibold text-[var(--ui-ink)]">AU05 硬件状态</h3>
               <span
-                v-if="state.device.transportMode === opt.id"
-                class="h-2 w-2 rounded-full"
-                style="background: var(--ui-brand);"
-              />
-            </span>
-          </button>
-        </div>
-      </div>
-    </section>
+                data-testid="hardware-connection-badge"
+                class="status-pill"
+                :class="state.device.connected ? 'status-pill-done' : 'status-pill-todo'"
+              >
+                {{ state.device.connected ? "已连接" : "未连接" }}
+              </span>
+            </div>
 
-    <!-- 2. Device Parameters -->
-    <section class="p-5" data-testid="hardware-settings-panel">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 class="text-[13px] font-medium text-[var(--ui-ink)]">设备参数配置</h3>
-          <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
-            安全写入 · 退出或系统休眠时自动归还离线预设
-          </p>
-        </div>
-        <button
-          type="button"
-          data-testid="hardware-settings-save"
-          class="ui-btn-primary"
-          @click="applySettings"
-        >
-          应用参数
-        </button>
-      </div>
+            <p class="mt-1 text-[11px] text-[var(--ui-muted)] text-pretty">
+              {{ statusSummary }}
+            </p>
 
-      <div class="mt-3.5 grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3">
-        <div>
-          <label for="hw-standby" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">待机超时</label>
-          <MacSelect
-            id="hw-standby"
-            aria-label="待机超时"
-            :model-value="localSettings.standbySec"
-            :options="standbyOptions"
-            @update:model-value="localSettings.standbySec = Number($event)"
-          />
-        </div>
+            <dl class="mt-2.5 divide-y divide-[var(--ui-divider-subtle)] border-y border-[var(--ui-divider-subtle)] text-[11.5px]">
+              <div class="flex items-center justify-between py-1.5">
+                <dt class="text-[var(--ui-muted)]">电量</dt>
+                <dd class="font-mono text-[11px] text-[var(--ui-ink)] tabular-nums">{{ batteryDisplay }}</dd>
+              </div>
+              <div class="flex items-center justify-between py-1.5">
+                <dt class="text-[var(--ui-muted)]">连接模式</dt>
+                <dd class="text-[var(--ui-ink)]">
+                  {{
+                    state.device.transportMode === "virtual"
+                      ? "虚拟模拟器"
+                      : state.device.transportMode === "hardware"
+                        ? "仅实机"
+                        : "自动探测"
+                  }}
+                </dd>
+              </div>
+            </dl>
 
-        <div>
-          <label for="hw-sleep" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">深度休眠</label>
-          <MacSelect
-            id="hw-sleep"
-            aria-label="深度休眠"
-            :model-value="localSettings.sleepSec"
-            :options="sleepOptions"
-            @update:model-value="localSettings.sleepSec = Number($event)"
-          />
-        </div>
-
-        <div>
-          <label for="hw-mic-nr" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">麦克风降噪</label>
-          <MacSelect
-            id="hw-mic-nr"
-            aria-label="麦克风降噪"
-            :model-value="localSettings.micNoiseReduction"
-            :options="micNoiseOptions"
-            @update:model-value="localSettings.micNoiseReduction = Number($event)"
-          />
-        </div>
-
-        <div>
-          <label for="hw-led-mode" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">状态指示灯</label>
-          <MacSelect
-            id="hw-led-mode"
-            aria-label="状态指示灯"
-            :model-value="localSettings.ledMode"
-            :options="ledModeOptions"
-            @update:model-value="localSettings.ledMode = String($event) as LEDMode"
-          />
-        </div>
-
-        <div class="md:col-span-2">
-          <div class="mb-2 flex items-center justify-between">
-            <label for="hw-led-brightness" class="text-[11px] font-medium text-[var(--ui-muted)]">指示灯亮度</label>
-            <span class="font-mono text-[11.5px] text-[var(--ui-ink)] tabular-nums">
-              {{ localSettings.ledBrightness }}%
-            </span>
-          </div>
-          <input
-            id="hw-led-brightness"
-            v-model.number="localSettings.ledBrightness"
-            type="range"
-            min="0"
-            max="100"
-            step="5"
-            class="ui-range"
-          />
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. Experience & Config Backup/Restore -->
-    <section class="p-5" data-testid="experience-config-card">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 class="text-[13px] font-medium text-[var(--ui-ink)]">体验偏好与配置备份</h3>
-          <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
-            导出或恢复所有键位层、语音配置与自定义 AI 应用
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="export-config-btn"
-            class="ui-btn-secondary"
-            @click="handleExportConfig"
-          >
-            导出配置
-          </button>
-          <button
-            type="button"
-            data-testid="import-config-btn"
-            class="ui-btn-secondary"
-            @click="handleOpenImport"
-          >
-            导入配置
-          </button>
-        </div>
-      </div>
-
-      <!-- Hairline-Divided Native macOS Switch Rows -->
-      <div class="mt-3.5 divide-y divide-[var(--ui-line-subtle)] border-y border-[var(--ui-line-subtle)]">
-        <label class="flex cursor-pointer items-center justify-between gap-4 py-2.5">
-          <div>
-            <div class="text-[12px] font-medium text-[var(--ui-ink)]">减少动效</div>
-            <div class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
-              关闭过渡与呼吸动画，优先即时响应
+            <div class="mt-3 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                data-testid="hardware-reconnect-btn"
+                class="ui-btn-primary"
+                @click="emit('reconnect')"
+              >
+                重新连接
+              </button>
+              <button
+                type="button"
+                data-testid="hardware-disconnect-btn"
+                class="ui-btn-secondary"
+                @click="emit('safeDisconnect')"
+              >
+                安全断开
+              </button>
             </div>
           </div>
-          <MacSwitch
-            test-id="reduced-motion-toggle"
-            aria-label="减少动效"
-            :model-value="state.reducedMotion"
-            @update:model-value="emit('setReducedMotion', $event)"
-          />
-        </label>
 
-        <label class="flex cursor-pointer items-center justify-between gap-4 py-2.5">
-          <div>
-            <div class="text-[12px] font-medium text-[var(--ui-ink)]">切换提示浮层</div>
-            <div class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
-              切层或锁定目标时显示轻量提示
-            </div>
-          </div>
-          <MacSwitch
-            test-id="show-hud-toggle"
-            aria-label="切换提示浮层"
-            :model-value="state.showHud"
-            @update:model-value="emit('setShowHud', $event)"
-          />
-        </label>
-      </div>
-
-      <div v-if="configPanelOpen" class="mt-3.5 space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-medium text-[var(--ui-muted)]">
-            配置 JSON 快照（可编辑后点击「应用导入」）
-          </span>
-          <button
-            type="button"
-            class="ui-btn-ghost"
-            @click="configPanelOpen = false"
+          <details
+            class="mt-3 rounded-[6px] bg-[var(--ui-canvas)] px-2.5 py-1.5 text-[11px]"
+            style="box-shadow: inset 0 0 0 1px var(--ui-divider-subtle);"
+            data-testid="hardware-advanced-details"
           >
-            收起
-          </button>
+            <summary class="cursor-pointer select-none font-medium text-[var(--ui-ink-secondary)]">
+              高级 · 硬件诊断信息
+            </summary>
+            <dl class="mt-2 space-y-1 border-t border-[var(--ui-divider-subtle)] pt-1.5 text-[10.5px] tabular-nums">
+              <div class="flex justify-between gap-2">
+                <dt class="text-[var(--ui-muted)]">USB VID / PID</dt>
+                <dd class="font-mono text-[var(--ui-ink)]">{{ state.device.vid }} : {{ state.device.pid }}</dd>
+              </div>
+              <div class="flex justify-between gap-2">
+                <dt class="text-[var(--ui-muted)]">固件 / 硬件</dt>
+                <dd class="font-mono text-[var(--ui-ink)]">
+                  {{ state.device.firmwareVersion }} · {{ state.device.hardwareVersion }}
+                </dd>
+              </div>
+              <div class="flex justify-between gap-2">
+                <dt class="text-[var(--ui-muted)]">序列号</dt>
+                <dd class="font-mono text-[var(--ui-ink)]">{{ state.device.serialNumber }}</dd>
+              </div>
+              <div class="flex justify-between gap-2">
+                <dt class="text-[var(--ui-muted)]">运行环境</dt>
+                <dd class="font-mono text-[var(--ui-ink)]">
+                  {{ state.platform }}/{{ state.arch }} · {{ bridgeMode }}
+                </dd>
+              </div>
+              <div class="flex justify-between gap-2">
+                <dt class="text-[var(--ui-muted)]">Go 版本</dt>
+                <dd class="font-mono text-[var(--ui-ink)]">{{ state.goVersion }}</dd>
+              </div>
+            </dl>
+          </details>
         </div>
-        <textarea
-          v-model="configJsonText"
-          data-testid="config-json-textarea"
-          rows="6"
-          placeholder='粘贴导出的 JSON 配置包，例如 {"version":1,"config":{...},"profiles":[...]}'
-          class="ui-textarea w-full font-mono"
-        />
-        <div class="flex justify-end">
+
+        <!-- Right: Connection Mode Selector -->
+        <div class="ui-group-card p-3.5 min-[580px]:col-span-7">
+          <h3 class="text-[12.5px] font-semibold text-[var(--ui-ink)]">连接方式</h3>
+          <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
+            macOS 原生直连 AU05，无需安装 Ulanzi 官方软件
+          </p>
+
+          <div class="mt-2.5 space-y-1.5" role="radiogroup" aria-label="连接方式">
+            <button
+              v-for="opt in transportOptions"
+              :key="opt.id"
+              type="button"
+              role="radio"
+              :aria-checked="state.device.transportMode === opt.id"
+              :data-testid="`transport-mode-${opt.id}`"
+              class="ui-pressable flex w-full items-center justify-between gap-3 rounded-[6px] px-2.5 py-2 text-left cursor-pointer"
+              :style="{
+                background:
+                  state.device.transportMode === opt.id
+                    ? 'var(--ui-selection)'
+                    : 'var(--ui-canvas)',
+                boxShadow:
+                  state.device.transportMode === opt.id
+                    ? 'var(--ui-ring-brand)'
+                    : 'inset 0 0 0 1px var(--ui-divider-subtle)',
+              }"
+              @click="emit('setTransportMode', opt.id)"
+            >
+              <div class="min-w-0">
+                <div class="text-[12px] font-medium text-[var(--ui-ink)]">{{ opt.label }}</div>
+                <div class="mt-0.5 text-[10.5px] text-[var(--ui-muted)] text-pretty">{{ opt.desc }}</div>
+              </div>
+              <span
+                class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border"
+                :style="{
+                  borderColor: state.device.transportMode === opt.id ? 'var(--ui-brand)' : 'var(--ui-line)',
+                }"
+              >
+                <span
+                  v-if="state.device.transportMode === opt.id"
+                  class="h-2 w-2 rounded-full"
+                  style="background: var(--ui-brand);"
+                />
+              </span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Device Parameters Inset Card -->
+      <section class="ui-group-card p-3.5" data-testid="hardware-settings-panel">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-[12.5px] font-semibold text-[var(--ui-ink)]">设备参数配置</h3>
+            <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
+              安全写入 · 退出或系统休眠时自动归还离线预设
+            </p>
+          </div>
           <button
             type="button"
-            :disabled="importing"
-            data-testid="config-import-submit"
+            data-testid="hardware-settings-save"
             class="ui-btn-primary"
-            @click="handleSubmitImport"
+            @click="applySettings"
           >
-            {{ importing ? "正在导入..." : "应用导入" }}
+            应用参数
           </button>
         </div>
-      </div>
-    </section>
+
+        <div class="mt-3 grid grid-cols-1 gap-2.5 min-[540px]:grid-cols-2">
+          <div>
+            <label for="hw-standby" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">待机超时</label>
+            <MacSelect
+              id="hw-standby"
+              aria-label="待机超时"
+              :model-value="localSettings.standbySec"
+              :options="standbyOptions"
+              @update:model-value="localSettings.standbySec = Number($event)"
+            />
+          </div>
+
+          <div>
+            <label for="hw-sleep" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">深度休眠</label>
+            <MacSelect
+              id="hw-sleep"
+              aria-label="深度休眠"
+              :model-value="localSettings.sleepSec"
+              :options="sleepOptions"
+              @update:model-value="localSettings.sleepSec = Number($event)"
+            />
+          </div>
+
+          <div>
+            <label for="hw-mic-nr" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">麦克风降噪</label>
+            <MacSelect
+              id="hw-mic-nr"
+              aria-label="麦克风降噪"
+              :model-value="localSettings.micNoiseReduction"
+              :options="micNoiseOptions"
+              @update:model-value="localSettings.micNoiseReduction = Number($event)"
+            />
+          </div>
+
+          <div>
+            <label for="hw-led-mode" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">状态指示灯</label>
+            <MacSelect
+              id="hw-led-mode"
+              aria-label="状态指示灯"
+              :model-value="localSettings.ledMode"
+              :options="ledModeOptions"
+              @update:model-value="localSettings.ledMode = String($event) as LEDMode"
+            />
+          </div>
+
+          <div class="min-[540px]:col-span-2">
+            <div class="mb-1.5 flex items-center justify-between">
+              <label for="hw-led-brightness" class="text-[11px] font-medium text-[var(--ui-muted)]">指示灯亮度</label>
+              <span class="font-mono text-[11px] text-[var(--ui-ink)] tabular-nums">
+                {{ localSettings.ledBrightness }}%
+              </span>
+            </div>
+            <input
+              id="hw-led-brightness"
+              v-model.number="localSettings.ledBrightness"
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              class="ui-range"
+            />
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Experience & Config Backup Inset Card -->
+      <section class="ui-group-card p-3.5" data-testid="experience-config-card">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-[12.5px] font-semibold text-[var(--ui-ink)]">体验偏好与配置备份</h3>
+            <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
+              导出或恢复所有键位层、语音配置与自定义 AI 应用
+            </p>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              data-testid="export-config-btn"
+              class="ui-btn-secondary"
+              @click="handleExportConfig"
+            >
+              <Transition name="icon-morph" mode="out-in">
+                <svg
+                  v-if="exportedCopied"
+                  key="check"
+                  class="h-3 w-3 shrink-0"
+                  style="color: var(--ui-done);"
+                  viewBox="0 0 12 12"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M2.5 6.3L4.9 8.7L9.5 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <svg
+                  v-else
+                  key="export"
+                  class="h-3 w-3 shrink-0 opacity-75"
+                  viewBox="0 0 14 14"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M7 2.25V8.75M7 2.25L4.5 4.75M7 2.25L9.5 4.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
+                  <path d="M2.5 9.25V10.75C2.5 11.3 2.95 11.75 3.5 11.75H10.5C11.05 11.75 11.5 11.3 11.5 10.75V9.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+                </svg>
+              </Transition>
+              <span>{{ exportedCopied ? "已导出复制" : "导出配置" }}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="import-config-btn"
+              class="ui-btn-secondary"
+              @click="handleOpenImport"
+            >
+              导入配置
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-2.5 divide-y divide-[var(--ui-divider-subtle)] border-t border-[var(--ui-divider-subtle)]">
+          <label class="flex cursor-pointer items-center justify-between gap-4 py-2">
+            <div>
+              <div class="text-[12px] font-medium text-[var(--ui-ink)]">减少动效</div>
+              <div class="mt-0.5 text-[10.5px] text-[var(--ui-muted)]">
+                关闭过渡与呼吸动画，优先即时响应
+              </div>
+            </div>
+            <MacSwitch
+              test-id="reduced-motion-toggle"
+              aria-label="减少动效"
+              :model-value="state.reducedMotion"
+              @update:model-value="emit('setReducedMotion', $event)"
+            />
+          </label>
+
+          <label class="flex cursor-pointer items-center justify-between gap-4 py-2">
+            <div>
+              <div class="text-[12px] font-medium text-[var(--ui-ink)]">切换提示浮层</div>
+              <div class="mt-0.5 text-[10.5px] text-[var(--ui-muted)]">
+                切层或锁定目标时显示轻量提示
+              </div>
+            </div>
+            <MacSwitch
+              test-id="show-hud-toggle"
+              aria-label="切换提示浮层"
+              :model-value="state.showHud"
+              @update:model-value="emit('setShowHud', $event)"
+            />
+          </label>
+        </div>
+
+        <div v-if="configPanelOpen" class="mt-2.5 space-y-2 border-t border-[var(--ui-divider-subtle)] pt-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-medium text-[var(--ui-muted)]">
+              配置 JSON 快照（可编辑后点击「应用导入」）
+            </span>
+            <button
+              type="button"
+              class="ui-btn-ghost"
+              @click="configPanelOpen = false"
+            >
+              收起
+            </button>
+          </div>
+          <textarea
+            v-model="configJsonText"
+            data-testid="config-json-textarea"
+            rows="5"
+            placeholder='粘贴导出的 JSON 配置包，例如 {"version":1,"config":{...},"profiles":[...]}'
+            class="ui-textarea w-full font-mono"
+          />
+          <div class="flex justify-end">
+            <button
+              type="button"
+              :disabled="importing"
+              data-testid="config-import-submit"
+              class="ui-btn-primary"
+              @click="handleSubmitImport"
+            >
+              {{ importing ? "正在导入..." : "应用导入" }}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>

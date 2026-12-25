@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { studioBridge } from "./lib/bridge";
-import { formatSidebarBattery, shouldApplyRevision } from "./lib/studioHelpers";
+import {
+  formatCompactDeviceBadge,
+  formatDeviceStatusPill,
+  formatSidebarBattery,
+  shouldApplyRevision,
+} from "./lib/studioHelpers";
 import {
   getStatusMeta,
   type ActionID,
@@ -75,10 +80,16 @@ watch(
 );
 
 watch(
-  () => state.value?.reducedMotion ?? false,
+  () => state.value?.reducedMotion,
   (reduced) => {
+    if (typeof reduced !== "boolean") return;
     if (typeof document !== "undefined") {
       document.documentElement.dataset.reducedMotion = reduced ? "true" : "false";
+    }
+    try {
+      localStorage.setItem("vibe-key-reduced-motion", reduced ? "true" : "false");
+    } catch {
+      // ignore storage errors
     }
   },
   { immediate: true }
@@ -93,8 +104,31 @@ const activeTarget = computed(() => {
   );
 });
 
+const sortedSidebarTargets = computed(() => {
+  if (!state.value) return [];
+  const activeId = state.value.activeTargetId;
+  return [...state.value.targets].sort((a, b) => {
+    if (a.id === activeId) return -1;
+    if (b.id === activeId) return 1;
+    if (a.running !== b.running) return a.running ? -1 : 1;
+    return 0;
+  });
+});
+
+const runningTargetCount = computed(
+  () => state.value?.targets.filter((t) => t.running).length ?? 0
+);
+
 const sidebarBatteryLabel = computed(() =>
   state.value?.device ? formatSidebarBattery(state.value.device) : "—"
+);
+
+const topbarDeviceBadge = computed(() =>
+  state.value?.device ? formatCompactDeviceBadge(state.value.device) : "未连接"
+);
+
+const topbarDeviceTitle = computed(() =>
+  state.value?.device ? formatDeviceStatusPill(state.value.device) : "未连接"
 );
 
 const navItems: { id: TabID; label: string; testId: string }[] = [
@@ -214,6 +248,13 @@ function toggleQuickTransport() {
   );
 }
 
+function selectSidebarTarget(targetId: string, name: string) {
+  runUpdate(
+    () => studioBridge.setActiveTarget(targetId, state.value?.routingMode === "locked"),
+    `当前目标：${name}`
+  );
+}
+
 function selectTheme(mode: ThemeMode) {
   runUpdate(() => studioBridge.setTheme(mode));
 }
@@ -242,18 +283,18 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-col overflow-hidden bg-[var(--ui-paper)] text-[var(--ui-ink)]">
-    <!-- Native Compact macOS Titlebar (38px, pl-[86px] cleanly clears red/yellow/green traffic lights) -->
+  <!-- Fixed inset-0 root immunizes macOS WKWebView against rubber-band overscroll shifting header -->
+  <div class="fixed inset-0 flex flex-col overflow-hidden bg-[var(--ui-canvas)] text-[var(--ui-ink)]">
+    <!-- Compact Native macOS Titlebar (38px, pl-[78px] clears traffic lights, zero redundant backdrop-blur) -->
     <header
-      class="macos-drag flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-line)] pl-[86px] pr-3.5 backdrop-blur-md"
-      style="background: var(--ui-topbar);"
+      class="macos-drag flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-divider)] bg-[var(--ui-topbar)] pl-[78px] pr-3"
       data-testid="top-status-bar"
     >
       <div class="macos-no-drag flex min-w-0 items-center gap-2">
         <div class="flex min-w-0 items-center gap-1.5">
           <span
             v-if="activeTarget"
-            class="h-2 w-2 shrink-0 rounded-full"
+            class="h-[7px] w-[7px] shrink-0 rounded-full"
             :style="{ backgroundColor: activeTarget.accentColor }"
           />
           <span class="truncate text-[12.5px] font-medium text-[var(--ui-ink)]" data-testid="active-target-name">
@@ -291,13 +332,12 @@ onUnmounted(() => {
       </div>
 
       <div v-if="state" class="macos-no-drag flex shrink-0 items-center gap-1.5">
-        <!-- Single Quiet Interactive Accessibility Pill (Replaces stacked top banners) -->
         <button
           v-if="!state.permissions.accessibility"
           type="button"
           data-testid="topbar-accessibility-pill"
           title="点击请求「辅助功能」权限，以向 AI 助手发送快捷键与豆包右 Option"
-          class="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-[var(--ui-warn-border)] bg-[var(--ui-card-waiting)] px-2 text-[11px] font-medium text-[var(--ui-waiting)] transition-opacity hover:opacity-90 cursor-pointer"
+          class="ui-pressable inline-flex h-[22px] items-center gap-1.5 rounded-[6px] border border-[var(--ui-warn-border)] bg-[var(--ui-card-waiting)] px-2 text-[11px] font-medium text-[var(--ui-waiting)] cursor-pointer"
           @click="runUpdate(() => studioBridge.requestAccessibility(), '已请求辅助功能授权')"
         >
           <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
@@ -307,34 +347,29 @@ onUnmounted(() => {
         <button
           type="button"
           data-testid="transport-quick-toggle"
-          class="ui-btn-compact"
+          :title="`${topbarDeviceTitle}（点击切换模拟器 / 自动实机）`"
+          class="ui-btn-compact tabular-nums"
           @click="toggleQuickTransport"
         >
           <span
             class="h-1.5 w-1.5 rounded-full"
             :class="state.device.connected ? 'status-dot-done' : 'status-dot-todo'"
           />
-          {{
-            state.device.transportMode === "virtual"
-              ? "模拟模式"
-              : state.device.connected
-                ? "AU05 实机"
-                : "未连接"
-          }}
+          <span>{{ topbarDeviceBadge }}</span>
         </button>
       </div>
     </header>
 
-    <!-- Main Edge-to-Edge Split: Compact 188px Frosted Sidebar (Zero Bottom Clipping) + Studio Workspace -->
+    <!-- Main Split: Compact 160px Source-List Sidebar + Jewel Workspace -->
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <aside class="flex h-full min-h-0 w-[188px] shrink-0 flex-col border-r border-[var(--ui-line)] bg-[var(--ui-sidebar)] p-2">
-        <nav class="relative min-h-0 flex-1 overflow-y-auto" aria-label="主导航">
-          <!-- Silky Sliding Active Indicator Pill -->
+      <aside class="flex h-full min-h-0 w-[160px] shrink-0 flex-col border-r border-[var(--ui-divider)] bg-[var(--ui-sidebar)] p-2">
+        <!-- 1. Primary Navigation (GPU-Gliding Active Pill, Zero Weight Shift) -->
+        <nav class="relative shrink-0" aria-label="主导航">
           <span
-            class="pointer-events-none absolute left-0 right-0 top-0 h-[30px] rounded-[6px] bg-[var(--ui-selection)]"
+            class="pointer-events-none absolute left-0 right-0 top-0 h-[26px] rounded-[6px] bg-[var(--ui-selection)]"
             :style="{
-              transform: `translateY(${activeNavIndex * 32}px)`,
-              transition: 'transform 0.24s var(--motion-ease)',
+              transform: `translate3d(0, ${activeNavIndex * 28}px, 0)`,
+              transition: 'transform var(--dur-base) var(--ease-out-quint)',
               boxShadow: 'var(--ui-specular)',
             }"
             aria-hidden="true"
@@ -347,15 +382,14 @@ onUnmounted(() => {
               type="button"
               :data-testid="item.testId"
               :aria-current="activeTab === item.id ? 'page' : undefined"
-              class="flex h-[30px] w-full items-center gap-2 rounded-[6px] px-2.5 text-left text-[12px] transition-colors"
+              class="ui-pressable flex h-[26px] w-full items-center gap-2 rounded-[6px] pl-2 pr-2.5 text-left text-[12px] font-medium cursor-pointer"
               :class="
                 activeTab === item.id
-                  ? 'font-medium text-[var(--ui-brand)]'
+                  ? 'text-[var(--ui-brand)]'
                   : 'text-[var(--ui-ink-secondary)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-ink)]'
               "
               @click="activeTab = item.id"
             >
-              <!-- Crisp 14px monochrome nav glyphs -->
               <svg
                 v-if="item.id === 'deck'"
                 class="h-3.5 w-3.5 shrink-0 opacity-85"
@@ -404,16 +438,62 @@ onUnmounted(() => {
           </div>
         </nav>
 
-        <!-- Pinned Sidebar Footer (shrink-0 guarantees zero bottom clipping) -->
-        <div class="shrink-0 space-y-2 border-t border-[var(--ui-line)] pt-2.5">
-          <div class="seg-track h-7 grid-cols-3" role="radiogroup" aria-label="界面主题">
-            <span
-              class="seg-thumb"
-              :style="{
-                width: 'calc(33.333% - 1.5px)',
-                transform: `translateX(${themeIndex * 100}%)`,
-              }"
-            />
+        <!-- 2. Middle Live Section: Quick Target Switcher (Eliminates 65% Sidebar Dead Void!) -->
+        <div
+          v-if="state"
+          class="mt-2.5 flex min-h-0 flex-1 flex-col border-t border-[var(--ui-divider-subtle)] pt-2"
+          data-testid="sidebar-target-list"
+        >
+          <div class="mb-1 flex items-center justify-between px-1.5 text-[10.5px] font-medium text-[var(--ui-muted)]">
+            <span>目标切换</span>
+            <span class="tabular-nums">{{ runningTargetCount }}/{{ state.targets.length }}</span>
+          </div>
+
+          <div class="min-h-0 flex-1 space-y-[1px] overflow-y-auto pr-0.5">
+            <button
+              v-for="target in sortedSidebarTargets"
+              :key="target.id"
+              type="button"
+              :title="`${target.name} · ${getStatusMeta(target.status).label}`"
+              class="ui-pressable flex h-[24px] w-full items-center justify-between gap-1.5 rounded-[5px] px-1.5 text-left text-[11.5px] font-medium cursor-pointer"
+              :class="
+                state.activeTargetId === target.id
+                  ? 'bg-[var(--ui-hover)] text-[var(--ui-ink)]'
+                  : 'text-[var(--ui-muted)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-ink)]'
+              "
+              @click="selectSidebarTarget(target.id, target.name)"
+            >
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="getStatusMeta(target.status).dotClass"
+                />
+                <span class="truncate">{{ target.name }}</span>
+              </span>
+
+              <svg
+                v-if="state.activeTargetId === target.id && state.routingMode === 'locked'"
+                class="h-2.5 w-2.5 shrink-0 text-[var(--ui-brand)]"
+                viewBox="0 0 12 12"
+                fill="none"
+                aria-label="已锁定"
+              >
+                <rect x="2.5" y="5.5" width="7" height="5" rx="1.2" stroke="currentColor" stroke-width="1.2" />
+                <path d="M4 5.5V4a2 2 0 1 1 4 0v1.5" stroke="currentColor" stroke-width="1.2" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. Pinned Compact Footer (Zero Bottom Clipping) -->
+        <div class="mt-1.5 shrink-0 space-y-1.5 border-t border-[var(--ui-divider-subtle)] pt-2">
+          <div
+            class="seg-track h-6"
+            role="radiogroup"
+            aria-label="界面主题"
+            :style="{ '--seg-count': 3, '--seg-index': themeIndex }"
+          >
+            <span class="seg-thumb" />
             <button
               v-for="opt in themeOptions"
               :key="opt.id"
@@ -421,19 +501,15 @@ onUnmounted(() => {
               role="radio"
               :aria-checked="themeMode === opt.id"
               :data-testid="opt.testId"
-              class="relative z-10 flex items-center justify-center rounded-[4px] text-[11px] transition-colors"
-              :class="
-                themeMode === opt.id
-                  ? 'font-medium text-[var(--ui-ink)]'
-                  : 'text-[var(--ui-muted)] hover:text-[var(--ui-ink)]'
-              "
+              class="seg-btn text-[10.5px]"
+              :class="themeMode === opt.id ? 'is-active' : ''"
               @click="selectTheme(opt.id)"
             >
               {{ opt.label }}
             </button>
           </div>
 
-          <div v-if="state" class="space-y-1 px-1 text-[11px] text-[var(--ui-muted)] tabular-nums">
+          <div v-if="state" class="space-y-0.5 px-1 text-[10.5px] text-[var(--ui-muted)] tabular-nums">
             <div class="flex items-center justify-between">
               <span>AU05</span>
               <span class="text-[var(--ui-ink-secondary)]" data-testid="sidebar-battery">
@@ -446,22 +522,22 @@ onUnmounted(() => {
                 {{ state.permissions.accessibility ? "已就绪" : "待授权" }}
               </span>
             </div>
-            <div class="pt-0.5 font-mono text-[10px] opacity-75" data-testid="sidebar-version">
+            <div class="font-mono text-[10px] opacity-75" data-testid="sidebar-version">
               v{{ state.appVersion.replace(/^v/, "") }}
             </div>
           </div>
         </div>
       </aside>
 
-      <!-- Edge-to-Edge Studio Workspace -->
-      <main class="min-w-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--ui-paper)]">
+      <!-- Main Workspace (Deck owns zero-scroll h-full; other views own internal scroller) -->
+      <main class="min-w-0 min-h-0 flex-1 overflow-hidden bg-[var(--ui-canvas)]">
         <div
           v-if="!state"
           class="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center"
         >
           <template v-if="loadError">
             <p class="text-[12.5px] font-medium text-[var(--ui-ink)]">无法连接到 Vibe Key 后台服务</p>
-            <p class="max-w-sm text-[11px] text-[var(--ui-muted)]">{{ loadError }}</p>
+            <p class="max-w-sm text-[11px] text-[var(--ui-muted)] text-pretty">{{ loadError }}</p>
             <button
               type="button"
               data-testid="retry-load-btn"
@@ -530,15 +606,15 @@ onUnmounted(() => {
       </main>
     </div>
 
-    <!-- Quiet Weave Toast -->
+    <!-- Bottom-Right Origin-Aware Toast -->
     <Transition name="toast-pop">
       <div
         v-if="toast"
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="pointer-events-none fixed bottom-3.5 right-3.5 z-50 rounded-[8px] border border-[var(--ui-line)] bg-[var(--ui-paper)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--ui-ink)]"
-        style="box-shadow: var(--ui-shadow-menu), var(--ui-specular);"
+        class="pointer-events-none fixed bottom-3 right-3 z-50 rounded-[8px] bg-[var(--ui-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--ui-ink)]"
+        style="box-shadow: var(--ui-shadow-menu); transform-origin: bottom right;"
       >
         {{ toast }}
       </div>
