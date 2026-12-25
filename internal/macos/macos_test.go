@@ -126,14 +126,14 @@ func TestParseHoldKeySoloModifiersAndCombos(t *testing.T) {
 			name:     "combo ctrl+opt+space",
 			keys:     []string{"ctrl", "opt", "space"},
 			wantCode: 0x31,
-			wantMask: FlagControl | FlagAlternate,
+			wantMask: FlagControl | DeviceMaskLeftCtrl | FlagAlternate | DeviceMaskLeftOpt,
 			wantSolo: false,
 		},
 		{
 			name:     "function key f18",
 			keys:     []string{"f18"},
 			wantCode: 0x4F,
-			wantMask: 0,
+			wantMask: FlagSecondaryFn,
 			wantSolo: false,
 		},
 		{
@@ -191,37 +191,49 @@ func TestParseShortcut(t *testing.T) {
 			name:      "antigravity voice ctrl+m",
 			keys:      []string{"ctrl", "m"},
 			wantCode:  0x2E,
-			wantFlags: FlagControl,
+			wantFlags: FlagControl | DeviceMaskLeftCtrl,
 		},
 		{
 			name:      "codex new chat cmd+shift+o",
 			keys:      []string{"cmd", "shift", "o"},
 			wantCode:  0x1F,
-			wantFlags: FlagCommand | FlagShift,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd | FlagShift | DeviceMaskLeftShift,
 		},
 		{
 			name:      "combined string syntax",
 			keys:      []string{"cmd+shift+p"},
 			wantCode:  0x23,
-			wantFlags: FlagCommand | FlagShift,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd | FlagShift | DeviceMaskLeftShift,
 		},
 		{
 			name:      "approve opt+return",
 			keys:      []string{"opt", "return"},
 			wantCode:  0x24,
-			wantFlags: FlagAlternate,
+			wantFlags: FlagAlternate | DeviceMaskLeftOpt,
 		},
 		{
 			name:      "prev session cmd+shift+[",
 			keys:      []string{"cmd", "shift", "["},
 			wantCode:  0x21,
-			wantFlags: FlagCommand | FlagShift,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd | FlagShift | DeviceMaskLeftShift,
 		},
 		{
-			name:      "function key f5",
+			name:      "arrow shortcut opt+up carries NumericPad and SecondaryFn",
+			keys:      []string{"opt", "up"},
+			wantCode:  0x7E,
+			wantFlags: FlagAlternate | DeviceMaskLeftOpt | FlagNumericPad | FlagSecondaryFn,
+		},
+		{
+			name:      "nav shortcut cmd+pageup carries SecondaryFn",
+			keys:      []string{"cmd", "pageup"},
+			wantCode:  0x74,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd | FlagSecondaryFn,
+		},
+		{
+			name:      "function key f5 carries SecondaryFn",
 			keys:      []string{"f5"},
 			wantCode:  0x60,
-			wantFlags: 0,
+			wantFlags: FlagSecondaryFn,
 		},
 		{
 			name:          "dictation double-tap fn",
@@ -234,19 +246,19 @@ func TestParseShortcut(t *testing.T) {
 			name:      "zoom in cmd++",
 			keys:      []string{"cmd++"},
 			wantCode:  0x18,
-			wantFlags: FlagCommand,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd,
 		},
 		{
 			name:      "zoom out cmd + -",
 			keys:      []string{"cmd + -"},
 			wantCode:  0x1B,
-			wantFlags: FlagCommand,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd,
 		},
 		{
 			name:      "trailing space cmd+ ",
 			keys:      []string{"cmd+ "},
 			wantCode:  0x31,
-			wantFlags: FlagCommand,
+			wantFlags: FlagCommand | DeviceMaskLeftCmd,
 		},
 		{
 			name:          "double-tap escape",
@@ -493,7 +505,7 @@ func TestRound2CBlockedURLSchemesAndTrailingSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseShortcut([\"cmd+ \"]): %v", err)
 	}
-	if sc.KeyCode != 0x31 || sc.Flags != FlagCommand {
-		t.Fatalf("ParseShortcut([\"cmd+ \"]) = %+v, want space+cmd", sc)
+	if sc.KeyCode != 0x31 || sc.Flags != (FlagCommand|DeviceMaskLeftCmd) {
+		t.Fatalf("ParseShortcut([\"cmd+ \"]) = %+v, want space+cmd(left)", sc)
 	}
 }

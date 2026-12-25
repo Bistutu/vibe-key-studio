@@ -127,6 +127,24 @@ const actionSelectOptions = computed<MacSelectOption[]>(() =>
   }))
 );
 
+const knobDoublePressOptions = computed<MacSelectOption[]>(() => [
+  { value: "none", label: "无（单按零延迟）" },
+  ...actionSelectOptions.value,
+]);
+
+const normalizedKnobDoublePress = computed<string>(() => {
+  const raw = currentLayer.value.knob.doublePress;
+  return raw && raw !== "none" ? raw : "none";
+});
+
+const hasKnobDoublePress = computed(() => normalizedKnobDoublePress.value !== "none");
+
+const knobDoublePressShortLabel = computed(() => {
+  const val = normalizedKnobDoublePress.value;
+  if (val === "none") return "";
+  return ACTION_BY_ID[val as ActionID]?.shortLabel ?? val;
+});
+
 const targetOverrideOptions = computed<MacSelectOption[]>(() => [
   { value: "", label: "跟随当前激活目标" },
   ...props.state.targets.map((t) => ({
@@ -193,9 +211,13 @@ function updateKeyField(field: "short" | "long" | "targetOverride", value: strin
   flashSaved();
 }
 
-function updateKnobField(field: "cw" | "ccw" | "press" | "longPress", value: string) {
+function updateKnobField(field: "cw" | "ccw" | "press" | "doublePress" | "longPress", value: string) {
   const next = cloneLayer();
-  next.knob[field] = value as ActionID;
+  if (field === "doublePress") {
+    next.knob.doublePress = value === "none" ? "none" : (value as ActionID);
+  } else {
+    next.knob[field] = value as ActionID;
+  }
   emit("updateLayer", next);
   flashSaved();
 }
@@ -300,6 +322,22 @@ function onPreviewKnobPress() {
   flashPreview(formatVirtualPreview({ kind: "knob_press", label, targetName: props.activeTarget?.name }));
 }
 
+function previewKnobDouble() {
+  selectedSlot.value = "knob";
+  virtualKnobPressed.value = true;
+  if (pressTimer) clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => {
+    virtualKnobPressed.value = false;
+  }, 180);
+  flashPreview(
+    formatVirtualPreview({
+      kind: "knob_double",
+      label: knobDoublePressShortLabel.value,
+      targetName: props.activeTarget?.name,
+    })
+  );
+}
+
 function onPreviewKnobRotate(dir: "cw" | "ccw") {
   selectedSlot.value = "knob";
   knobAngle.value += dir === "cw" ? 32 : -32;
@@ -335,10 +373,14 @@ function onRealTestPTTUp() {
 
 const activeSlotLegend = computed(() => {
   if (selectedSlot.value === "knob") {
-    return [
+    const parts = [
       `顺时针 ${ACTION_BY_ID[currentLayer.value.knob.cw]?.shortLabel ?? currentLayer.value.knob.cw}`,
       `逆时针 ${ACTION_BY_ID[currentLayer.value.knob.ccw]?.shortLabel ?? currentLayer.value.knob.ccw}`,
-    ].join(" · ");
+    ];
+    if (knobDoublePressShortLabel.value) {
+      parts.push(`双击 ${knobDoublePressShortLabel.value}`);
+    }
+    return parts.join(" · ");
   }
   const idx = selectedKeyIndex.value ?? 0;
   return previews.value[idx]?.sublabel || "";
@@ -482,6 +524,15 @@ const activeSlotLegend = computed(() => {
               <span class="truncate whitespace-nowrap text-[11.5px] font-medium text-[var(--p-text)]">
                 {{ ACTION_BY_ID[currentLayer.knob.press]?.shortLabel ?? currentLayer.knob.press }}
               </span>
+              <button
+                v-if="hasKnobDoublePress"
+                type="button"
+                data-testid="deck-knob-double"
+                class="ui-pressable truncate text-left text-[10px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
+                @click.stop="previewKnobDouble"
+              >
+                双击 · {{ knobDoublePressShortLabel }}
+              </button>
             </div>
 
             <!-- K1..K3 Callout Chips -->
@@ -856,6 +907,20 @@ const activeSlotLegend = computed(() => {
 
               <div class="meso-row-compact">
                 <div>
+                  <div class="meso-row-title">旋钮双击</div>
+                  <div class="meso-row-sub">连续快速按两下旋钮触发（选“无”则单按零延迟）</div>
+                </div>
+                <MacSelect
+                  test-id="knob-double-press-select"
+                  aria-label="旋钮双击动作"
+                  :model-value="normalizedKnobDoublePress"
+                  :options="knobDoublePressOptions"
+                  @update:model-value="updateKnobField('doublePress', String($event))"
+                />
+              </div>
+
+              <div class="meso-row-compact">
+                <div>
                   <div class="meso-row-title">长按旋钮</div>
                   <div class="meso-row-sub">默认用于循环切换功能层</div>
                 </div>
@@ -870,8 +935,8 @@ const activeSlotLegend = computed(() => {
             </div>
 
             <div class="meso-group">
-              <div class="meso-row-compact">
-                <div>
+              <div class="meso-row-compact flex-wrap">
+                <div class="min-w-0">
                   <div class="meso-row-title">实机触发测试</div>
                   <div class="meso-row-sub">在 {{ activeTarget?.name ?? "当前目标" }} 验证旋钮动作</div>
                 </div>
@@ -891,6 +956,15 @@ const activeSlotLegend = computed(() => {
                     @click="emit('triggerControl', 3, 'short_press')"
                   >
                     按下
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="inspector-test-knob-double"
+                    :disabled="!hasKnobDoublePress"
+                    class="ui-btn-secondary"
+                    @click="emit('triggerControl', 3, 'double_press')"
+                  >
+                    双击
                   </button>
                   <button
                     type="button"

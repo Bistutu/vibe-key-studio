@@ -171,3 +171,35 @@ func CanonicalActionCatalog() []ActionMeta {
 		{ID: ActionPrevLayer, Label: "上一层 Keymap", Category: "system"},
 	}
 }
+
+// ScrollStepsFromParams extracts the coalesced rotary step multiplier from action params (clamped to [1, 12]).
+func ScrollStepsFromParams(params map[string]any) int {
+	if params == nil {
+		return 1
+	}
+	steps := 1
+	switch v := params["steps"].(type) {
+	case int:
+		steps = v
+	case int64:
+		steps = int(v)
+	case float64:
+		steps = int(v)
+	}
+	if steps < 1 {
+		return 1
+	}
+	if steps > 12 {
+		return 12
+	}
+	return steps
+}
+
+// SkipActivateFromParams reports whether the caller requested skipping target activation (e.g. fast scroll ticks).
+func SkipActivateFromParams(params map[string]any) bool {
+	if params == nil {
+		return false
+	}
+	b, _ := params["skipActivate"].(bool)
+	return b
+}

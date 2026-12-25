@@ -498,7 +498,7 @@ func TestFocusInputHintsAndExecution(t *testing.T) {
 	expectedHints := map[string][]string{
 		"cursor":         {"cmd", "l"},
 		"windsurf":       {"cmd", "l"},
-		"zed":            {"ctrl", "shift", "a"},
+		"zed":            {"cmd", "\\"},
 		"claude-desktop": nil,
 		"t3-code":        nil,
 		"claude-code":    nil,
@@ -1172,5 +1172,95 @@ func TestTargetManagerDisabledTargetsAndLastNonTargetApp(t *testing.T) {
 	}
 	if !sawCursor || !sawZed {
 		t.Fatalf("expected cursor and zed in ListTargets")
+	}
+}
+
+func TestBuiltinShortcutsPrevNextSessionAndScrollSteps(t *testing.T) {
+	ctx := context.Background()
+	mock := macos.NewMockExecutor()
+	mock.Running["claude"] = true
+	mock.Running["opencode"] = true
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	// Verify updated shortcuts on Cursor, Windsurf, and Zed.
+	checkActionKeys := func(targetID string, action ActionID, want []string) {
+		t.Helper()
+		a, ok := mgr.Get(targetID)
+		if !ok {
+			t.Fatalf("missing target %q", targetID)
+		}
+		pp, ok := a.(ProfileProvider)
+		if !ok {
+			t.Fatalf("target %q does not implement ProfileProvider", targetID)
+		}
+		spec := pp.ProfileSpec()
+		act, exists := spec.Actions[string(action)]
+		if !exists {
+			t.Fatalf("target %q missing action %q", targetID, action)
+		}
+		if len(act.Keys) != len(want) {
+			t.Fatalf("target %q %s keys = %v, want %v", targetID, action, act.Keys, want)
+		}
+		for i := range want {
+			if act.Keys[i] != want[i] {
+				t.Fatalf("target %q %s key[%d] = %q, want %q", targetID, action, i, act.Keys[i], want[i])
+			}
+		}
+	}
+
+	checkActionKeys("cursor", ActionNewChat, []string{"cmd", "shift", "l"})
+	checkActionKeys("windsurf", ActionSend, []string{"return"})
+	checkActionKeys("windsurf", ActionNewChat, []string{"cmd", "shift", "l"})
+	checkActionKeys("zed", ActionFocusInput, []string{"cmd", "\\"})
+	checkActionKeys("zed", ActionQuickSwitcher, []string{"cmd", "\\"})
+
+	// Every built-in declarative preset must execute prev_session and next_session without errors.
+	for _, id := range []string{"claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"} {
+		a, ok := mgr.Get(id)
+		if !ok {
+			t.Fatalf("missing builtin target %q", id)
+		}
+		for _, act := range []ActionID{ActionPrevSession, ActionNextSession} {
+			if err := a.ExecuteAction(ctx, act, nil); err != nil {
+				t.Fatalf("target %q failed %s: %v", id, act, err)
+			}
+		}
+	}
+
+	// Custom profile with empty Actions falls back cleanly for prev_session/next_session.
+	custom := NewProfileAdapter(config.ProfileSpec{
+		Version: 1,
+		ID:      "custom-editor",
+		Name:    "Custom Editor",
+		Match:   config.MatchRule{BundleIDs: []string{"com.example.editor"}},
+		Actions: map[string]config.ActionSpec{"focus": {Type: "activate"}},
+	}, "custom", AdapterCaps{}, mock)
+	for _, act := range []ActionID{ActionPrevSession, ActionNextSession} {
+		if err := custom.ExecuteAction(ctx, act, nil); err != nil {
+			t.Fatalf("custom fallback failed %s: %v", act, err)
+		}
+	}
+
+	// Scroll step batching multiplies DeltaY and honors skipActivate=true.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"}
+	mock.ResetCalls()
+	cursor, _ := mgr.Get("cursor")
+	if err := cursor.ExecuteAction(ctx, ActionScrollDown, map[string]any{"steps": 4, "skipActivate": true}); err != nil {
+		t.Fatalf("cursor scroll with steps: %v", err)
+	}
+	var scrollDelta int
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("expected skipActivate=true to skip ActivateApp on scroll, got %+v", mock.RecordedCalls())
+		}
+		if c.Method == "SendScroll" && len(c.Args) > 0 {
+			if d, ok := c.Args[0].(int); ok {
+				scrollDelta = d
+			}
+		}
+	}
+	if scrollDelta != -16 {
+		t.Fatalf("expected batched scroll delta -16 (-4 * 4), got %d", scrollDelta)
 	}
 }

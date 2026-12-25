@@ -134,6 +134,7 @@ export interface KnobView {
   cw: string;
   ccw: string;
   press: string;
+  doublePress?: string;
   longPress: string;
 }
 

@@ -130,7 +130,8 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 		},
 		Actions: map[string]config.ActionSpec{
 			string(targets.ActionFocus):          {Type: "activate"},
-			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"ctrl", "shift", "v"}},
+			string(targets.ActionFocusInput):     {Type: "shortcut", Keys: []string{"shift", "escape"}},
+			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"cmd", "shift", "d"}},
 			string(targets.ActionDictation):      {Type: "dictation"},
 			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
 			string(targets.ActionApprove):        {Type: "shortcut", Keys: []string{"return"}},
@@ -138,15 +139,14 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"escape"}},
 			string(targets.ActionNewChat):        {Type: "shortcut", Keys: []string{"cmd", "shift", "o"}},
 			string(targets.ActionQuickSwitcher):  {Type: "shortcut", Keys: []string{"cmd", "k"}},
-			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-			string(targets.ActionNextSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
+			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"cmd", "opt", "["}},
+			string(targets.ActionNextSession):    {Type: "shortcut", Keys: []string{"cmd", "opt", "]"}},
 			string(targets.ActionScrollUp):       {Type: "scroll", DeltaY: 3},
 			string(targets.ActionScrollDown):     {Type: "scroll", DeltaY: -3},
-			string(targets.ActionToggleSidebar):  {Type: "shortcut", Keys: []string{"cmd", "b"}},
+			string(targets.ActionToggleSidebar):  {Type: "shortcut", Keys: []string{"cmd", "shift", "s"}},
 			string(targets.ActionToggleTerminal): {Type: "shortcut", Keys: []string{"cmd", "j"}},
 			string(targets.ActionCommandPalette): {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
 			string(targets.ActionToggleMode):     {Type: "shortcut", Keys: []string{"shift", "tab"}},
-			string(targets.ActionToggleDiff):     {Type: "shortcut", Keys: []string{"cmd", "d"}},
 		},
 	}
 }
@@ -179,10 +179,9 @@ func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
 }
 
 // FocusInputShortcut implements targets.FocusInputHintProvider.
-// Returns nil so Tier 0 (already focused) + Tier 2 (Electron AXUIElement bottom AXTextArea)
-// handle Codex Desktop cleanly.
+// Verified in ChatGPT.app (com.openai.codex) early-bootstrap keybinding registry (`focusMainChat`).
 func (c *CodexAdapter) FocusInputShortcut() []string {
-	return nil
+	return []string{"shift", "escape"}
 }
 
 // DetectCLI finds `codex` on PATH or bundled inside /Applications/ChatGPT.app.
@@ -646,16 +645,20 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 		return err
 
 	case targets.ActionScrollUp:
-		if err := c.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
-		return c.exec.SendScroll(ctx, 3)
+		return c.exec.SendScroll(ctx, 3*targets.ScrollStepsFromParams(params))
 
 	case targets.ActionScrollDown:
-		if err := c.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
-		return c.exec.SendScroll(ctx, -3)
+		return c.exec.SendScroll(ctx, -3*targets.ScrollStepsFromParams(params))
 
 	case targets.ActionSend:
 		// Headless queue support when caller explicitly supplies thread + message.
@@ -693,7 +696,7 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 	case "shortcut":
 		return c.exec.SendShortcut(ctx, spec.Keys)
 	case "scroll":
-		return c.exec.SendScroll(ctx, spec.DeltaY)
+		return c.exec.SendScroll(ctx, spec.DeltaY*targets.ScrollStepsFromParams(params))
 	case "dictation":
 		return c.exec.TriggerDictation(ctx)
 	case "activate":

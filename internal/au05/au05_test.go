@@ -436,3 +436,255 @@ func TestComputeConnectionHintStates(t *testing.T) {
 		}
 	}
 }
+
+func TestParseInputNoticeFlagBitmaskAndRotary(t *testing.T) {
+	// Upper status/flag bits in pt[3] (e.g. 0x11) must still decode Pressed=true via (pt[3] & 0x01) != 0.
+	pt := BuildKeyNotice(ControlKnobCW, true, 0x74)
+	pt[3] = 0x11
+	ev, ok := ParseInputNotice(&pt)
+	if !ok || !ev.Pressed || ev.Control != ControlKnobCW {
+		t.Fatalf("ParseInputNotice(pt[3]=0x11) = (%+v, %v), want Pressed=true ControlKnobCW", ev, ok)
+	}
+	f := ParseFrame(pt)
+	if f.KeyEvent == nil || !f.KeyEvent.Pressed {
+		t.Fatalf("ParseFrame(pt[3]=0x11) = %+v, want Pressed=true", f.KeyEvent)
+	}
+
+	pt[3] = 0x10
+	ev, ok = ParseInputNotice(&pt)
+	if !ok || ev.Pressed {
+		t.Fatalf("ParseInputNotice(pt[3]=0x10) = (%+v, %v), want Pressed=false", ev, ok)
+	}
+}
+
+func TestGestureRecognizerDoublePressAndZeroLatencyKey1(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		events []InputEvent
+	)
+	rec := NewGestureRecognizer(200*time.Millisecond, func(ev InputEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	rec.SetDebounceWindow(15 * time.Millisecond)
+	rec.SetDoublePressWindow(70 * time.Millisecond)
+	rec.SetDoublePressEnabled(ControlKnobPress, true)
+
+	// 1. Key1 (double-press disabled) still emits ShortPress with 0ms delay on Up.
+	rec.HandleRaw(ControlKey1, true, 0x70, false)
+	time.Sleep(20 * time.Millisecond)
+	rec.HandleRaw(ControlKey1, false, 0x70, false)
+
+	mu.Lock()
+	if len(events) != 3 || events[2].Gesture != GestureShortPress {
+		t.Fatalf("Key1 (no double-press) should emit immediate ShortPress, got %+v", events)
+	}
+	events = nil
+	mu.Unlock()
+
+	// 2. KnobPress double-click within 70ms -> Down, Up, Down, Up, DoublePress (no stray ShortPress).
+	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
+	time.Sleep(20 * time.Millisecond)
+	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
+	time.Sleep(25 * time.Millisecond) // > 15ms debounce, < 70ms double-press window
+	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
+	time.Sleep(20 * time.Millisecond)
+	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
+	time.Sleep(90 * time.Millisecond) // confirm no delayed ShortPress fires after DoublePress
+
+	mu.Lock()
+	if len(events) != 5 ||
+		events[0].Gesture != GestureDown ||
+		events[1].Gesture != GestureUp ||
+		events[2].Gesture != GestureDown ||
+		events[3].Gesture != GestureUp ||
+		events[4].Gesture != GestureDoublePress {
+		t.Fatalf("KnobPress double-click events = %+v", events)
+	}
+	events = nil
+	mu.Unlock()
+
+	// 3. KnobPress single-click -> Down, Up, then delayed ShortPress after 70ms window.
+	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
+	time.Sleep(20 * time.Millisecond)
+	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
+
+	mu.Lock()
+	if len(events) != 2 || events[0].Gesture != GestureDown || events[1].Gesture != GestureUp {
+		t.Fatalf("KnobPress single-click before window should only emit Down+Up, got %+v", events)
+	}
+	mu.Unlock()
+
+	time.Sleep(95 * time.Millisecond)
+	mu.Lock()
+	if len(events) != 3 || events[2].Gesture != GestureShortPress {
+		t.Fatalf("KnobPress single-click after window should emit ShortPress, got %+v", events)
+	}
+	events = nil
+	mu.Unlock()
+
+	// 4. Reset() cancels a pending single-press timer cleanly.
+	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
+	time.Sleep(20 * time.Millisecond)
+	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
+	rec.Reset()
+	time.Sleep(95 * time.Millisecond)
+
+	mu.Lock()
+	if len(events) != 2 {
+		t.Fatalf("Reset() did not cancel pending single-press timer: events=%+v", events)
+	}
+	mu.Unlock()
+}
+
+func TestGestureRecognizerStaleHoldRecoveryAfterDroppedRFUp(t *testing.T) {
+	now := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	var events []InputEvent
+	rec := NewGestureRecognizer(450*time.Millisecond, func(ev InputEvent) {
+		events = append(events, ev)
+	})
+	rec.SetDebounceWindow(20 * time.Millisecond)
+	rec.SetStaleHoldTimeout(10 * time.Second)
+	rec.nowFn = func() time.Time { return now }
+	rec.afterFunc = func(d time.Duration, fn func()) *time.Timer {
+		return time.NewTimer(time.Hour)
+	}
+
+	// Press down, RF Up packet is dropped.
+	rec.HandleRaw(ControlKey2, true, 0x71, false)
+	events = nil
+
+	// 12 seconds later (>= staleHoldTimeout), next press recovers cleanly instead of wedging.
+	now = now.Add(12 * time.Second)
+	rec.HandleRaw(ControlKey2, true, 0x71, false)
+	now = now.Add(50 * time.Millisecond)
+	rec.HandleRaw(ControlKey2, false, 0x71, false)
+
+	if len(events) != 3 || events[0].Gesture != GestureDown || events[1].Gesture != GestureUp || events[2].Gesture != GestureShortPress {
+		t.Fatalf("expected stale-hold recovery to emit Down/Up/ShortPress, got %+v", events)
+	}
+}
+
+type faultInjectTransport struct {
+	*VirtualTransport
+	mu            sync.Mutex
+	onlineCount   int
+	failSendsLeft int
+}
+
+func (f *faultInjectTransport) SendReport(report [ReportSize]byte) error {
+	f.mu.Lock()
+	if f.failSendsLeft > 0 {
+		f.failSendsLeft--
+		f.mu.Unlock()
+		return context.DeadlineExceeded
+	}
+	var pt [PlaintextSize]byte
+	if err := DecodeReportInto(&pt, report[:]); err == nil {
+		if pt[0] == CmdDevice && pt[1] == 0x01 && pt[2] == 0x10 && pt[3] == 0x00 && pt[4] == 0x03 {
+			f.onlineCount++
+		}
+	}
+	f.mu.Unlock()
+	return f.VirtualTransport.SendReport(report)
+}
+
+func (f *faultInjectTransport) softwareOnlineSends() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.onlineCount
+}
+
+func TestManagerRearmsSoftwareOnlineOnWakeAndRecoversSendFailures(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		created     []*faultInjectTransport
+		initialFail = 1 // first SoftwareOnline attempt fails -> retry succeeds!
+	)
+	mgr := NewManager(ManagerOptions{
+		InitialMode:                 ModeHardware,
+		HeartbeatInterval:           25 * time.Millisecond,
+		SoftwareOnlineRearmInterval: 10 * time.Second,
+		TelemetryInterval:           5 * time.Second,
+		RequestTimeout:              300 * time.Millisecond,
+		HardwareFactory: func() DeviceTransport {
+			mu.Lock()
+			defer mu.Unlock()
+			ft := &faultInjectTransport{
+				VirtualTransport: NewVirtualTransport(),
+				failSendsLeft:    initialFail,
+			}
+			initialFail = 0
+			created = append(created, ft)
+			return ft
+		},
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	// 1. Retry recovers from initial transient SendReport failure.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if mgr.State().SoftwareOnline && mgr.State().DeviceOnline {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !mgr.State().SoftwareOnline {
+		t.Fatalf("expected SoftwareOnline=true after retry, state=%+v", mgr.State())
+	}
+
+	mu.Lock()
+	ft1 := created[0]
+	mu.Unlock()
+	beforeWake := ft1.softwareOnlineSends()
+
+	// 2. Device body goes to standby (DeviceOnline=false) -> resets held keys, then wakes (DeviceOnline=true) -> re-arms Software Online!
+	ft1.SimulateKeyDown(ControlKey1)
+	if len(mgr.State().PressedControls) != 1 {
+		t.Fatalf("expected Key1 pressed before standby")
+	}
+	ft1.SetDeviceOnline(false)
+	_ = mgr.RefreshTelemetry(context.Background())
+	if len(mgr.State().PressedControls) != 0 {
+		t.Fatalf("expected recognizer.Reset() when DeviceOnline drops to false, pressed=%v", mgr.State().PressedControls)
+	}
+
+	ft1.SetDeviceOnline(true)
+	_ = mgr.RefreshTelemetry(context.Background())
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if ft1.softwareOnlineSends() > beforeWake {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if ft1.softwareOnlineSends() <= beforeWake {
+		t.Fatalf("expected Software Online re-arm on standby->wake (before=%d, after=%d)", beforeWake, ft1.softwareOnlineSends())
+	}
+
+	// 3. Inject 3 consecutive SendReport failures on heartbeat -> triggers automatic transport reopen!
+	ft1.mu.Lock()
+	ft1.failSendsLeft = 5
+	ft1.mu.Unlock()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(created)
+		mu.Unlock()
+		if n >= 2 && mgr.State().Connected && mgr.State().SoftwareOnline {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	totalCreated := len(created)
+	mu.Unlock()
+	if totalCreated < 2 {
+		t.Fatalf("expected automatic Reconnect() after 3 consecutive heartbeat SendReport errors (transports created=%d)", totalCreated)
+	}
+}

@@ -124,7 +124,7 @@ const smartFlowPreviews = computed(() => {
                   {{ ACTION_BY_ID[layer.knob.press]?.shortLabel ?? layer.knob.press }}
                 </div>
                 <div class="truncate text-[10.5px] text-[var(--p-text-2)]">
-                  {{ ACTION_BY_ID[layer.knob.ccw]?.shortLabel }} / {{ ACTION_BY_ID[layer.knob.cw]?.shortLabel }}
+                  {{ ACTION_BY_ID[layer.knob.ccw]?.shortLabel }} / {{ ACTION_BY_ID[layer.knob.cw]?.shortLabel }}<template v-if="layer.knob.doublePress && layer.knob.doublePress !== 'none'"> · 双击 {{ ACTION_BY_ID[layer.knob.doublePress]?.shortLabel }}</template>
                 </div>
               </div>
             </div>

@@ -307,6 +307,15 @@ func (m *TargetManager) IsTargetEnabled(id string) bool {
 	return m.isEnabledLocked(id)
 }
 
+// IsTargetRunning returns the cached running state for target id from the latest poll.
+// known is false if target id has not been polled yet.
+func (m *TargetManager) IsTargetRunning(id string) (running bool, known bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	running, known = m.running[id]
+	return running, known
+}
+
 // SetTargetEnabled enables or disables a registered target. When disabling the active or locked
 // target, TargetManager falls back cleanly to the first enabled running target or first enabled target.
 func (m *TargetManager) SetTargetEnabled(id string, enabled bool) error {

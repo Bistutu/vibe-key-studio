@@ -50,14 +50,16 @@ type DeviceState struct {
 
 // ManagerOptions configures a Manager instance.
 type ManagerOptions struct {
-	InitialMode        TransportMode
-	LongPressThreshold time.Duration
-	DebounceWindow     time.Duration // 0 uses DefaultDebounceWindow (20ms); < 0 disables debounce
-	HeartbeatInterval  time.Duration
-	TelemetryInterval  time.Duration
-	RequestTimeout     time.Duration
-	HardwareFactory    func() DeviceTransport
-	VirtualFactory     func() *VirtualTransport
+	InitialMode                 TransportMode
+	LongPressThreshold          time.Duration
+	DoublePressWindow           time.Duration
+	DebounceWindow              time.Duration // 0 uses DefaultDebounceWindow (20ms); < 0 disables debounce
+	HeartbeatInterval           time.Duration
+	SoftwareOnlineRearmInterval time.Duration // periodic Software Online (01 01 10 00 03) re-arm interval; default 30s
+	TelemetryInterval           time.Duration
+	RequestTimeout              time.Duration
+	HardwareFactory             func() DeviceTransport
+	VirtualFactory              func() *VirtualTransport
 }
 
 type pendingKey struct {
@@ -70,26 +72,29 @@ type pendingKey struct {
 type Manager struct {
 	lifecycleMu sync.Mutex // serializes Start/SetMode/Reconnect/SafeDisconnect/Sleep/Wake/Close
 	queryMu     sync.Mutex // serializes vendor HID request/response & read-modify-write transactions
+	sendMu      sync.Mutex // serializes USB HID OUT SetReport writes (prevents heartbeat vs telemetry collisions)
 	mu          sync.Mutex // protects state, sessionCtx, pending, and subscribers
 
-	opts               ManagerOptions
-	mode               TransportMode
-	transport          DeviceTransport
-	virtual            *VirtualTransport
-	started            bool
-	closed             bool
-	paused             bool
-	sleeping           bool
-	state              DeviceState
-	recognizer         *GestureRecognizer
-	sessionCtx         context.Context
-	sessionCancel      context.CancelFunc
-	workersWG          sync.WaitGroup
-	pending            map[pendingKey]chan ParsedFrame
-	inputSubs          map[int]func(InputEvent)
-	stateSubs          map[int]func(DeviceState)
-	nextSubID          int
-	lastHeartbeatReply time.Time
+	opts                 ManagerOptions
+	mode                 TransportMode
+	transport            DeviceTransport
+	virtual              *VirtualTransport
+	started              bool
+	closed               bool
+	paused               bool
+	sleeping             bool
+	state                DeviceState
+	recognizer           *GestureRecognizer
+	sessionCtx           context.Context
+	sessionCancel        context.CancelFunc
+	workersWG            sync.WaitGroup
+	pending              map[pendingKey]chan ParsedFrame
+	inputSubs            map[int]func(InputEvent)
+	stateSubs            map[int]func(DeviceState)
+	nextSubID            int
+	lastHeartbeatReply   time.Time
+	lastSoftwareOnlineAt time.Time
+	consecutiveSendErrs  int
 }
 
 // NewManager creates a new AU05 Manager with sensible defaults.
@@ -102,6 +107,9 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	if opts.HeartbeatInterval <= 0 {
 		opts.HeartbeatInterval = time.Second
+	}
+	if opts.SoftwareOnlineRearmInterval <= 0 {
+		opts.SoftwareOnlineRearmInterval = 30 * time.Second
 	}
 	if opts.TelemetryInterval <= 0 {
 		opts.TelemetryInterval = 15 * time.Second
@@ -138,12 +146,20 @@ func NewManager(opts ManagerOptions) *Manager {
 		stateSubs: make(map[int]func(DeviceState)),
 	}
 	m.recognizer = NewGestureRecognizer(opts.LongPressThreshold, m.onRecognizedInput)
+	if opts.DoublePressWindow > 0 {
+		m.recognizer.SetDoublePressWindow(opts.DoublePressWindow)
+	}
 	if opts.DebounceWindow < 0 {
 		m.recognizer.SetDebounceWindow(0)
 	} else if opts.DebounceWindow > 0 {
 		m.recognizer.SetDebounceWindow(opts.DebounceWindow)
 	}
 	return m
+}
+
+// SetDoublePressEnabled enables or disables software DoublePress recognition on ctrl.
+func (m *Manager) SetDoublePressEnabled(ctrl ControlID, enabled bool) {
+	m.recognizer.SetDoublePressEnabled(ctrl, enabled)
 }
 
 // Start opens the configured transport and starts background heartbeat/telemetry workers.
@@ -694,7 +710,9 @@ func (m *Manager) teardownTransportLocked(sendOffline bool) {
 		off := BuildSoftwareOffline()
 		var enc [ReportSize]byte
 		EncodeReportInto(&enc, &off)
+		m.sendMu.Lock()
 		_ = tr.SendReport(enc)
+		m.sendMu.Unlock()
 	}
 
 	if tr != nil {
@@ -753,12 +771,51 @@ func (m *Manager) handleConnChangeFor(tr DeviceTransport, connected bool, err er
 	m.emitState()
 }
 
+func (m *Manager) armSoftwareOnline(ctx context.Context, retries int) error {
+	if retries < 1 {
+		retries = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < retries; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt > 0 {
+			delay := time.Duration(attempt*150) * time.Millisecond
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-t.C:
+			}
+		}
+		if err := m.sendPlaintext(BuildSoftwareOnline()); err != nil {
+			lastErr = err
+			continue
+		}
+		m.mu.Lock()
+		if m.sessionCtx != ctx || m.closed || m.sleeping || m.paused {
+			m.mu.Unlock()
+			return context.Canceled
+		}
+		m.state.SoftwareOnline = true
+		m.lastSoftwareOnlineAt = time.Now()
+		m.consecutiveSendErrs = 0
+		m.state.LastError = ""
+		m.state.UpdatedAt = time.Now()
+		m.mu.Unlock()
+		return nil
+	}
+	return lastErr
+}
+
 func (m *Manager) onDeviceConnected(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	// Send Software Online (01 01 10 00 03) BEFORE allowing heartbeats to run.
-	if err := m.sendPlaintext(BuildSoftwareOnline()); err != nil {
+	// Send Software Online (01 01 10 00 03) with retry BEFORE allowing heartbeats to run.
+	if err := m.armSoftwareOnline(ctx, 3); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
@@ -770,18 +827,6 @@ func (m *Manager) onDeviceConnected(ctx context.Context) {
 		return
 	}
 
-	if ctx.Err() != nil {
-		return
-	}
-
-	m.mu.Lock()
-	if m.sessionCtx != ctx || m.closed || m.sleeping || m.paused {
-		m.mu.Unlock()
-		return
-	}
-	m.state.SoftwareOnline = true
-	m.state.UpdatedAt = time.Now()
-	m.mu.Unlock()
 	m.emitState()
 
 	telCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -802,10 +847,50 @@ func (m *Manager) backgroundLoop(ctx context.Context) {
 			return
 		case <-hbTicker.C:
 			m.mu.Lock()
-			ok := m.transport != nil && m.transport.IsConnected() && m.state.SoftwareOnline && !m.paused && !m.sleeping
+			connected := m.transport != nil && m.transport.IsConnected() && !m.paused && !m.sleeping
+			swOnline := m.state.SoftwareOnline
+			devOnline := m.state.DeviceOnline
+			needRearm := !swOnline || (devOnline && time.Since(m.lastSoftwareOnlineAt) >= m.opts.SoftwareOnlineRearmInterval)
 			m.mu.Unlock()
-			if ok {
-				_ = m.sendPlaintext(BuildHeartbeat())
+
+			if !connected {
+				continue
+			}
+
+			var sendErr error
+			if needRearm {
+				sendErr = m.armSoftwareOnline(ctx, 1)
+			}
+			if sendErr == nil {
+				m.mu.Lock()
+				swOnline = m.state.SoftwareOnline
+				m.mu.Unlock()
+				if swOnline {
+					sendErr = m.sendPlaintext(BuildHeartbeat())
+				}
+			}
+
+			if sendErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				m.mu.Lock()
+				m.consecutiveSendErrs++
+				errs := m.consecutiveSendErrs
+				m.state.LastError = sendErr.Error()
+				m.state.UpdatedAt = time.Now()
+				m.mu.Unlock()
+				if errs >= 3 {
+					// Recover wedged USB HID handle asynchronously (outside workersWG to avoid self-wait).
+					go func() {
+						_ = m.Reconnect()
+					}()
+					return
+				}
+			} else {
+				m.mu.Lock()
+				m.consecutiveSendErrs = 0
+				m.mu.Unlock()
 			}
 		case <-telTicker.C:
 			m.mu.Lock()
@@ -847,10 +932,11 @@ func (m *Manager) handleRawReportFor(tr DeviceTransport, raw []byte) {
 		}
 		m.mu.Unlock()
 		if wokeUp {
-			// Physical key press woke a sleeping AU05 body — refresh battery/status immediately.
+			// Physical key press woke a sleeping AU05 body — re-arm Software Online and refresh battery/status.
 			m.spawnSessionWorker(func(ctx context.Context) {
 				wakeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 				defer cancel()
+				_ = m.armSoftwareOnline(wakeCtx, 2)
 				_, _ = m.queryOp(wakeCtx, OpBattery)
 				_, _ = m.queryOp(wakeCtx, OpCharging)
 				m.emitState()
@@ -871,7 +957,19 @@ func (m *Manager) handleRawReportFor(tr DeviceTransport, raw []byte) {
 	}
 
 	if frame.IsReply {
-		m.applyReplyState(frame)
+		becameOnline, becameOffline := m.applyReplyState(frame)
+		if becameOffline {
+			// Clear any wedged press state when the AU05 body drops to standby/sleep.
+			m.recognizer.Reset()
+		} else if becameOnline {
+			// Re-arm Software Online (01 01 10 00 03) whenever the AU05 body wakes up.
+			m.spawnSessionWorker(func(ctx context.Context) {
+				wakeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				defer cancel()
+				_ = m.armSoftwareOnline(wakeCtx, 2)
+				m.emitState()
+			})
+		}
 		pk := pendingKey{op: OpKey{Group: frame.Group, Op: frame.Op}, access: frame.Access}
 		m.mu.Lock()
 		if ch, ok := m.pending[pk]; ok {
@@ -885,11 +983,11 @@ func (m *Manager) handleRawReportFor(tr DeviceTransport, raw []byte) {
 	}
 }
 
-func (m *Manager) applyReplyState(f ParsedFrame) {
+func (m *Manager) applyReplyState(f ParsedFrame) (becameOnline bool, becameOffline bool) {
 	// Only apply Read-Back replies (AccessRead+0x10 = 0x11) so Write-ACK status bytes (0x12)
 	// never corrupt cached device telemetry/settings.
 	if f.Cmd != CmdDevice || f.Access != AccessRead+0x10 {
-		return
+		return false, false
 	}
 
 	m.mu.Lock()
@@ -899,11 +997,18 @@ func (m *Manager) applyReplyState(f ParsedFrame) {
 	switch (OpKey{f.Group, f.Op}) {
 	case OpDeviceOnline:
 		if on, ok := ParseDeviceOnline(pt); ok {
+			wasOnline := m.state.DeviceOnline
 			m.state.DeviceOnline = on
 			if !on {
 				// Avoid showing stale/0% battery while the physical AU05 body is asleep.
 				m.state.BatteryPercent = -1
 				m.state.Charging = false
+				if wasOnline {
+					becameOffline = true
+					m.state.PressedControls = []ControlID{}
+				}
+			} else if !wasOnline {
+				becameOnline = true
 			}
 		}
 	case OpBattery:
@@ -964,6 +1069,7 @@ func (m *Manager) applyReplyState(f ParsedFrame) {
 		}
 	}
 	m.state.UpdatedAt = time.Now()
+	return becameOnline, becameOffline
 }
 
 func (m *Manager) onRecognizedInput(ev InputEvent) {
@@ -996,7 +1102,10 @@ func (m *Manager) sendPlaintext(pt [PlaintextSize]byte) error {
 	}
 	var report [ReportSize]byte
 	EncodeReportInto(&report, &pt)
-	return tr.SendReport(report)
+	m.sendMu.Lock()
+	err := tr.SendReport(report)
+	m.sendMu.Unlock()
+	return err
 }
 
 func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {

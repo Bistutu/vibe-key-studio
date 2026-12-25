@@ -106,12 +106,22 @@ type KeySlotConfig struct {
 	LongTarget  string `json:"longTarget,omitempty"`
 }
 
-// KnobConfig binds the AU05 rotary encoder (CW, CCW, Press, LongPress) on a layer.
+// KnobConfig binds the AU05 rotary encoder (CW, CCW, Press, DoublePress, LongPress) on a layer.
 type KnobConfig struct {
-	CW        string `json:"cw"`
-	CCW       string `json:"ccw"`
-	Press     string `json:"press"`
-	LongPress string `json:"longPress"`
+	CW          string `json:"cw"`
+	CCW         string `json:"ccw"`
+	Press       string `json:"press"`
+	DoublePress string `json:"doublePress,omitempty"`
+	LongPress   string `json:"longPress"`
+}
+
+// EffectiveDoublePress returns the bound double-press action ID, or "" if disabled ("none" or empty).
+func (k KnobConfig) EffectiveDoublePress() string {
+	dp := strings.TrimSpace(k.DoublePress)
+	if dp == "" || strings.EqualFold(dp, "none") {
+		return ""
+	}
+	return dp
 }
 
 // LayerConfig defines a complete 3-key + 1-knob mapping layer.
@@ -504,10 +514,11 @@ func DefaultLayers() []LayerConfig {
 				{Label: "取消 / 新建", Short: "smart_cancel", Long: "new_chat"},
 			},
 			Knob: KnobConfig{
-				CW:        "scroll_down",
-				CCW:       "scroll_up",
-				Press:     "focus",
-				LongPress: "next_layer",
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "focus",
+				DoublePress: "next_session",
+				LongPress:   "next_layer",
 			},
 		},
 		{
@@ -520,10 +531,11 @@ func DefaultLayers() []LayerConfig {
 				{Label: "快捷切换", Short: "quick_switcher", Long: "toggle_follow_mode"},
 			},
 			Knob: KnobConfig{
-				CW:        "cycle_target",
-				CCW:       "prev_target",
-				Press:     "smart_confirm",
-				LongPress: "next_layer",
+				CW:          "cycle_target",
+				CCW:         "prev_target",
+				Press:       "smart_confirm",
+				DoublePress: "toggle_follow_mode",
+				LongPress:   "next_layer",
 			},
 		},
 		{
@@ -536,10 +548,11 @@ func DefaultLayers() []LayerConfig {
 				{Label: "命令面板", Short: "command_palette", Long: "new_chat"},
 			},
 			Knob: KnobConfig{
-				CW:        "scroll_down",
-				CCW:       "scroll_up",
-				Press:     "focus",
-				LongPress: "next_layer",
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "focus",
+				DoublePress: "quick_switcher",
+				LongPress:   "next_layer",
 			},
 		},
 	}
@@ -606,6 +619,11 @@ func (c *AppConfig) Normalize() {
 	if len(c.Layers) == 0 {
 		c.Layers = DefaultLayers()
 	}
+	defaultDoublePress := map[string]string{
+		"active-agent": "next_session",
+		"app-switcher": "toggle_follow_mode",
+		"workspace":    "quick_switcher",
+	}
 	for i := range c.Layers {
 		for len(c.Layers[i].Keys) < 3 {
 			c.Layers[i].Keys = append(c.Layers[i].Keys, KeySlotConfig{
@@ -618,6 +636,17 @@ func (c *AppConfig) Normalize() {
 			if mode != "" && mode != KeyModeTapHold && mode != KeyModePushToTalk {
 				c.Layers[i].Keys[k].Mode = KeyModeTapHold
 			}
+		}
+		dp := strings.TrimSpace(c.Layers[i].Knob.DoublePress)
+		switch {
+		case strings.EqualFold(dp, "none"):
+			c.Layers[i].Knob.DoublePress = "none"
+		case dp == "":
+			if def, ok := defaultDoublePress[strings.TrimSpace(c.Layers[i].ID)]; ok {
+				c.Layers[i].Knob.DoublePress = def
+			}
+		default:
+			c.Layers[i].Knob.DoublePress = dp
 		}
 	}
 	if c.ActiveLayer < 0 || c.ActiveLayer >= len(c.Layers) {

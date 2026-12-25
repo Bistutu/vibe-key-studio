@@ -109,13 +109,13 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 	}
 	assertLastShortcut(t, mock, []string{"escape"})
 
-	// Layer 0 Key 3 short press while running -> Stop (cmd+.).
+	// Layer 0 Key 3 short press while running -> Stop (escape).
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionStop {
 		t.Fatalf("expected stop while running, got %+v", entry)
 	}
-	assertLastShortcut(t, mock, []string{"cmd", "."})
+	assertLastShortcut(t, mock, []string{"escape"})
 
 	// Layer 0 Key 3 short press while idle -> NewChat (cmd+n).
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusIdle, Source: "hook"})
@@ -149,13 +149,13 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 		t.Fatalf("expected layer 2, got %d", eng.ActiveLayer())
 	}
 
-	// Layer 2 Key 1 -> Toggle Sidebar (cmd+b) on locked Codex.
+	// Layer 2 Key 1 -> Toggle Sidebar (cmd+shift+s) on locked Codex.
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
 	if entry == nil || !entry.OK || entry.TargetID != "codex" || entry.ActionID != targets.ActionToggleSidebar {
 		t.Fatalf("Layer 2 Key1 failed: %+v", entry)
 	}
-	assertLastShortcut(t, mock, []string{"cmd", "b"})
+	assertLastShortcut(t, mock, []string{"cmd", "shift", "s"})
 
 	// Layer 2 Knob LongPress wraps back to Layer 0.
 	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
@@ -928,5 +928,209 @@ func TestActionEngineBlocksDisabledTargets(t *testing.T) {
 	okEntry := eng.ExecuteAction(ctx, "hardware", "Key 2", "short_press", targets.ActionSend, "codex", nil)
 	if !okEntry.OK {
 		t.Fatalf("expected re-enabled codex action to succeed, got %+v", okEntry)
+	}
+}
+
+func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	mgr.HandleFrontmostApp(mock.Frontmost)
+
+	var syncHistory []bool
+	eng.SetDoublePressSyncCallback(func(ctrl au05.ControlID, enabled bool) {
+		if ctrl != au05.ControlKnobPress {
+			t.Fatalf("expected ControlKnobPress, got %v", ctrl)
+		}
+		syncHistory = append(syncHistory, enabled)
+	})
+	if len(syncHistory) != 1 || !syncHistory[0] {
+		t.Fatalf("expected initial double-press sync enabled=true, got %v", syncHistory)
+	}
+
+	// Layer 0 Knob DoublePress -> next_session (cmd+shift+]).
+	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionNextSession {
+		t.Fatalf("Layer 0 double_press failed: %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "shift", "]"})
+
+	// Layer 1 Knob DoublePress -> toggle_follow_mode.
+	if err := eng.SetActiveLayer(1); err != nil {
+		t.Fatalf("SetActiveLayer(1): %v", err)
+	}
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionToggleFollowMode {
+		t.Fatalf("Layer 1 double_press failed: %+v", entry)
+	}
+
+	// Layer 2 Knob DoublePress -> quick_switcher (cmd+k).
+	if err := eng.SetActiveLayer(2); err != nil {
+		t.Fatalf("SetActiveLayer(2): %v", err)
+	}
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionQuickSwitcher {
+		t.Fatalf("Layer 2 double_press failed: %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "k"})
+
+	// Disabling DoublePress ("none") on active layer syncs enabled=false and no-ops GestureDoublePress.
+	layers := eng.Layers()
+	layers[2].Knob.DoublePress = "none"
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers: %v", err)
+	}
+	if syncHistory[len(syncHistory)-1] {
+		t.Fatalf("expected double-press sync enabled=false after setting \"none\", history=%v", syncHistory)
+	}
+	if got := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress}); got != nil {
+		t.Fatalf("expected nil for disabled double_press, got %+v", got)
+	}
+}
+
+func TestVerifiedCodexAndAntigravityShortcuts(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.Running["claude"] = true
+	mock.Running["opencode"] = true
+
+	// Verify Codex shortcuts against audited ChatGPT.app keybinding registry.
+	codexAny, ok := mgr.Get("codex")
+	if !ok {
+		t.Fatalf("missing codex adapter")
+	}
+	codex := codexAny.(*CodexAdapter)
+	if got := codex.FocusInputShortcut(); len(got) != 2 || got[0] != "shift" || got[1] != "escape" {
+		t.Fatalf("Codex FocusInputShortcut() = %v, want [shift escape]", got)
+	}
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
+	codexChecks := []struct {
+		action targets.ActionID
+		want   []string
+	}{
+		{targets.ActionPrevSession, []string{"cmd", "opt", "["}},
+		{targets.ActionNextSession, []string{"cmd", "opt", "]"}},
+		{targets.ActionVoiceToggle, []string{"cmd", "shift", "d"}},
+		{targets.ActionToggleSidebar, []string{"cmd", "shift", "s"}},
+	}
+	for _, tc := range codexChecks {
+		if err := codex.ExecuteAction(ctx, tc.action, nil); err != nil {
+			t.Fatalf("codex %s: %v", tc.action, err)
+		}
+		assertLastShortcut(t, mock, tc.want)
+	}
+	if err := codex.ExecuteAction(ctx, targets.ActionToggleDiff, nil); err == nil {
+		t.Fatalf("expected bogus codex toggle_diff (cmd+d) to be removed")
+	}
+
+	// Verify ALL 9 built-in apps respond to Knob DoublePress (next_session) with zero errors.
+	allTargets := []string{"antigravity", "codex", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"}
+	for _, tid := range allTargets {
+		entry := eng.ExecuteAction(ctx, "hardware", "Knob", "double_press", targets.ActionNextSession, tid, nil)
+		if !entry.OK {
+			t.Fatalf("target %q failed next_session: %+v", tid, entry)
+		}
+	}
+}
+
+func TestScrollStepsAndSkipActivateWhenOfflineOrFailed(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+
+	// 1. Batched steps multiply SendScroll delta on Antigravity (3 * 5 = -15).
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	mock.ResetCalls()
+	entry := eng.HandleInputEventWithParams(
+		ctx,
+		au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW},
+		map[string]any{"steps": 5},
+	)
+	if entry == nil || !entry.OK {
+		t.Fatalf("batched scroll failed: %+v", entry)
+	}
+	var gotDelta int
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "SendScroll" && len(c.Args) > 0 {
+			if d, ok := c.Args[0].(int); ok {
+				gotDelta = d
+			}
+		}
+	}
+	if gotDelta != -15 {
+		t.Fatalf("expected batched scroll delta -15, got %d", gotDelta)
+	}
+
+	// 2. When target is NOT running and NOT frontmost, scroll skips ActivateApp stall and scrolls immediately.
+	delete(mock.Running, "com.google.antigravity")
+	mgr.PollOnce(ctx)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"}
+	mock.ResetCalls()
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if entry == nil || !entry.OK {
+		t.Fatalf("offline scroll failed: %+v", entry)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("scroll tick must NOT call ActivateApp when target is offline; calls=%+v", mock.RecordedCalls())
+		}
+	}
+
+	// 3. When target IS running but ActivateApp fails, subsequent scroll ticks within <1s skip ActivateApp.
+	mock.Running["com.google.antigravity"] = true
+	mgr.PollOnce(ctx)
+	now := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
+	eng.nowFn = func() time.Time { return now }
+	mock.Errors["ActivateApp"] = os.ErrPermission
+	mock.ResetCalls()
+
+	first := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if first == nil || first.OK {
+		t.Fatalf("expected first scroll with failing ActivateApp to report error, got %+v", first)
+	}
+
+	mock.ResetCalls()
+	now = now.Add(300 * time.Millisecond)
+	second := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if second == nil || !second.OK {
+		t.Fatalf("expected second scroll during <1s activation cooldown to succeed via skipActivate, got %+v", second)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("scroll during <1s cooldown must skip ActivateApp; calls=%+v", mock.RecordedCalls())
+		}
+	}
+}
+
+func TestFocusToggleExcludesVibeKeyStudioFromLastFocusReturn(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	_ = mgr.SetLockedTarget("antigravity")
+	mock.Running["com.apple.Safari"] = true
+	mock.Running["dev.vibekey.studio"] = true
+
+	// Record Safari as real non-target app first, then focus Vibe Key Studio.
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"})
+	mock.Frontmost = macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"}
+
+	// Press knob while Vibe Key Studio is frontmost -> activates Antigravity, must NOT save Vibe Key Studio.
+	show := eng.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "", nil)
+	if !show.OK {
+		t.Fatalf("show antigravity failed: %+v", show)
+	}
+
+	// Press knob again while Antigravity is frontmost -> must return to Safari, NEVER Vibe Key Studio!
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	mock.ResetCalls()
+	back := eng.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "", nil)
+	if !back.OK {
+		t.Fatalf("toggle back failed: %+v", back)
+	}
+	if strings.Contains(back.Message, "Vibe Key Studio") {
+		t.Fatalf("focus toggle must NEVER return to Vibe Key Studio, got %q", back.Message)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "dev.vibekey.studio" {
+			t.Fatalf("focus toggle activated Vibe Key Studio: %+v", mock.RecordedCalls())
+		}
 	}
 }

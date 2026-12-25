@@ -246,6 +246,21 @@ describe("studioHelpers", () => {
       }),
       "预览 · 顺时针旋转将执行「下滚」"
     );
+    assert.equal(
+      formatVirtualPreview({
+        kind: "knob_double",
+        label: "下一会话",
+        targetName: "Codex",
+      }),
+      "预览 · 双击旋钮将对 Codex 执行「下一会话」"
+    );
+    assert.equal(
+      formatVirtualPreview({
+        kind: "knob_double",
+        label: "",
+      }),
+      "预览 · 旋钮双击已关闭（单按零延迟）"
+    );
   });
 
   it("computes time-aware greeting, 24-hour usage histogram, and macOS shortcut glyphs", () => {

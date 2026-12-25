@@ -77,12 +77,13 @@ func ParseControlID(s string) (ControlID, bool) {
 type GestureType string
 
 const (
-	GestureDown       GestureType = "down"
-	GestureUp         GestureType = "up"
-	GestureShortPress GestureType = "short_press"
-	GestureLongPress  GestureType = "long_press"
-	GestureRotateCW   GestureType = "rotate_cw"
-	GestureRotateCCW  GestureType = "rotate_ccw"
+	GestureDown        GestureType = "down"
+	GestureUp          GestureType = "up"
+	GestureShortPress  GestureType = "short_press"
+	GestureDoublePress GestureType = "double_press"
+	GestureLongPress   GestureType = "long_press"
+	GestureRotateCW    GestureType = "rotate_cw"
+	GestureRotateCCW   GestureType = "rotate_ccw"
 )
 
 // InputEvent is emitted by the GestureRecognizer / Manager for every raw edge or recognized gesture.
@@ -308,7 +309,7 @@ func ParseInputNotice(pt *[PlaintextSize]byte) (RawKeyEvent, bool) {
 	}
 	return RawKeyEvent{
 		LogicalAction: pt[2],
-		Pressed:       pt[3] == 0x01,
+		Pressed:       (pt[3] & 0x01) != 0,
 		Control:       ControlID(pt[4]),
 	}, true
 }
@@ -327,7 +328,7 @@ func ParseFrame(pt [PlaintextSize]byte) ParsedFrame {
 		case NoticeKeyEvent:
 			f.KeyEvent = &RawKeyEvent{
 				LogicalAction: pt[2],
-				Pressed:       pt[3] == 0x01,
+				Pressed:       (pt[3] & 0x01) != 0,
 				Control:       ControlID(pt[4]),
 			}
 		case NoticeHeartbeat:
@@ -413,24 +414,32 @@ func ParseVersionReply(pt [PlaintextSize]byte) string {
 const (
 	// DefaultLongPressThreshold is the default hold duration to trigger a LongPress gesture.
 	DefaultLongPressThreshold = 450 * time.Millisecond
+	// DefaultDoublePressWindow is the default max interval between tap 1 release and tap 2 down
+	// to classify a DoublePress on controls where double-press is enabled.
+	DefaultDoublePressWindow = 260 * time.Millisecond
 	// DefaultDebounceWindow is the default mechanical switch anti-chatter window applied
 	// strictly to rapid up->down bounce glitches (0ms latency on initial Key Down for PTT).
 	DefaultDebounceWindow = 20 * time.Millisecond
+	// DefaultStaleHoldTimeout recovers a slot if a 2.4GHz wireless Up packet is ever lost over RF.
+	DefaultStaleHoldTimeout = 60 * time.Second
 )
 
 // GestureRecognizer converts raw AU05 key/knob edges into raw down/up events plus
-// high-level gestures (ShortPress, LongPress >= threshold, RotateCW, RotateCCW).
+// high-level gestures (ShortPress, optional DoublePress, LongPress >= threshold, RotateCW, RotateCCW).
 //
 // Mechanical switch debounce suppresses rapid up->down contact chatter within
 // debounceWindow while preserving 0ms latency on initial Key Down (essential for PTT).
+// DoublePress disambiguation is opt-in per control so non-double-press controls retain 0ms ShortPress latency.
 //
 // Rotary controls (ControlKnobCW=4, ControlKnobCCW=5) only emit down pulses from hardware;
 // the recognizer turns each down pulse directly into RotateCW / RotateCCW with 0 allocs/op.
 type GestureRecognizer struct {
-	emitMu             sync.Mutex // serializes dispatch order (Down -> LongPress -> Up)
+	emitMu             sync.Mutex // serializes dispatch order (Down -> LongPress -> Up / DoublePress)
 	mu                 sync.Mutex
 	longPressThreshold time.Duration
+	doublePressWindow  time.Duration
 	debounceWindow     time.Duration
+	staleHoldTimeout   time.Duration
 	emit               func(InputEvent)
 	nowFn              func() time.Time
 	afterFunc          func(time.Duration, func()) *time.Timer
@@ -440,13 +449,21 @@ type GestureRecognizer struct {
 }
 
 type pressState struct {
-	active        bool
-	gen           uint64
-	downAt        time.Time
-	logicalAction uint8
-	simulated     bool
-	longFired     bool
-	timer         *time.Timer
+	active             bool
+	gen                uint64
+	downAt             time.Time
+	logicalAction      uint8
+	simulated          bool
+	longFired          bool
+	timer              *time.Timer
+	doublePressEnabled bool
+	pendingSingle      bool
+	pendingSingleGen   uint64
+	pendingSingleDurMs int64
+	pendingSingleLog   uint8
+	pendingSingleSim   bool
+	doubleTimer        *time.Timer
+	inSecondTap        bool
 }
 
 // NewGestureRecognizer creates a GestureRecognizer emitting recognized events to emit.
@@ -456,10 +473,53 @@ func NewGestureRecognizer(threshold time.Duration, emit func(InputEvent)) *Gestu
 	}
 	return &GestureRecognizer{
 		longPressThreshold: threshold,
+		doublePressWindow:  DefaultDoublePressWindow,
 		debounceWindow:     DefaultDebounceWindow,
+		staleHoldTimeout:   DefaultStaleHoldTimeout,
 		emit:               emit,
 		nowFn:              time.Now,
 	}
+}
+
+// SetDoublePressEnabled enables or disables software DoublePress detection on ctrl.
+// Controls with double-press disabled fire ShortPress immediately on release (0ms latency).
+func (g *GestureRecognizer) SetDoublePressEnabled(ctrl ControlID, enabled bool) {
+	if !ctrl.IsValid() || ctrl.IsRotary() {
+		return
+	}
+	g.emitMu.Lock()
+	defer g.emitMu.Unlock()
+	g.mu.Lock()
+	st := &g.slots[int(ctrl)]
+	st.doublePressEnabled = enabled
+	if !enabled && st.pendingSingle {
+		st.pendingSingle = false
+		st.pendingSingleGen++
+		if st.doubleTimer != nil {
+			st.doubleTimer.Stop()
+		}
+	}
+	g.mu.Unlock()
+}
+
+// SetDoublePressWindow configures the double-press disambiguation window.
+func (g *GestureRecognizer) SetDoublePressWindow(d time.Duration) {
+	g.mu.Lock()
+	if d <= 0 {
+		d = DefaultDoublePressWindow
+	}
+	g.doublePressWindow = d
+	g.mu.Unlock()
+}
+
+// SetStaleHoldTimeout configures recovery timeout if a wireless Up packet is dropped over RF.
+func (g *GestureRecognizer) SetStaleHoldTimeout(d time.Duration) {
+	g.mu.Lock()
+	if d < 0 {
+		d = 0
+	}
+	g.staleHoldTimeout = d
+	g.mu.Unlock()
 }
 
 // SetDebounceWindow configures the anti-chatter window for rapid up->down bounces.
@@ -517,9 +577,19 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 		g.mu.Lock()
 		st := &g.slots[idx]
 		if st.active {
-			// Already pressed; ignore duplicate down.
-			g.mu.Unlock()
-			return
+			// Recover cleanly if an earlier wireless Up notice was dropped over 2.4GHz RF.
+			if g.staleHoldTimeout > 0 && now.Sub(st.downAt) >= g.staleHoldTimeout {
+				st.active = false
+				st.longFired = false
+				st.inSecondTap = false
+				if st.timer != nil {
+					st.timer.Stop()
+				}
+			} else {
+				// Already pressed; ignore duplicate down.
+				g.mu.Unlock()
+				return
+			}
 		}
 		// Anti-chatter: suppress rapid up->down bounce glitches after a settled release
 		// while preserving 0ms latency on initial Key Down for PTT.
@@ -527,6 +597,17 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 			g.suppressedBounces++
 			g.mu.Unlock()
 			return
+		}
+
+		// If a 2nd tap arrives while a single-press timer is pending, promote to DoublePress.
+		st.inSecondTap = false
+		if st.pendingSingle {
+			st.pendingSingle = false
+			st.pendingSingleGen++
+			if st.doubleTimer != nil {
+				st.doubleTimer.Stop()
+			}
+			st.inSecondTap = true
 		}
 
 		st.active = true
@@ -577,6 +658,9 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 	st.active = false
 	downAt := st.downAt
 	longFired := st.longFired
+	inSecondTap := st.inSecondTap
+	st.inSecondTap = false
+	doubleEnabled := st.doublePressEnabled
 	downLogical := st.logicalAction
 	downSim := st.simulated
 	if st.timer != nil {
@@ -588,12 +672,38 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 	if g.debounceWindow == 0 || held >= g.debounceWindow {
 		g.lastUpAt[idx] = now
 	}
-	g.mu.Unlock()
 
 	durMs := held.Milliseconds()
 	if durMs < 0 {
 		durMs = 0
 	}
+
+	deferSingle := false
+	if !longFired && held < g.longPressThreshold && !inSecondTap && doubleEnabled && g.doublePressWindow > 0 {
+		deferSingle = true
+		st.pendingSingle = true
+		st.pendingSingleGen++
+		st.pendingSingleDurMs = durMs
+		st.pendingSingleLog = downLogical
+		st.pendingSingleSim = downSim
+		c := ctrl
+		gen := st.pendingSingleGen
+		if g.afterFunc != nil {
+			if st.doubleTimer != nil {
+				st.doubleTimer.Stop()
+			}
+			st.doubleTimer = g.afterFunc(g.doublePressWindow, func() {
+				g.firePendingSingle(c, gen)
+			})
+		} else if st.doubleTimer == nil {
+			st.doubleTimer = time.AfterFunc(g.doublePressWindow, func() {
+				g.firePendingSingle(c, 0)
+			})
+		} else {
+			st.doubleTimer.Reset(g.doublePressWindow)
+		}
+	}
+	g.mu.Unlock()
 
 	// Preserve strict ordering: if held >= threshold before the timer fired, emit
 	// GestureLongPress BEFORE GestureUp (matching timer-driven Down -> LongPress -> Up).
@@ -630,16 +740,61 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 	})
 
 	if !longFired {
-		g.dispatch(InputEvent{
-			Control:       ctrl,
-			ControlName:   ctrl.String(),
-			Gesture:       GestureShortPress,
-			LogicalAction: downLogical,
-			DurationMs:    durMs,
-			Simulated:     downSim,
-			Timestamp:     now,
-		})
+		if inSecondTap {
+			g.dispatch(InputEvent{
+				Control:       ctrl,
+				ControlName:   ctrl.String(),
+				Gesture:       GestureDoublePress,
+				LogicalAction: downLogical,
+				DurationMs:    durMs,
+				Simulated:     downSim,
+				Timestamp:     now,
+			})
+		} else if !deferSingle {
+			g.dispatch(InputEvent{
+				Control:       ctrl,
+				ControlName:   ctrl.String(),
+				Gesture:       GestureShortPress,
+				LogicalAction: downLogical,
+				DurationMs:    durMs,
+				Simulated:     downSim,
+				Timestamp:     now,
+			})
+		}
 	}
+}
+
+func (g *GestureRecognizer) firePendingSingle(ctrl ControlID, expectedGen uint64) {
+	idx := int(ctrl)
+	g.emitMu.Lock()
+	defer g.emitMu.Unlock()
+
+	g.mu.Lock()
+	st := &g.slots[idx]
+	now := g.nowFn()
+	if !st.pendingSingle || st.active || (expectedGen != 0 && st.pendingSingleGen != expectedGen) {
+		g.mu.Unlock()
+		return
+	}
+	if !g.lastUpAt[idx].IsZero() && now.Sub(g.lastUpAt[idx]) < g.doublePressWindow {
+		g.mu.Unlock()
+		return
+	}
+	st.pendingSingle = false
+	durMs := st.pendingSingleDurMs
+	logical := st.pendingSingleLog
+	sim := st.pendingSingleSim
+	g.mu.Unlock()
+
+	g.dispatch(InputEvent{
+		Control:       ctrl,
+		ControlName:   ctrl.String(),
+		Gesture:       GestureShortPress,
+		LogicalAction: logical,
+		DurationMs:    durMs,
+		Simulated:     sim,
+		Timestamp:     now,
+	})
 }
 
 func (g *GestureRecognizer) fireLongPress(ctrl ControlID, expectedGen uint64) {
@@ -700,8 +855,14 @@ func (g *GestureRecognizer) Reset() {
 		if g.slots[i].timer != nil {
 			g.slots[i].timer.Stop()
 		}
+		if g.slots[i].doubleTimer != nil {
+			g.slots[i].doubleTimer.Stop()
+		}
 		g.slots[i].active = false
 		g.slots[i].longFired = false
+		g.slots[i].pendingSingle = false
+		g.slots[i].pendingSingleGen++
+		g.slots[i].inSecondTap = false
 		g.lastUpAt[i] = time.Time{}
 	}
 }

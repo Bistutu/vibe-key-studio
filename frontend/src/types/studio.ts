@@ -46,7 +46,7 @@ export type ActionID =
   | "custom";
 
 export type ControlIndex = 0 | 1 | 2 | 3 | 4 | 5;
-export type GestureKind = "short_press" | "long_press" | "rotate_cw" | "rotate_ccw";
+export type GestureKind = "short_press" | "double_press" | "long_press" | "rotate_cw" | "rotate_ccw";
 
 export type TransportMode = "auto" | "hardware" | "virtual";
 export type LEDMode = "working" | "always_on" | "always_off";
@@ -101,6 +101,7 @@ export interface KnobConfig {
   cw: ActionID;
   ccw: ActionID;
   press: ActionID;
+  doublePress?: ActionID | "" | "none";
   longPress: ActionID;
 }
 

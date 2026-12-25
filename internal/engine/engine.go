@@ -88,11 +88,13 @@ type ActionEngine struct {
 
 	lastFocusReturn  map[string]macos.FrontmostApp
 	lastNonTargetApp macos.FrontmostApp
+	scrollActFailAt  map[string]time.Time
 
-	nextSubID int
-	subs      map[int]func(ActivityEntry)
-	ledHook   func(au05.LEDMode)
-	pttHook   func(bool)
+	nextSubID       int
+	subs            map[int]func(ActivityEntry)
+	ledHook         func(au05.LEDMode)
+	pttHook         func(bool)
+	doublePressHook func(au05.ControlID, bool)
 }
 
 // NewActionEngine constructs an ActionEngine.
@@ -116,6 +118,7 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 		suppressGesture: make(map[au05.ControlID]bool),
 		longSuppressed:  make(map[au05.ControlID]bool),
 		lastFocusReturn: make(map[string]macos.FrontmostApp),
+		scrollActFailAt: make(map[string]time.Time),
 		subs:            make(map[int]func(ActivityEntry)),
 	}
 }
@@ -141,6 +144,7 @@ func (e *ActionEngine) SyncConfig(cfg config.AppConfig) {
 	e.activeLayer = cp.ActiveLayer
 	e.pruneStaleSuppressLocked()
 	e.mu.Unlock()
+	e.notifyDoublePressSync()
 }
 
 // SyncDisabledTargets updates ActionEngine's cached DisabledTargets list cleanly without
@@ -210,6 +214,42 @@ func (e *ActionEngine) SetPTTStateCallback(fn func(active bool)) {
 	e.mu.Unlock()
 }
 
+// SetDoublePressSyncCallback registers a callback invoked whenever the active layer's knob
+// double-press enabled state changes (e.g. to sync au05.Manager.SetDoublePressEnabled).
+func (e *ActionEngine) SetDoublePressSyncCallback(fn func(ctrl au05.ControlID, enabled bool)) {
+	e.mu.Lock()
+	e.doublePressHook = fn
+	e.mu.Unlock()
+	if fn != nil {
+		e.notifyDoublePressSync()
+	}
+}
+
+func (e *ActionEngine) knobDoublePressEnabledLocked() bool {
+	if len(e.cfg.Layers) == 0 {
+		return false
+	}
+	idx := e.activeLayer
+	if idx < 0 || idx >= len(e.cfg.Layers) {
+		idx = 0
+	}
+	layer := e.cfg.Layers[idx]
+	if isPTT, _ := e.isControlPTTLocked(layer, au05.ControlKnobPress); isPTT {
+		return false
+	}
+	return layer.Knob.EffectiveDoublePress() != ""
+}
+
+func (e *ActionEngine) notifyDoublePressSync() {
+	e.mu.RLock()
+	fn := e.doublePressHook
+	enabled := e.knobDoublePressEnabledLocked()
+	e.mu.RUnlock()
+	if fn != nil {
+		fn(au05.ControlKnobPress, enabled)
+	}
+}
+
 // Subscribe registers a callback invoked on every new ActivityEntry.
 func (e *ActionEngine) Subscribe(fn func(ActivityEntry)) func() {
 	if fn == nil {
@@ -260,6 +300,7 @@ func (e *ActionEngine) UpdatePTTConfig(ptt config.PTTConfig) error {
 	if shouldRelease {
 		e.releaseActivePTTPreserveHeld(context.Background())
 	}
+	e.notifyDoublePressSync()
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.PTT = ptt
 		c.PTT.TriggerKeys = append([]string(nil), ptt.TriggerKeys...)
@@ -289,6 +330,7 @@ func (e *ActionEngine) SetActiveLayer(idx int) error {
 	e.cancelAutoSendLocked()
 	e.pruneStaleSuppressLocked()
 	e.mu.Unlock()
+	e.notifyDoublePressSync()
 
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.ActiveLayer = idx
@@ -321,6 +363,7 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 	layersCopy := e.cfg.Clone().Layers
 	activeLayer := e.activeLayer
 	e.mu.Unlock()
+	e.notifyDoublePressSync()
 
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.Layers = layersCopy
@@ -345,6 +388,7 @@ func (e *ActionEngine) ResetLayer(layerIdx int) error {
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
 	e.mu.Unlock()
+	e.notifyDoublePressSync()
 
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.Layers = layersCopy
@@ -363,6 +407,7 @@ func (e *ActionEngine) ResetAllLayers() error {
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
 	e.mu.Unlock()
+	e.notifyDoublePressSync()
 
 	return e.persistConfig(func(c *config.AppConfig) {
 		c.Layers = layersCopy
@@ -714,6 +759,12 @@ func (e *ActionEngine) isControlPTTLocked(layer config.LayerConfig, control au05
 // starts PTT and GestureUp releases it while suppressing trailing short_press/long_press events.
 // For regular `tap_hold` controls, raw GestureDown / GestureUp edges return nil.
 func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent) *ActivityEntry {
+	return e.HandleInputEventWithParams(ctx, ev, nil)
+}
+
+// HandleInputEventWithParams processes an au05.InputEvent with optional action parameters
+// (such as coalesced rotary `steps`).
+func (e *ActionEngine) HandleInputEventWithParams(ctx context.Context, ev au05.InputEvent, params map[string]any) *ActivityEntry {
 	source := "hardware"
 	if ev.Simulated {
 		source = "simulator"
@@ -761,7 +812,7 @@ func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent)
 		entry := e.releasePTTSession(ctx, token, "key_up", true)
 		return entry
 
-	case au05.GestureShortPress:
+	case au05.GestureShortPress, au05.GestureDoublePress:
 		if e.suppressGesture[ev.Control] || (e.activePTT != nil && e.activePTT.control == ev.Control) {
 			delete(e.suppressGesture, ev.Control)
 			delete(e.longSuppressed, ev.Control)
@@ -783,7 +834,7 @@ func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent)
 	}
 
 	actionStr, override := resolveLayerBinding(layer, ev.Control, ev.Gesture)
-	if actionStr == "" {
+	if actionStr == "" || strings.EqualFold(actionStr, "none") {
 		return nil
 	}
 
@@ -794,7 +845,7 @@ func (e *ActionEngine) HandleInputEvent(ctx context.Context, ev au05.InputEvent)
 		string(ev.Gesture),
 		targets.ActionID(actionStr),
 		override,
-		nil,
+		params,
 	)
 	return &entry
 }
@@ -1240,6 +1291,8 @@ func resolveLayerBinding(layer config.LayerConfig, control au05.ControlID, gestu
 		switch gesture {
 		case au05.GestureShortPress:
 			return strings.TrimSpace(layer.Knob.Press), ""
+		case au05.GestureDoublePress:
+			return layer.Knob.EffectiveDoublePress(), ""
 		case au05.GestureLongPress:
 			return strings.TrimSpace(layer.Knob.LongPress), ""
 		}
@@ -1511,8 +1564,48 @@ func (e *ActionEngine) ExecuteAction(
 		return entry
 	}
 
-	err := adapter.ExecuteAction(ctx, effectiveAction, params)
+	execParams := params
+	if effectiveAction == targets.ActionScrollUp || effectiveAction == targets.ActionScrollDown {
+		skipAct := targets.SkipActivateFromParams(execParams)
+		if !skipAct {
+			e.mu.RLock()
+			failAt := e.scrollActFailAt[adapter.ID()]
+			e.mu.RUnlock()
+			if !failAt.IsZero() && e.nowFn().Sub(failAt) < time.Second {
+				skipAct = true
+			} else if e.exec != nil {
+				if front, fErr := e.exec.FrontmostApp(ctx); fErr == nil && adapterMatchesFrontmost(adapter, front) {
+					skipAct = true
+				} else {
+					running, known := e.targetMgr.IsTargetRunning(adapter.ID())
+					if !known {
+						run, rErr := adapter.DetectRunning(ctx)
+						running = rErr == nil && run
+					}
+					if !running {
+						skipAct = true
+					}
+				}
+			}
+		}
+		if skipAct {
+			cloned := make(map[string]any, len(execParams)+1)
+			for k, v := range execParams {
+				cloned[k] = v
+			}
+			cloned["skipActivate"] = true
+			execParams = cloned
+		}
+	}
+
+	err := adapter.ExecuteAction(ctx, effectiveAction, execParams)
 	if err != nil {
+		if (effectiveAction == targets.ActionScrollUp || effectiveAction == targets.ActionScrollDown) &&
+			!targets.SkipActivateFromParams(execParams) && !errors.Is(err, macos.ErrAccessibilityRequired) {
+			e.mu.Lock()
+			e.scrollActFailAt[adapter.ID()] = e.nowFn()
+			e.mu.Unlock()
+		}
 		entry.OK = false
 		if errors.Is(err, macos.ErrAccessibilityRequired) {
 			entry.Message = "需要授予 macOS 辅助功能 (Accessibility) 权限以发送快捷键/滚动，请前往「状态与权限」开启"
@@ -1529,6 +1622,11 @@ func (e *ActionEngine) ExecuteAction(
 
 func isValidFrontmostApp(app macos.FrontmostApp) bool {
 	return strings.TrimSpace(app.BundleID) != "" || strings.TrimSpace(app.Name) != ""
+}
+
+func isVibeKeyStudioApp(app macos.FrontmostApp) bool {
+	return strings.EqualFold(strings.TrimSpace(app.BundleID), "dev.vibekey.studio") ||
+		strings.EqualFold(strings.TrimSpace(app.Name), "Vibe Key Studio")
 }
 
 func sameFrontmostApp(a, b macos.FrontmostApp) bool {
@@ -1609,7 +1707,7 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 
 		candidates := []macos.FrontmostApp{prev, mgrLastNonTarget, engineLastNonTarget}
 		for _, cand := range candidates {
-			if !isValidFrontmostApp(cand) || sameFrontmostApp(cand, frontmost) {
+			if !isValidFrontmostApp(cand) || isVibeKeyStudioApp(cand) || sameFrontmostApp(cand, frontmost) {
 				continue
 			}
 			if !e.isFrontmostAppRunning(ctx, cand) {
@@ -1630,7 +1728,7 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 		return fmt.Sprintf("已隐藏「%s」并切回上一应用", adapter.Name()), nil
 	}
 
-	if fmErr == nil && isValidFrontmostApp(frontmost) {
+	if fmErr == nil && isValidFrontmostApp(frontmost) && !isVibeKeyStudioApp(frontmost) {
 		isTargetApp := false
 		if e.targetMgr != nil {
 			for _, info := range e.targetMgr.ListTargets(ctx) {
@@ -1645,9 +1743,7 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 		}
 		e.mu.Lock()
 		e.lastFocusReturn[adapter.ID()] = frontmost
-		if !isTargetApp &&
-			!strings.EqualFold(strings.TrimSpace(frontmost.BundleID), "dev.vibekey.studio") &&
-			!strings.EqualFold(strings.TrimSpace(frontmost.Name), "Vibe Key Studio") {
+		if !isTargetApp {
 			e.lastNonTargetApp = frontmost
 		}
 		e.mu.Unlock()

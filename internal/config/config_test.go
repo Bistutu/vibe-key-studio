@@ -692,3 +692,58 @@ func TestAppConfigDisabledTargetsHelpersAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected persisted DisabledTargets: %v", loaded.DisabledTargets)
 	}
 }
+
+func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
+	cfg := DefaultConfig()
+	wantDefaults := []string{"next_session", "toggle_follow_mode", "quick_switcher"}
+	for i, want := range wantDefaults {
+		if got := cfg.Layers[i].Knob.DoublePress; got != want {
+			t.Fatalf("default layer %d DoublePress = %q, want %q", i, got, want)
+		}
+		if got := cfg.Layers[i].Knob.EffectiveDoublePress(); got != want {
+			t.Fatalf("default layer %d EffectiveDoublePress() = %q, want %q", i, got, want)
+		}
+	}
+
+	// Legacy config.json (no doublePress field on default layers) must backfill defaults on Load().
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	legacyJSON := `{
+  "version": 1,
+  "layers": [
+    {"id": "active-agent", "name": "活跃 Agent", "keys": [], "knob": {"cw": "scroll_down", "ccw": "scroll_up", "press": "focus", "longPress": "next_layer"}},
+    {"id": "app-switcher", "name": "应用切换", "keys": [], "knob": {"cw": "cycle_target", "ccw": "prev_target", "press": "smart_confirm", "longPress": "next_layer"}},
+    {"id": "workspace", "name": "工作区", "keys": [], "knob": {"cw": "scroll_down", "ccw": "scroll_up", "press": "focus", "longPress": "next_layer"}}
+  ]
+}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	upgraded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	for i, want := range wantDefaults {
+		if got := upgraded.Layers[i].Knob.DoublePress; got != want {
+			t.Fatalf("upgraded layer %d DoublePress = %q, want %q", i, got, want)
+		}
+	}
+
+	// Explicit "none" must persist across Save/Load without being backfilled.
+	upgraded.Layers[0].Knob.DoublePress = "none"
+	if err := store.Save(upgraded); err != nil {
+		t.Fatalf("Save disabled doublePress: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load disabled doublePress: %v", err)
+	}
+	if reloaded.Layers[0].Knob.DoublePress != "none" {
+		t.Fatalf("expected layer 0 DoublePress to remain \"none\", got %q", reloaded.Layers[0].Knob.DoublePress)
+	}
+	if got := reloaded.Layers[0].Knob.EffectiveDoublePress(); got != "" {
+		t.Fatalf("expected EffectiveDoublePress() == \"\" for \"none\", got %q", got)
+	}
+}

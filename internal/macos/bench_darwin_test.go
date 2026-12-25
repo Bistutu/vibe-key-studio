@@ -5,6 +5,7 @@ package macos
 import (
 	"context"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -181,4 +182,93 @@ func TestRound2CDarwinTISDroppedCallbackAndEditableAX(t *testing.T) {
 	if !evaluateEditableAX("AXTextArea", "", false, false, false, true, true, true) {
 		t.Fatal("expected AXSelectedText settable fallback to be treated as editable")
 	}
+}
+
+func TestScrollCursorTargetingDebounceAndEventSources(t *testing.T) {
+	// 1. CoreGraphics private/HID event sources initialize cleanly without error.
+	if err := darwinLib.load(); err != nil {
+		t.Fatalf("darwinLib.load(): %v", err)
+	}
+	if darwinLib.cgKeySource == 0 || darwinLib.cgScrollSource == 0 {
+		t.Fatalf("expected non-zero CGEventSources: key=%v scroll=%v", darwinLib.cgKeySource, darwinLib.cgScrollSource)
+	}
+
+	winPt := cgPoint{X: 500, Y: 100}
+	winSz := cgSize{W: 1000, H: 700}
+	wantTarget := scrollTargetForWindow(winPt, winSz)
+	if wantTarget.X != 1080 || wantTarget.Y != 450 {
+		t.Fatalf("scrollTargetForWindow = %+v, want (1080, 450)", wantTarget)
+	}
+
+	var mu sync.Mutex
+	curPos := cgPoint{X: 800, Y: 400} // inside window
+	var warps []cgPoint
+	ctrl := newScrollCursorController(
+		40*time.Millisecond,
+		func() (cgPoint, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return curPos, true
+		},
+		func(pt cgPoint) {
+			mu.Lock()
+			curPos = pt
+			warps = append(warps, pt)
+			mu.Unlock()
+		},
+	)
+
+	// 2. Cursor already inside AXFocusedWindow -> 0 warps, 0 restores.
+	ctrl.ensureCursorOverWindow(winPt, winSz)
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	if len(warps) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 0 warps when cursor is already inside window, got %+v", warps)
+	}
+	mu.Unlock()
+
+	// 3. Cursor outside window -> 1 warp on tick 1, 0 extra warps across rapid ticks, 1 restore after debounce.
+	mu.Lock()
+	curPos = cgPoint{X: 120, Y: 150}
+	warps = nil
+	mu.Unlock()
+
+	ctrl.ensureCursorOverWindow(winPt, winSz)
+	for i := 0; i < 4; i++ {
+		time.Sleep(10 * time.Millisecond)
+		ctrl.ensureCursorOverWindow(winPt, winSz)
+	}
+	mu.Lock()
+	if len(warps) != 1 || warps[0] != wantTarget {
+		mu.Unlock()
+		t.Fatalf("expected exactly 1 warp to %+v during continuous spin, got %+v", wantTarget, warps)
+	}
+	mu.Unlock()
+
+	// Wait past restore debounce -> cursor restores once back to (120, 150).
+	time.Sleep(70 * time.Millisecond)
+	mu.Lock()
+	if len(warps) != 2 || warps[1] != (cgPoint{X: 120, Y: 150}) {
+		mu.Unlock()
+		t.Fatalf("expected debounced restore to (120,150), got warps=%+v", warps)
+	}
+	mu.Unlock()
+
+	// 4. If user manually moves mouse during debounce window, automatic restore MUST be canceled.
+	mu.Lock()
+	curPos = cgPoint{X: 50, Y: 60}
+	warps = nil
+	mu.Unlock()
+	ctrl.ensureCursorOverWindow(winPt, winSz)
+	mu.Lock()
+	curPos = cgPoint{X: 700, Y: 300} // user physically moved mouse elsewhere inside window
+	mu.Unlock()
+	time.Sleep(70 * time.Millisecond)
+	mu.Lock()
+	if len(warps) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected restore canceled when user moved mouse manually, got warps=%+v", warps)
+	}
+	mu.Unlock()
 }

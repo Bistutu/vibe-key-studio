@@ -25,26 +25,31 @@ import (
 
 const (
 	kCGHIDEventTap            uint32 = 0
-	kCGEventLeftMouseDown     uint32 = 1
-	kCGEventLeftMouseUp       uint32 = 2
-	kCGEventMouseMoved        uint32 = 5
-	kCGEventFlagsChanged      uint32 = 12
-	kCGKeyboardEventKeycode   uint32 = 9
-	kCGMouseButtonLeft        uint32 = 0
-	kCGScrollEventUnitLine    uint32 = 1
-	kIOHIDRequestTypeListen   uint32 = 1
-	kIOHIDAccessTypeGranted   uint32 = 0
-	kCFAllocatorDefault       uintptr = 0
-	kCFStringEncodingUTF8     uint32  = 0x08000100
-	kAXErrorSuccess           int32   = 0
-	kAXValueTypeCGPoint       uint32  = 1
-	kAXValueTypeCGSize        uint32  = 2
-	dictationSymbolicHotkeyKey        = "164"
+	kCGEventLeftMouseDown            uint32  = 1
+	kCGEventLeftMouseUp              uint32  = 2
+	kCGEventMouseMoved               uint32  = 5
+	kCGEventFlagsChanged             uint32  = 12
+	kCGKeyboardEventKeycode          uint32  = 9
+	kCGMouseButtonLeft               uint32  = 0
+	kCGScrollEventUnitLine           uint32  = 1
+	kCGEventSourceStatePrivate       int32   = -1
+	kCGEventSourceStateHIDSystem     int32   = 1
+	kIOHIDRequestTypeListen          uint32  = 1
+	kIOHIDAccessTypeGranted          uint32  = 0
+	kCFAllocatorDefault              uintptr = 0
+	kCFStringEncodingUTF8            uint32  = 0x08000100
+	kAXErrorSuccess                  int32   = 0
+	kAXValueTypeCGPoint              uint32  = 1
+	kAXValueTypeCGSize               uint32  = 2
+	dictationSymbolicHotkeyKey               = "164"
 
-	activatePollInterval  = 25 * time.Millisecond
-	activatePollTimeout   = 650 * time.Millisecond
-	activateFallbackAfter = 225 * time.Millisecond
-	activateSettleDelay   = 60 * time.Millisecond
+	activatePollInterval     = 25 * time.Millisecond
+	activatePollTimeout      = 650 * time.Millisecond
+	activateFallbackAfter    = 225 * time.Millisecond
+	activateSettleDelay      = 95 * time.Millisecond
+	keyTapHoldDelay          = 8 * time.Millisecond
+	scrollCursorRestoreDelay = 350 * time.Millisecond
+	scrollCursorDriftPx      = 24.0
 
 	nsAppActivateAllWindows        uintptr = 1 << 0 // NSApplicationActivateAllWindows
 	nsAppActivateIgnoringOtherApps uintptr = 1 << 1 // NSApplicationActivateIgnoringOtherApps (legacy)
@@ -109,7 +114,11 @@ type darwinAPIs struct {
 	kCFTypeDictionaryValCallbacks   uintptr
 
 	// CoreGraphics
-	cgEventCreate                          func(source uintptr) uintptr
+	cgEventSourceCreate                         func(stateID int32) uintptr
+	cgEventSourceSetLocalEventsSuppression      func(source uintptr, seconds float64)
+	cgKeySource                                 uintptr
+	cgScrollSource                              uintptr
+	cgEventCreate                               func(source uintptr) uintptr
 	cgEventCreateKeyboardEvent             func(source uintptr, virtualKey uint16, keyDown uint8) uintptr
 	cgEventSetType                         func(event uintptr, eventType uint32)
 	cgEventSetFlags                        func(event uintptr, flags uint64)
@@ -179,6 +188,8 @@ var (
 	dictationCacheVal SymbolicHotkeyDictation
 	dictationCacheOK  bool
 	dictationCacheAt  time.Time
+
+	scrollCursor = newScrollCursorController(scrollCursorRestoreDelay, darwinGetCursorPos, darwinWarpCursorPos)
 )
 
 func (d *darwinAPIs) readGlobalPtr(sym uintptr) uintptr {
@@ -264,6 +275,26 @@ func (d *darwinAPIs) load() error {
 		}
 
 		// CoreGraphics (non-variadic CGEventCreateScrollWheelEvent2 avoids ARM64 varargs ABI issues)
+		if _, symErr := purego.Dlsym(cgLib, "CGEventSourceCreate"); symErr == nil {
+			purego.RegisterLibFunc(&d.cgEventSourceCreate, cgLib, "CGEventSourceCreate")
+		}
+		if _, symErr := purego.Dlsym(cgLib, "CGEventSourceSetLocalEventsSuppressionInterval"); symErr == nil {
+			purego.RegisterLibFunc(&d.cgEventSourceSetLocalEventsSuppression, cgLib, "CGEventSourceSetLocalEventsSuppressionInterval")
+		}
+		if d.cgEventSourceCreate != nil {
+			if src := d.cgEventSourceCreate(kCGEventSourceStateHIDSystem); src != 0 {
+				if d.cgEventSourceSetLocalEventsSuppression != nil {
+					d.cgEventSourceSetLocalEventsSuppression(src, 0.0)
+				}
+				d.cgKeySource = src
+			}
+			if src := d.cgEventSourceCreate(kCGEventSourceStatePrivate); src != 0 {
+				if d.cgEventSourceSetLocalEventsSuppression != nil {
+					d.cgEventSourceSetLocalEventsSuppression(src, 0.0)
+				}
+				d.cgScrollSource = src
+			}
+		}
 		purego.RegisterLibFunc(&d.cgEventCreate, cgLib, "CGEventCreate")
 		purego.RegisterLibFunc(&d.cgEventCreateKeyboardEvent, cgLib, "CGEventCreateKeyboardEvent")
 		purego.RegisterLibFunc(&d.cgEventSetType, cgLib, "CGEventSetType")
@@ -1120,7 +1151,7 @@ func (e *DarwinExecutor) postKeyEvent(keyCode uint16, flags uint64, down bool) e
 	if down {
 		downVal = 1
 	}
-	ev := darwinLib.cgEventCreateKeyboardEvent(0, keyCode, downVal)
+	ev := darwinLib.cgEventCreateKeyboardEvent(darwinLib.cgKeySource, keyCode, downVal)
 	if ev == 0 {
 		return errors.New("CGEventCreateKeyboardEvent returned NULL")
 	}
@@ -1139,7 +1170,7 @@ func (e *DarwinExecutor) postFlagsChanged(keyCode uint16, flags uint64, down boo
 	if down {
 		downVal = 1
 	}
-	ev := darwinLib.cgEventCreateKeyboardEvent(0, keyCode, downVal)
+	ev := darwinLib.cgEventCreateKeyboardEvent(darwinLib.cgKeySource, keyCode, downVal)
 	if ev == 0 {
 		return errors.New("CGEventCreateKeyboardEvent(flagsChanged) returned NULL")
 	}
@@ -1162,11 +1193,13 @@ func (e *DarwinExecutor) postKeyTap(keyCode uint16, flags uint64, soloModifier b
 		if err := e.postFlagsChanged(keyCode, flags, true); err != nil {
 			return err
 		}
+		time.Sleep(keyTapHoldDelay)
 		return e.postFlagsChanged(keyCode, flags, false)
 	}
 	if err := e.postKeyEvent(keyCode, flags, true); err != nil {
 		return err
 	}
+	time.Sleep(keyTapHoldDelay)
 	return e.postKeyEvent(keyCode, flags, false)
 }
 
@@ -1239,6 +1272,181 @@ func (e *DarwinExecutor) SendShortcut(ctx context.Context, keys []string) error 
 	return nil
 }
 
+func pointInsideRect(pt cgPoint, rectPt cgPoint, rectSz cgSize) bool {
+	if rectSz.W <= 0 || rectSz.H <= 0 {
+		return false
+	}
+	return pt.X >= rectPt.X && pt.X <= rectPt.X+rectSz.W &&
+		pt.Y >= rectPt.Y && pt.Y <= rectPt.Y+rectSz.H
+}
+
+func scrollTargetForWindow(winPt cgPoint, winSz cgSize) cgPoint {
+	return cgPoint{
+		X: winPt.X + winSz.W*0.58,
+		Y: winPt.Y + winSz.H*0.50,
+	}
+}
+
+func pointsNear(a, b cgPoint, maxDelta float64) bool {
+	return math.Abs(a.X-b.X) <= maxDelta && math.Abs(a.Y-b.Y) <= maxDelta
+}
+
+type scrollCursorController struct {
+	mu           sync.Mutex
+	restoreDelay time.Duration
+	getPos       func() (cgPoint, bool)
+	warpPos      func(cgPoint)
+	hasSaved     bool
+	savedPt      cgPoint
+	warpedPt     cgPoint
+	restoreGen   uint64
+	restoreTmr   *time.Timer
+}
+
+func newScrollCursorController(delay time.Duration, getPos func() (cgPoint, bool), warpPos func(cgPoint)) *scrollCursorController {
+	return &scrollCursorController{
+		restoreDelay: delay,
+		getPos:       getPos,
+		warpPos:      warpPos,
+	}
+}
+
+// ensureCursorOverWindow keeps the cursor in place if already inside the active window;
+// if outside, warps once to the window's main content area and debounces restoring the
+// original cursor position until restoreDelay elapses after the last scroll tick.
+func (c *scrollCursorController) ensureCursorOverWindow(winPt cgPoint, winSz cgSize) {
+	if c == nil || c.getPos == nil || c.warpPos == nil || winSz.W <= 0 || winSz.H <= 0 {
+		return
+	}
+	cur, ok := c.getPos()
+	if !ok {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if pointInsideRect(cur, winPt, winSz) {
+		if c.hasSaved {
+			if pointsNear(cur, c.warpedPt, scrollCursorDriftPx) {
+				// Still inside a continuous scroll burst after our own warp: extend restore debounce.
+				c.armRestoreLocked()
+			} else {
+				// User physically moved the mouse inside the window; cancel automatic restore.
+				c.clearRestoreLocked()
+			}
+		}
+		return
+	}
+
+	target := scrollTargetForWindow(winPt, winSz)
+	if !c.hasSaved {
+		c.savedPt = cur
+		c.hasSaved = true
+	}
+	c.warpedPt = target
+	c.warpPos(target)
+	c.armRestoreLocked()
+}
+
+func (c *scrollCursorController) armRestoreLocked() {
+	c.restoreGen++
+	gen := c.restoreGen
+	if c.restoreTmr != nil {
+		c.restoreTmr.Stop()
+	}
+	c.restoreTmr = time.AfterFunc(c.restoreDelay, func() {
+		c.finishRestore(gen)
+	})
+}
+
+func (c *scrollCursorController) clearRestoreLocked() {
+	c.restoreGen++
+	c.hasSaved = false
+	if c.restoreTmr != nil {
+		c.restoreTmr.Stop()
+		c.restoreTmr = nil
+	}
+}
+
+func (c *scrollCursorController) finishRestore(gen uint64) {
+	c.mu.Lock()
+	if !c.hasSaved || c.restoreGen != gen {
+		c.mu.Unlock()
+		return
+	}
+	saved := c.savedPt
+	warped := c.warpedPt
+	c.hasSaved = false
+	c.restoreTmr = nil
+	getPos := c.getPos
+	warpPos := c.warpPos
+	c.mu.Unlock()
+
+	// Only restore if the user did not manually move the mouse elsewhere during the debounce window.
+	if getPos != nil {
+		if cur, ok := getPos(); ok && !pointsNear(cur, warped, scrollCursorDriftPx) {
+			return
+		}
+	}
+	if warpPos != nil {
+		warpPos(saved)
+	}
+}
+
+func darwinGetCursorPos() (cgPoint, bool) {
+	if darwinLib.cgEventCreate == nil || darwinLib.cgEventGetLocation == nil {
+		return cgPoint{}, false
+	}
+	ev := darwinLib.cgEventCreate(0)
+	if ev == 0 {
+		return cgPoint{}, false
+	}
+	pt := darwinLib.cgEventGetLocation(ev)
+	darwinLib.cfRelease(ev)
+	return pt, true
+}
+
+func darwinWarpCursorPos(pt cgPoint) {
+	if darwinLib.cgWarpMouseCursorPosition == nil {
+		return
+	}
+	_ = darwinLib.cgWarpMouseCursorPosition(pt)
+	if darwinLib.cgAssociateMouseAndMouseCursorPosition != nil {
+		_ = darwinLib.cgAssociateMouseAndMouseCursorPosition(1)
+	}
+	if darwinLib.cgEventCreateMouseEvent != nil && darwinLib.cgEventPost != nil {
+		if mv := darwinLib.cgEventCreateMouseEvent(darwinLib.cgScrollSource, kCGEventMouseMoved, pt, kCGMouseButtonLeft); mv != 0 {
+			darwinLib.cgEventPost(kCGHIDEventTap, mv)
+			darwinLib.cfRelease(mv)
+		}
+	}
+}
+
+func (e *DarwinExecutor) frontmostFocusedWindowRect(ctx context.Context) (cgPoint, cgSize, bool) {
+	front, err := e.FrontmostApp(ctx)
+	if err != nil || front.PID <= 0 {
+		return cgPoint{}, cgSize{}, false
+	}
+	axApp := darwinLib.axUIElementCreateApplication(int32(front.PID))
+	if axApp == 0 {
+		return cgPoint{}, cgSize{}, false
+	}
+	defer darwinLib.cfRelease(axApp)
+	if darwinLib.axUIElementSetMessagingTimeout != nil {
+		_ = darwinLib.axUIElementSetMessagingTimeout(axApp, axIPCTimeoutSec)
+	}
+	win, ok := darwinLib.axCopyAttr(axApp, "AXFocusedWindow")
+	if !ok {
+		win, ok = darwinLib.axCopyAttr(axApp, "AXMainWindow")
+		if !ok {
+			return cgPoint{}, cgSize{}, false
+		}
+	}
+	defer darwinLib.cfRelease(win)
+	return darwinLib.axRect(win)
+}
+
 func (e *DarwinExecutor) SendScroll(ctx context.Context, deltaY int) error {
 	if deltaY == 0 {
 		return nil
@@ -1256,11 +1464,18 @@ func (e *DarwinExecutor) SendScroll(ctx context.Context, deltaY int) error {
 		return errors.New("CGEventCreateScrollWheelEvent2 unavailable")
 	}
 
-	ev := darwinLib.cgEventCreateScrollWheelEvent(0, kCGScrollEventUnitLine, 1, int32(deltaY), 0, 0)
+	// Route scroll to the active AI app's focused window if the mouse cursor is currently outside it.
+	if winPt, winSz, ok := e.frontmostFocusedWindowRect(ctx); ok {
+		scrollCursor.ensureCursorOverWindow(winPt, winSz)
+	}
+
+	ev := darwinLib.cgEventCreateScrollWheelEvent(darwinLib.cgScrollSource, kCGScrollEventUnitLine, 1, int32(deltaY), 0, 0)
 	if ev == 0 {
 		return errors.New("CGEventCreateScrollWheelEvent2 returned NULL")
 	}
 	defer darwinLib.cfRelease(ev)
+	// Explicitly clear modifier flags so physically held Cmd/Shift/Ctrl never turn scrolling into zoom/horizontal scroll.
+	darwinLib.cgEventSetFlags(ev, 0)
 	darwinLib.cgEventPost(kCGHIDEventTap, ev)
 	return nil
 }

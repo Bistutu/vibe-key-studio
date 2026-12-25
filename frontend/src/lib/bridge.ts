@@ -82,6 +82,7 @@ const CONTROL_NAMES: Record<ControlIndex, string> = {
 
 const GESTURE_LABELS: Record<GestureKind, string> = {
   short_press: "短按",
+  double_press: "双击",
   long_press: "长按",
   rotate_cw: "顺时针旋转",
   rotate_ccw: "逆时针旋转",
@@ -843,7 +844,15 @@ class MockBridge implements StudioBridge {
       actionId = gesture === "long_press" ? slot.long : slot.short;
       targetOverride = slot.targetOverride;
     } else if (control === 3) {
-      actionId = gesture === "long_press" ? layer.knob.longPress : layer.knob.press;
+      if (gesture === "double_press") {
+        const dp = layer.knob.doublePress;
+        if (!dp || dp === "none") {
+          return this.emit();
+        }
+        actionId = dp;
+      } else {
+        actionId = gesture === "long_press" ? layer.knob.longPress : layer.knob.press;
+      }
     } else if (control === 4) {
       actionId = layer.knob.cw;
     } else if (control === 5) {

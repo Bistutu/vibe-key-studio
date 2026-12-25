@@ -679,3 +679,79 @@ func TestStudioServiceSetTargetEnabledAndHTTPBridge(t *testing.T) {
 		t.Fatalf("expected antigravity Enabled=true after POST /api/target/enabled")
 	}
 }
+
+func TestStudioService_KnobDoublePressAndRotaryCoalescing(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+
+	// 1. Snapshot exposes default Knob.DoublePress across all 3 layers.
+	snap := svc.GetSnapshot()
+	if snap.Layers[0].Knob.DoublePress != "next_session" ||
+		snap.Layers[1].Knob.DoublePress != "toggle_follow_mode" ||
+		snap.Layers[2].Knob.DoublePress != "quick_switcher" {
+		t.Fatalf("unexpected default Knob.DoublePress values: %+v %+v %+v",
+			snap.Layers[0].Knob, snap.Layers[1].Knob, snap.Layers[2].Knob)
+	}
+
+	// 2. SimulateInput accepts "double_press" and dispatches next_session.
+	st, err := svc.SimulateInput(int(au05.ControlKnobPress), "double_press")
+	if err != nil {
+		t.Fatalf("SimulateInput double_press: %v", err)
+	}
+	if len(st.Activities) == 0 || st.Activities[0].ActionID != targets.ActionNextSession {
+		t.Fatalf("expected next_session from double_press, got %+v", st.Activities)
+	}
+
+	// 3. Updating layer knob DoublePress to "none" disables it and persists cleanly.
+	layer0 := st.Layers[0]
+	layer0.Knob.DoublePress = "none"
+	updated, err := svc.UpdateLayerKeymap(layer0)
+	if err != nil {
+		t.Fatalf("UpdateLayerKeymap disable doublePress: %v", err)
+	}
+	if updated.Layers[0].Knob.DoublePress != "none" {
+		t.Fatalf("expected DoublePress=\"none\", got %q", updated.Layers[0].Knob.DoublePress)
+	}
+
+	// 4. Coalescing rotary ticks in inputWorker batches same-direction ticks without dropping trailing key press.
+	mockExec.ResetCalls()
+	for i := 0; i < 4; i++ {
+		svc.inputCh <- au05.InputEvent{
+			Control:   au05.ControlKnobCW,
+			Gesture:   au05.GestureRotateCW,
+			Simulated: true,
+			Timestamp: time.Now().UTC(),
+		}
+	}
+	svc.inputCh <- au05.InputEvent{
+		Control:   au05.ControlKey2,
+		Gesture:   au05.GestureShortPress,
+		Simulated: true,
+		Timestamp: time.Now().UTC(),
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var sawSend bool
+	var totalScroll int
+	for time.Now().Before(deadline) {
+		totalScroll = 0
+		sawSend = false
+		for _, c := range mockExec.RecordedCalls() {
+			if c.Method == "SendScroll" && len(c.Args) > 0 {
+				if d, ok := c.Args[0].(int); ok {
+					totalScroll += d
+				}
+			}
+			if c.Method == "SendShortcut" {
+				sawSend = true
+			}
+		}
+		if sawSend && totalScroll == -12 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !sawSend || totalScroll != -12 {
+		t.Fatalf("expected coalesced total scroll -12 and trailing SendShortcut preserved; sawSend=%v totalScroll=%d calls=%+v",
+			sawSend, totalScroll, mockExec.RecordedCalls())
+	}
+}

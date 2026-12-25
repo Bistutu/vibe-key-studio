@@ -280,7 +280,16 @@ export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
  * control on the AU05 hardware illustration (pure preview, zero OS side effects).
  */
 export function formatVirtualPreview(opts: {
-  kind: "ptt_hold" | "ptt_release" | "key_short" | "key_long" | "knob_press" | "knob_long" | "knob_cw" | "knob_ccw";
+  kind:
+    | "ptt_hold"
+    | "ptt_release"
+    | "key_short"
+    | "key_long"
+    | "knob_press"
+    | "knob_double"
+    | "knob_long"
+    | "knob_cw"
+    | "knob_ccw";
   label: string;
   targetName?: string;
   triggerKeys?: string[];
@@ -297,6 +306,10 @@ export function formatVirtualPreview(opts: {
       return `预览 · 长按将对 ${target} 执行「${opts.label}」`;
     case "knob_press":
       return `预览 · 按下旋钮将执行「${opts.label}」`;
+    case "knob_double":
+      return opts.label
+        ? `预览 · 双击旋钮将对 ${target} 执行「${opts.label}」`
+        : "预览 · 旋钮双击已关闭（单按零延迟）";
     case "knob_long":
       return `预览 · 长按旋钮将执行「${opts.label}」`;
     case "knob_cw":

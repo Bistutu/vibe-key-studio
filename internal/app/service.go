@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	hookStatusCacheTTL = 30 * time.Second
-	inputQueueDepth    = 64
+	hookStatusCacheTTL      = 30 * time.Second
+	inputQueueDepth         = 64
+	maxCoalescedRotarySteps = 6
 )
 
 // HardwareSettings mirrors the safe device parameters edited from the UI.
@@ -62,10 +63,11 @@ type KeySlotView struct {
 
 // KnobView is the UI representation of the AU05 rotary encoder binding.
 type KnobView struct {
-	CW        string `json:"cw"`
-	CCW       string `json:"ccw"`
-	Press     string `json:"press"`
-	LongPress string `json:"longPress"`
+	CW          string `json:"cw"`
+	CCW         string `json:"ccw"`
+	Press       string `json:"press"`
+	DoublePress string `json:"doublePress,omitempty"`
+	LongPress   string `json:"longPress"`
 }
 
 // LayerView is the UI representation of one Vibe Key layer.
@@ -393,6 +395,11 @@ func (s *StudioService) registerSubscriptions() {
 		s.requestBroadcast()
 	})
 
+	// Keep AU05 hardware GestureRecognizer double-press window synced with active layer's Knob.DoublePress.
+	s.actionEngine.SetDoublePressSyncCallback(func(ctrl au05.ControlID, enabled bool) {
+		s.au05Mgr.SetDoublePressEnabled(ctrl, enabled)
+	})
+
 	var unsubs []func()
 
 	// Non-blocking HID input queue: IOKit callback pushes into bounded FIFO and returns immediately.
@@ -592,20 +599,49 @@ func (s *StudioService) startWorkers(workerCtx context.Context) {
 		}
 	}()
 
-	// 2. Ordered non-blocking HID input dispatch worker.
+	// 2. Ordered non-blocking HID input dispatch worker with rotary coalescing (up to 6 ticks).
 	s.workerWG.Add(1)
 	go func() {
 		defer s.workerWG.Done()
+		var pending *au05.InputEvent
 		for {
-			select {
-			case <-workerCtx.Done():
-				return
-			case ev := <-s.inputCh:
-				ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
-				s.actionEngine.HandleInputEvent(ctx, ev)
-				cancel()
-				s.requestBroadcast()
+			var ev au05.InputEvent
+			if pending != nil {
+				ev = *pending
+				pending = nil
+			} else {
+				select {
+				case <-workerCtx.Done():
+					return
+				case ev = <-s.inputCh:
+				}
 			}
+
+			steps := 1
+			if ev.Gesture == au05.GestureRotateCW || ev.Gesture == au05.GestureRotateCCW {
+				for steps < maxCoalescedRotarySteps {
+					select {
+					case nextEv := <-s.inputCh:
+						if nextEv.Gesture == ev.Gesture && nextEv.Control == ev.Control {
+							steps++
+							continue
+						}
+						cp := nextEv
+						pending = &cp
+					default:
+					}
+					break
+				}
+			}
+
+			ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
+			if steps > 1 {
+				s.actionEngine.HandleInputEventWithParams(ctx, ev, map[string]any{"steps": steps})
+			} else {
+				s.actionEngine.HandleInputEvent(ctx, ev)
+			}
+			cancel()
+			s.requestBroadcast()
 		}
 	}()
 
@@ -658,6 +694,7 @@ func CloseService(s *StudioService) error {
 
 	s.actionEngine.SetLEDHintCallback(nil)
 	s.actionEngine.SetPTTStateCallback(nil)
+	s.actionEngine.SetDoublePressSyncCallback(nil)
 	for _, u := range unsubs {
 		u()
 	}
@@ -927,10 +964,11 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 			Subtitle: l.Description,
 			Keys:     keys,
 			Knob: KnobView{
-				CW:        l.Knob.CW,
-				CCW:       l.Knob.CCW,
-				Press:     l.Knob.Press,
-				LongPress: l.Knob.LongPress,
+				CW:          l.Knob.CW,
+				CCW:         l.Knob.CCW,
+				Press:       l.Knob.Press,
+				DoublePress: l.Knob.DoublePress,
+				LongPress:   l.Knob.LongPress,
 			},
 		})
 	}
@@ -1110,6 +1148,8 @@ func (s *StudioService) SimulateInput(control int, gesture string) (StudioState,
 		g = au05.GestureUp
 	case "short_press", "press", "short":
 		g = au05.GestureShortPress
+	case "double_press", "double", "dbl":
+		g = au05.GestureDoublePress
 	case "long_press", "long":
 		g = au05.GestureLongPress
 	case "rotate_cw", "cw":
@@ -1224,11 +1264,16 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 		})
 	}
 	target.Keys = newKeys
+	dp := strings.TrimSpace(layer.Knob.DoublePress)
+	if dp == "" || strings.EqualFold(dp, "none") {
+		dp = "none"
+	}
 	target.Knob = config.KnobConfig{
-		CW:        layer.Knob.CW,
-		CCW:       layer.Knob.CCW,
-		Press:     layer.Knob.Press,
-		LongPress: layer.Knob.LongPress,
+		CW:          layer.Knob.CW,
+		CCW:         layer.Knob.CCW,
+		Press:       layer.Knob.Press,
+		DoublePress: dp,
+		LongPress:   layer.Knob.LongPress,
 	}
 
 	if err := s.actionEngine.UpdateLayers(layers); err != nil {

@@ -769,6 +769,37 @@ async function main() {
       "clicking deck-knob-press must only show virtual preview, not execute real action"
     );
 
+    // Knob Double-Click inspector control (`knob-double-press-select`), virtual preview (`deck-knob-double`),
+    // and opt-in real trigger disablement when set to `none`, restored by Reset Layer.
+    await driver.waitVisible("knob-double-press-select");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="knob-double-press-select"]\')?.getAttribute("data-value") === "next_session"'
+    );
+    if (screenshotDir) {
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "device-studio-knob-dark.png"));
+    }
+    await driver.click("deck-knob-double");
+    await driver.waitVisible("deck-virtual-preview");
+    await driver.sleep(100);
+    assert.equal(
+      ((await getBackendState()).activities || []).length,
+      beforePreviewCount,
+      "clicking deck-knob-double must only show virtual preview, not execute real action"
+    );
+    await driver.selectMacOption("knob-double-press-select", "none");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="knob-double-press-select"]\')?.getAttribute("data-value") === "none"'
+    );
+    const doubleBtnDisabled = await driver.evalExpr(
+      'Boolean(document.querySelector(\'[data-testid="inspector-test-knob-double"]\')?.disabled)'
+    );
+    assert.equal(doubleBtnDisabled, true, "inspector-test-knob-double must be disabled when doublePress=none");
+    await driver.click("reset-layer-btn");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="knob-double-press-select"]\')?.getAttribute("data-value") === "next_session"'
+    );
+
     await driver.click("deck-key-2");
     await driver.waitVisible("deck-virtual-preview");
     await driver.sleep(120);

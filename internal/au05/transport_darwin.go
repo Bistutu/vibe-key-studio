@@ -737,11 +737,11 @@ func (t *IOKitTransport) handleInputReport(result int32, reportID uint32, report
 	t.api.memcpy(unsafe.Pointer(&cp[0]), reportPtr, uintptr(reportLen))
 	runtime.KeepAlive(cp)
 
-	// Normalize if macOS stripped the leading Report ID byte.
-	if reportID == uint32(VendorReportID) && len(cp) == ReportSize-1 {
+	// Normalize if macOS stripped the leading Report ID byte (63B or unprefixed 64B payload).
+	if reportID == uint32(VendorReportID) && cp[0] != VendorReportID && len(cp) >= ReportSize-1 {
 		prefixed := make([]byte, ReportSize)
 		prefixed[0] = VendorReportID
-		copy(prefixed[1:], cp)
+		copy(prefixed[1:], cp[:ReportSize-1])
 		cp = prefixed
 	}
 

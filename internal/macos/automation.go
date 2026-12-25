@@ -96,6 +96,7 @@ const (
 	FlagControl      uint64 = 0x00040000 // kCGEventFlagMaskControl
 	FlagAlternate    uint64 = 0x00080000 // kCGEventFlagMaskAlternate (Option)
 	FlagCommand      uint64 = 0x00100000 // kCGEventFlagMaskCommand
+	FlagNumericPad   uint64 = 0x00200000 // kCGEventFlagMaskNumericPad
 	FlagSecondaryFn  uint64 = 0x00800000 // kCGEventFlagMaskSecondaryFn
 
 	DeviceMaskLeftCtrl   uint64 = 0x00000001 // NX_DEVICELCTLKEYMASK
@@ -217,19 +218,38 @@ var soloModifiers = map[string]soloModDef{
 }
 
 var modifierFlags = map[string]uint64{
-	"cmd":         FlagCommand,
+	"cmd":         FlagCommand | DeviceMaskLeftCmd,
 	"left_cmd":    FlagCommand | DeviceMaskLeftCmd,
 	"right_cmd":   FlagCommand | DeviceMaskRightCmd,
-	"ctrl":        FlagControl,
+	"ctrl":        FlagControl | DeviceMaskLeftCtrl,
 	"left_ctrl":   FlagControl | DeviceMaskLeftCtrl,
 	"right_ctrl":  FlagControl | DeviceMaskRightCtrl,
-	"opt":         FlagAlternate,
+	"opt":         FlagAlternate | DeviceMaskLeftOpt,
 	"left_opt":    FlagAlternate | DeviceMaskLeftOpt,
 	"right_opt":   FlagAlternate | DeviceMaskRightOpt,
-	"shift":       FlagShift,
+	"shift":       FlagShift | DeviceMaskLeftShift,
 	"left_shift":  FlagShift | DeviceMaskLeftShift,
 	"right_shift": FlagShift | DeviceMaskRightShift,
 	"fn":          FlagSecondaryFn,
+}
+
+// implicitKeyFlags returns the hardware-matching CGEventFlags macOS attaches to arrow,
+// navigation, and function keys so Electron/AppKit shortcut matchers recognize them reliably.
+func implicitKeyFlags(keyName string, keyCode uint16) uint64 {
+	// Arrow keys (left=0x7B, right=0x7C, down=0x7D, up=0x7E) carry NumericPad + SecondaryFn on macOS.
+	if keyCode >= 0x7B && keyCode <= 0x7E {
+		return FlagNumericPad | FlagSecondaryFn
+	}
+	switch keyName {
+	case "home", "end", "pageup", "pagedown", "forwarddelete":
+		return FlagSecondaryFn
+	}
+	if len(keyName) >= 2 && keyName[0] == 'f' {
+		if n, err := strconv.Atoi(keyName[1:]); err == nil && n >= 1 && n <= 20 {
+			return FlagSecondaryFn
+		}
+	}
+	return 0
 }
 
 // macOS Carbon virtual keycodes (HIToolbox/Events.h).
@@ -513,7 +533,7 @@ func ParseShortcut(keys []string) (Shortcut, error) {
 		if code, ok := keyCodes[tok]; ok {
 			return Shortcut{
 				KeyCode:     code,
-				Flags:       modifierFlags[tok],
+				Flags:       modifierFlags[tok] | implicitKeyFlags(tok, code),
 				IsDoubleTap: true,
 				KeyName:     tok,
 			}, nil
@@ -558,6 +578,7 @@ func ParseShortcut(keys []string) (Shortcut, error) {
 	if !ok {
 		return Shortcut{}, fmt.Errorf("%w: unknown key %q", ErrInvalidShortcut, mainKey)
 	}
+	flags |= implicitKeyFlags(mainKey, code)
 
 	return Shortcut{
 		KeyCode:   code,

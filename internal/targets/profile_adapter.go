@@ -261,9 +261,12 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 		return errors.New("macos executor is nil")
 	}
 
+	skipActivate := SkipActivateFromParams(params)
+	isScroll := action == ActionScrollUp || action == ActionScrollDown
+
 	// For CLI-hosted targets (RequireProcess != ""), do not blindly pop open a blank terminal
-	// window when the CLI process isn't running (unless explicitly asked to focus).
-	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" && action != ActionFocus {
+	// window when the CLI process isn't running (unless explicitly asked to focus or scrolling in place).
+	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" && action != ActionFocus && !(isScroll && skipActivate) {
 		running, _ := a.DetectRunning(ctx)
 		if !running {
 			return fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", a.spec.Name, reqProc)
@@ -299,7 +302,7 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 	// Handle ActionFocusInput via 3-tier FocusInputBox unless profile overrides with a custom non-shortcut action.
 	if action == ActionFocusInput {
 		if customSpec, hasCustom := a.spec.Actions[string(ActionFocusInput)]; hasCustom && strings.ToLower(strings.TrimSpace(customSpec.Type)) != "shortcut" {
-			return a.executeSpecDepth(ctx, customSpec, true, 0)
+			return a.executeSpecDepth(ctx, customSpec, true, 0, params)
 		}
 		if a.spec.Activation.ActivateBeforeAction {
 			if err := a.ensureActivated(ctx); err != nil {
@@ -322,10 +325,10 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 		}
 	}
 
-	return a.executeSpecDepth(ctx, spec, action != ActionFocus, 0)
+	return a.executeSpecDepth(ctx, spec, action != ActionFocus && !skipActivate, 0, params)
 }
 
-func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool, depth int) error {
+func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool, depth int, params map[string]any) error {
 	if depth > config.MaxSequenceDepth {
 		return fmt.Errorf("sequence action exceeded max recursion depth (%d)", config.MaxSequenceDepth)
 	}
@@ -350,6 +353,7 @@ func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.Actio
 		if delta == 0 {
 			delta = -4
 		}
+		delta *= ScrollStepsFromParams(params)
 		if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
 			if err := a.ensureActivated(ctx); err != nil {
 				return err
@@ -399,7 +403,7 @@ func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.Actio
 			return fmt.Errorf("sequence action exceeded max steps (%d > %d)", len(spec.Steps), config.MaxSequenceSteps)
 		}
 		for i, step := range spec.Steps {
-			if err := a.executeSpecDepth(ctx, step, allowAutoActivate && i == 0, depth+1); err != nil {
+			if err := a.executeSpecDepth(ctx, step, allowAutoActivate && i == 0, depth+1, params); err != nil {
 				return fmt.Errorf("sequence step %d: %w", i, err)
 			}
 			delayMs := step.DelayMs
@@ -644,6 +648,10 @@ func fallbackActionSpec(action ActionID) (config.ActionSpec, bool) {
 		return config.ActionSpec{Type: "shortcut", Keys: []string{"escape"}}, true
 	case ActionNewChat:
 		return config.ActionSpec{Type: "shortcut", Keys: []string{"cmd", "n"}}, true
+	case ActionPrevSession:
+		return config.ActionSpec{Type: "shortcut", Keys: []string{"cmd", "shift", "["}}, true
+	case ActionNextSession:
+		return config.ActionSpec{Type: "shortcut", Keys: []string{"cmd", "shift", "]"}}, true
 	case ActionScrollUp:
 		return config.ActionSpec{Type: "scroll", DeltaY: 4}, true
 	case ActionScrollDown:
@@ -1007,6 +1015,8 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"reject":         {Type: "shortcut", Keys: []string{"escape"}},
 				"stop":           {Type: "shortcut", Keys: []string{"escape"}},
 				"new_chat":       {Type: "shortcut", Keys: []string{"cmd", "shift", "o"}},
+				"prev_session":   {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session":   {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
 				"quick_switcher": {Type: "shortcut", Keys: []string{"cmd", "k"}},
 				"toggle_sidebar": {Type: "shortcut", Keys: []string{"cmd", "b"}},
 				"scroll_up":      {Type: "scroll", DeltaY: 4},
@@ -1081,6 +1091,8 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"toggle_mode":  {Type: "shortcut", Keys: []string{"shift", "tab"}},
 				"toggle_diff":  {Type: "shortcut", Keys: []string{"ctrl", "o"}},
 				"new_chat":     {Type: "shortcut", Keys: []string{"escape"}},
+				"prev_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
 				"scroll_up":    {Type: "scroll", DeltaY: 4},
 				"scroll_down":  {Type: "scroll", DeltaY: -4},
 			},
@@ -1111,7 +1123,9 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"approve":         {Type: "shortcut", Keys: []string{"cmd", "return"}},
 				"reject":          {Type: "shortcut", Keys: []string{"cmd", "backspace"}},
 				"stop":            {Type: "shortcut", Keys: []string{"cmd", "shift", "backspace"}},
-				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "n"}},
+				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "shift", "l"}},
+				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
 				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "i"}},
 				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
 				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
@@ -1143,10 +1157,13 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "l"}},
 				"voice_toggle":    {Type: "dictation"},
 				"dictation":       {Type: "dictation"},
-				"send":            {Type: "shortcut", Keys: []string{"cmd", "return"}},
+				"send":            {Type: "shortcut", Keys: []string{"return"}},
 				"approve":         {Type: "shortcut", Keys: []string{"cmd", "return"}},
 				"reject":          {Type: "shortcut", Keys: []string{"cmd", "backspace"}},
 				"stop":            {Type: "shortcut", Keys: []string{"escape"}},
+				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "shift", "l"}},
+				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
 				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "l"}},
 				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
 				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
@@ -1174,7 +1191,7 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
 			Actions: map[string]config.ActionSpec{
 				"focus":           {Type: "activate"},
-				"focus_input":     {Type: "shortcut", Keys: []string{"ctrl", "shift", "a"}},
+				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "\\"}},
 				"voice_toggle":    {Type: "dictation"},
 				"dictation":       {Type: "dictation"},
 				"send":            {Type: "shortcut", Keys: []string{"cmd", "return"}},
@@ -1182,7 +1199,9 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"reject":          {Type: "shortcut", Keys: []string{"escape"}},
 				"stop":            {Type: "shortcut", Keys: []string{"escape"}},
 				"new_chat":        {Type: "shortcut", Keys: []string{"ctrl", "n"}},
-				"quick_switcher":  {Type: "shortcut", Keys: []string{"ctrl", "shift", "a"}},
+				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
+				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "\\"}},
 				"toggle_diff":     {Type: "shortcut", Keys: []string{"ctrl", "shift", "r"}},
 				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
 				"toggle_terminal": {Type: "shortcut", Keys: []string{"ctrl", "`"}},
@@ -1217,6 +1236,8 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"approve":      {Type: "shortcut", Keys: []string{"return"}},
 				"reject":       {Type: "shortcut", Keys: []string{"escape"}},
 				"stop":         {Type: "shortcut", Keys: []string{"escape"}},
+				"prev_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
 				"scroll_up":    {Type: "scroll", DeltaY: 4},
 				"scroll_down":  {Type: "scroll", DeltaY: -4},
 			},

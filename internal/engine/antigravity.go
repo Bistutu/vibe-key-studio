@@ -115,7 +115,7 @@ func defaultAntigravityProfileSpec() config.ProfileSpec {
 			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
 			string(targets.ActionApprove):        {Type: "shortcut", Keys: []string{"opt", "return"}},
 			string(targets.ActionReject):         {Type: "shortcut", Keys: []string{"escape"}},
-			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"cmd", "."}},
+			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"escape"}},
 			string(targets.ActionNewChat):        {Type: "shortcut", Keys: []string{"cmd", "n"}},
 			string(targets.ActionQuickSwitcher):  {Type: "shortcut", Keys: []string{"cmd", "k"}},
 			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
@@ -427,16 +427,20 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 		return err
 
 	case targets.ActionScrollUp:
-		if err := a.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := a.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
-		return a.exec.SendScroll(ctx, 3)
+		return a.exec.SendScroll(ctx, 3*targets.ScrollStepsFromParams(params))
 
 	case targets.ActionScrollDown:
-		if err := a.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := a.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
-		return a.exec.SendScroll(ctx, -3)
+		return a.exec.SendScroll(ctx, -3*targets.ScrollStepsFromParams(params))
 
 	case targets.ActionNewChat:
 		if prompt, ok := params["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
@@ -465,7 +469,7 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 	case "shortcut":
 		return a.exec.SendShortcut(ctx, spec.Keys)
 	case "scroll":
-		return a.exec.SendScroll(ctx, spec.DeltaY)
+		return a.exec.SendScroll(ctx, spec.DeltaY*targets.ScrollStepsFromParams(params))
 	case "dictation":
 		return a.exec.TriggerDictation(ctx)
 	case "activate":
