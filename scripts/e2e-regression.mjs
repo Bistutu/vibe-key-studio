@@ -239,14 +239,14 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
     },
     async waitVisible(testId) {
       await waitFor(
-        `const el = document.querySelector('[data-testid="${testId}"]'); return !!el && el.offsetParent !== null;`,
+        `const el = document.querySelector('[data-testid="${testId}"]'); if (!el) return false; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display !== "none" && st.visibility !== "hidden" && r.width > 0 && r.height > 0;`,
         15000,
         `visible:${testId}`
       );
     },
     async waitHiddenOrDetached(testId) {
       await waitFor(
-        `const el = document.querySelector('[data-testid="${testId}"]'); return !el || el.offsetParent === null;`,
+        `const el = document.querySelector('[data-testid="${testId}"]'); if (!el) return true; const st = getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display === "none" || st.visibility === "hidden" || r.width === 0 || r.height === 0;`,
         15000,
         `hidden:${testId}`
       );
