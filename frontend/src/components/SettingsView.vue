@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
 import { formatDeviceStatusPill, formatTriggerKeys } from "../lib/studioHelpers";
-import type {
-  AgentStatus,
-  HardwareSettings,
-  LEDMode,
-  PTTConfig,
-  SelfCheckReport,
-  StudioState,
-  ThemeMode,
-  TransportMode,
-  WindowStyle,
+import {
+  getStatusMeta,
+  type AgentStatus,
+  type HardwareSettings,
+  type LEDMode,
+  type PTTConfig,
+  type SelfCheckReport,
+  type StudioState,
+  type ThemeMode,
+  type TransportMode,
+  type WindowStyle,
 } from "../types/studio";
 import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
@@ -43,6 +44,7 @@ const emit = defineEmits<{
   updateHardwareSettings: [settings: HardwareSettings];
   reconnectDevice: [];
   safeDisconnect: [];
+  setTargetEnabled: [targetId: string, enabled: boolean];
   installHook: [targetId: string];
   uninstallHook: [targetId: string];
   simulateStatus: [targetId: string, status: AgentStatus, detail?: string];
@@ -627,6 +629,45 @@ onUnmounted(() => {
 
       <!-- 4. AI 集成 -->
       <template v-else-if="section === 'integrations'">
+        <section>
+          <div class="mb-2 flex items-center justify-between">
+            <div class="meso-section-title mb-0">生效的 AI 应用</div>
+            <span class="text-[11.5px] text-[var(--p-text-3)] tabular-nums">
+              已启用 {{ state.targets.filter((t) => t.enabled !== false).length }} / {{ state.targets.length }}
+            </span>
+          </div>
+          <div class="meso-group" data-testid="settings-enabled-targets-card">
+            <div
+              v-for="target in state.targets"
+              :key="target.id"
+              class="meso-row-compact"
+              :class="target.enabled === false ? 'opacity-60' : ''"
+            >
+              <div class="flex min-w-0 items-center gap-2.5">
+                <span
+                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-semibold text-white"
+                  :style="{ backgroundColor: target.accentColor }"
+                >
+                  {{ target.name.slice(0, 1).toUpperCase() }}
+                </span>
+                <span class="truncate text-[13px] font-medium text-[var(--p-text)]">
+                  {{ target.name }}
+                </span>
+                <span :class="getStatusMeta(target.status).badgeClass">
+                  <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(target.status).dotClass" />
+                  {{ getStatusMeta(target.status).label }}
+                </span>
+              </div>
+              <MacSwitch
+                :test-id="`settings-target-enabled-${target.id}`"
+                :aria-label="`在 ${target.name} 中生效`"
+                :model-value="target.enabled !== false"
+                @update:model-value="emit('setTargetEnabled', target.id, $event)"
+              />
+            </div>
+          </div>
+        </section>
+
         <section>
           <div class="mb-2 flex items-center justify-between">
             <div class="meso-section-title mb-0">实时状态同步 (Hooks)</div>

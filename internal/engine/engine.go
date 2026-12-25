@@ -86,6 +86,9 @@ type ActionEngine struct {
 	autoSendTimer *time.Timer
 	autoSendGen   uint64
 
+	lastFocusReturn  map[string]macos.FrontmostApp
+	lastNonTargetApp macos.FrontmostApp
+
 	nextSubID int
 	subs      map[int]func(ActivityEntry)
 	ledHook   func(au05.LEDMode)
@@ -112,6 +115,7 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 		heldPTTControls: make(map[au05.ControlID]bool),
 		suppressGesture: make(map[au05.ControlID]bool),
 		longSuppressed:  make(map[au05.ControlID]bool),
+		lastFocusReturn: make(map[string]macos.FrontmostApp),
 		subs:            make(map[int]func(ActivityEntry)),
 	}
 }
@@ -137,6 +141,36 @@ func (e *ActionEngine) SyncConfig(cfg config.AppConfig) {
 	e.activeLayer = cp.ActiveLayer
 	e.pruneStaleSuppressLocked()
 	e.mu.Unlock()
+}
+
+// SyncDisabledTargets updates ActionEngine's cached DisabledTargets list cleanly without
+// resetting layers; if the currently active PTT session targets a newly disabled app, it is released safely.
+func (e *ActionEngine) SyncDisabledTargets(disabled []string) {
+	e.mu.Lock()
+	e.cfg.DisabledTargets = append([]string(nil), disabled...)
+	e.cfg.Normalize()
+	shouldRelease := e.activePTT != nil && !e.activePTT.canceled && e.activePTT.targetID != "" && !e.cfg.IsTargetEnabled(e.activePTT.targetID)
+	e.mu.Unlock()
+	if shouldRelease {
+		e.releaseActivePTTPreserveHeld(context.Background())
+	}
+}
+
+func (e *ActionEngine) isTargetEnabled(id string) bool {
+	if strings.TrimSpace(id) == "" {
+		return true
+	}
+	e.mu.RLock()
+	cfgEnabled := e.cfg.IsTargetEnabled(id)
+	mgr := e.targetMgr
+	e.mu.RUnlock()
+	if !cfgEnabled {
+		return false
+	}
+	if mgr != nil && !mgr.IsTargetEnabled(id) {
+		return false
+	}
+	return true
 }
 
 func (e *ActionEngine) persistConfig(mutate func(*config.AppConfig)) error {
@@ -542,7 +576,7 @@ func shortActionLabel(id targets.ActionID) string {
 	case targets.ActionNewChat:
 		return "新建会话"
 	case targets.ActionFocus:
-		return "聚焦"
+		return "显示/切回"
 	case targets.ActionFocusInput:
 		return "输入框"
 	case targets.ActionQuickSwitcher:
@@ -840,6 +874,23 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 		if adapter == nil {
 			adapter = e.targetMgr.ActiveTarget()
 		}
+	}
+
+	if adapter != nil && !e.isTargetEnabled(adapter.ID()) {
+		clearPending(true)
+		entry.TargetID = adapter.ID()
+		entry.TargetName = adapter.Name()
+		entry.OK = false
+		entry.Message = fmt.Sprintf("「%s」未启用，请在应用设置中开启生效", adapter.Name())
+		e.appendActivity(entry)
+		return entry
+	}
+	if adapter == nil && e.targetMgr != nil && len(e.targetMgr.ListTargets(pttCtx)) > 0 {
+		clearPending(true)
+		entry.OK = false
+		entry.Message = "当前没有已启用的 AI 目标应用，请在应用设置中开启生效"
+		e.appendActivity(entry)
+		return entry
 	}
 
 	var primaryBundleID string
@@ -1415,13 +1466,24 @@ func (e *ActionEngine) ExecuteAction(
 
 	if adapter == nil {
 		entry.OK = false
-		entry.Message = "当前没有可用的 AI 目标应用"
+		if len(e.targetMgr.ListTargets(ctx)) > 0 {
+			entry.Message = "当前没有已启用的 AI 目标应用，请在应用设置中开启生效"
+		} else {
+			entry.Message = "当前没有可用的 AI 目标应用"
+		}
 		e.appendActivity(entry)
 		return entry
 	}
 
 	entry.TargetID = adapter.ID()
 	entry.TargetName = adapter.Name()
+
+	if !e.isTargetEnabled(adapter.ID()) {
+		entry.OK = false
+		entry.Message = fmt.Sprintf("「%s」未启用，请在应用设置中开启生效", adapter.Name())
+		e.appendActivity(entry)
+		return entry
+	}
 
 	// 3. Resolve context-smart action based on live target status.
 	liveStatus := e.targetMgr.GetStatus(adapter.ID()).Status
@@ -1431,7 +1493,24 @@ func (e *ActionEngine) ExecuteAction(
 		entry.ActionLabel = fmt.Sprintf("%s (%s)", actionLabel(effectiveAction), actionLabel(action))
 	}
 
-	// 4. Execute against adapter and handle graceful permission degradation.
+	// 4. Execute against adapter (with Show / Toggle-Back semantics for ActionFocus)
+	// and handle graceful permission degradation.
+	if effectiveAction == targets.ActionFocus {
+		msg, err := e.executeFocusToggle(ctx, adapter, params)
+		if err != nil {
+			entry.OK = false
+			if errors.Is(err, macos.ErrAccessibilityRequired) {
+				entry.Message = "需要授予 macOS 辅助功能 (Accessibility) 权限以发送快捷键/滚动，请前往「状态与权限」开启"
+			} else {
+				entry.Message = err.Error()
+			}
+		} else {
+			entry.Message = msg
+		}
+		e.appendActivity(entry)
+		return entry
+	}
+
 	err := adapter.ExecuteAction(ctx, effectiveAction, params)
 	if err != nil {
 		entry.OK = false
@@ -1446,6 +1525,138 @@ func (e *ActionEngine) ExecuteAction(
 
 	e.appendActivity(entry)
 	return entry
+}
+
+func isValidFrontmostApp(app macos.FrontmostApp) bool {
+	return strings.TrimSpace(app.BundleID) != "" || strings.TrimSpace(app.Name) != ""
+}
+
+func sameFrontmostApp(a, b macos.FrontmostApp) bool {
+	ab := strings.TrimSpace(a.BundleID)
+	bb := strings.TrimSpace(b.BundleID)
+	if ab != "" && bb != "" {
+		return strings.EqualFold(ab, bb)
+	}
+	an := strings.TrimSpace(a.Name)
+	bn := strings.TrimSpace(b.Name)
+	if an != "" && bn != "" {
+		return strings.EqualFold(an, bn)
+	}
+	return false
+}
+
+func adapterMatchesFrontmost(adapter targets.TargetAdapter, front macos.FrontmostApp) bool {
+	if adapter == nil || !isValidFrontmostApp(front) {
+		return false
+	}
+	rule := adapter.MatchRule()
+	if fb := strings.TrimSpace(front.BundleID); fb != "" {
+		for _, bid := range rule.BundleIDs {
+			if strings.EqualFold(strings.TrimSpace(bid), fb) {
+				return true
+			}
+		}
+	}
+	if fn := strings.TrimSpace(front.Name); fn != "" {
+		for _, proc := range rule.ProcessNames {
+			if strings.EqualFold(strings.TrimSpace(proc), fn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *ActionEngine) isFrontmostAppRunning(ctx context.Context, app macos.FrontmostApp) bool {
+	if e.exec == nil || !isValidFrontmostApp(app) {
+		return false
+	}
+	var bids, procs []string
+	if b := strings.TrimSpace(app.BundleID); b != "" {
+		bids = []string{b}
+	}
+	if n := strings.TrimSpace(app.Name); n != "" {
+		procs = []string{n}
+	}
+	running, err := e.exec.IsAppRunning(ctx, bids, procs)
+	return err == nil && running
+}
+
+// executeFocusToggle implements Show / Toggle-Back for ActionFocus:
+//   - If adapter is NOT frontmost: saves current frontmost into lastFocusReturn[targetID], shows target.
+//   - If adapter IS already frontmost: activates lastFocusReturn[targetID] (falling back to lastNonTargetApp)
+//     if still running, otherwise hides the frontmost target app via macOS HideApp so macOS returns to the prior app.
+func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.TargetAdapter, params map[string]any) (string, error) {
+	if e.exec == nil {
+		if err := adapter.ExecuteAction(ctx, targets.ActionFocus, params); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("已显示「%s」", adapter.Name()), nil
+	}
+
+	frontmost, fmErr := e.exec.FrontmostApp(ctx)
+	if fmErr == nil && adapterMatchesFrontmost(adapter, frontmost) {
+		e.mu.RLock()
+		prev := e.lastFocusReturn[adapter.ID()]
+		engineLastNonTarget := e.lastNonTargetApp
+		mgr := e.targetMgr
+		e.mu.RUnlock()
+
+		var mgrLastNonTarget macos.FrontmostApp
+		if mgr != nil {
+			mgrLastNonTarget = mgr.LastNonTargetApp()
+		}
+
+		candidates := []macos.FrontmostApp{prev, mgrLastNonTarget, engineLastNonTarget}
+		for _, cand := range candidates {
+			if !isValidFrontmostApp(cand) || sameFrontmostApp(cand, frontmost) {
+				continue
+			}
+			if !e.isFrontmostAppRunning(ctx, cand) {
+				continue
+			}
+			if err := e.exec.ActivateApp(ctx, cand.BundleID, cand.Name); err == nil {
+				display := strings.TrimSpace(cand.Name)
+				if display == "" {
+					display = strings.TrimSpace(cand.BundleID)
+				}
+				return fmt.Sprintf("已切回「%s」", display), nil
+			}
+		}
+
+		if err := e.exec.HideApp(ctx, frontmost.BundleID, frontmost.Name); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("已隐藏「%s」并切回上一应用", adapter.Name()), nil
+	}
+
+	if fmErr == nil && isValidFrontmostApp(frontmost) {
+		isTargetApp := false
+		if e.targetMgr != nil {
+			for _, info := range e.targetMgr.ListTargets(ctx) {
+				if !info.Enabled {
+					continue
+				}
+				if a, ok := e.targetMgr.Get(info.ID); ok && adapterMatchesFrontmost(a, frontmost) {
+					isTargetApp = true
+					break
+				}
+			}
+		}
+		e.mu.Lock()
+		e.lastFocusReturn[adapter.ID()] = frontmost
+		if !isTargetApp &&
+			!strings.EqualFold(strings.TrimSpace(frontmost.BundleID), "dev.vibekey.studio") &&
+			!strings.EqualFold(strings.TrimSpace(frontmost.Name), "Vibe Key Studio") {
+			e.lastNonTargetApp = frontmost
+		}
+		e.mu.Unlock()
+	}
+
+	if err := adapter.ExecuteAction(ctx, targets.ActionFocus, params); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("已显示「%s」", adapter.Name()), nil
 }
 
 func (e *ActionEngine) nextID() string {

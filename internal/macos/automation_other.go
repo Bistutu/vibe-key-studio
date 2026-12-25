@@ -29,6 +29,9 @@ func (u *unsupportedExecutor) IsAppRunning(_ context.Context, _ []string, _ []st
 func (u *unsupportedExecutor) ActivateApp(_ context.Context, _ string, _ string) error {
 	return ErrUnsupportedPlatform
 }
+func (u *unsupportedExecutor) HideApp(_ context.Context, _ string, _ string) error {
+	return ErrUnsupportedPlatform
+}
 func (u *unsupportedExecutor) SendShortcut(_ context.Context, _ []string) error {
 	return ErrUnsupportedPlatform
 }

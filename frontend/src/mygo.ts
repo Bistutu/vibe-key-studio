@@ -226,6 +226,7 @@ export interface TargetView {
   bundleIds: string[];
   processNames: string[];
   running: boolean;
+  enabled: boolean;
   status: AgentStatus;
   statusDetail: string;
   statusSource: string;
@@ -301,6 +302,11 @@ export const StudioService = {
   setRoutingMode: bind<[string], StudioState>("StudioService.SetRoutingMode", (mode: string) => [mode]),
   /** SetShowHUD updates and persists whether transient layer/target feedback notifications are shown. */
   setShowHUD: bind<[boolean], StudioState>("StudioService.SetShowHUD", (enabled: boolean) => [enabled]),
+  /**
+   * SetTargetEnabled enables or disables a target app for AU05 auto-follow and actions,
+   * persisting DisabledTargets and falling back cleanly if disabling the active/locked target.
+   */
+  setTargetEnabled: bind<[string, boolean], StudioState>("StudioService.SetTargetEnabled", (targetID: string, enabled: boolean) => [targetID, enabled]),
   /** SetTheme updates and persists the studio theme ("system" | "light" | "dark"). */
   setTheme: bind<[string], StudioState>("StudioService.SetTheme", (theme: string) => [theme]),
   /** SetTransportMode switches AU05 between "auto", "hardware", and "virtual". */

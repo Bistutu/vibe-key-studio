@@ -40,6 +40,7 @@ export interface StudioBridge {
   setShowHud(enabled: boolean): Promise<StudioState>;
   dismissOnboarding(): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
+  setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState>;
   setLockedTarget(targetId: string): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
@@ -186,6 +187,10 @@ class MyGoBridge implements StudioBridge {
 
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return (await StudioService.setRoutingMode(mode)) as unknown as StudioState;
+  }
+
+  async setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
+    return (await StudioService.setTargetEnabled(targetId, enabled)) as unknown as StudioState;
   }
 
   async setLockedTarget(targetId: string): Promise<StudioState> {
@@ -361,6 +366,9 @@ class HttpBridge implements StudioBridge {
   }
   setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return this.request<StudioState>("/api/routing-mode", { mode });
+  }
+  setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/target/enabled", { targetId, enabled });
   }
   setLockedTarget(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/locked-target", { targetId });
@@ -748,6 +756,24 @@ class MockBridge implements StudioBridge {
     return this.emit();
   }
 
+  async setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
+    const target = this.state.targets.find((t) => t.id === targetId);
+    if (!target) return this.emit();
+    target.enabled = enabled;
+    if (!enabled && this.state.activeTargetId === target.id) {
+      const fallback =
+        this.state.targets.find((t) => t.enabled && t.running) ??
+        this.state.targets.find((t) => t.enabled);
+      if (fallback) {
+        this.state.activeTargetId = fallback.id;
+      }
+      if (this.state.routingMode === "locked") {
+        this.state.routingMode = "auto_follow";
+      }
+    }
+    return this.emit();
+  }
+
   async setLockedTarget(targetId: string): Promise<StudioState> {
     const target = this.getTarget(targetId);
     this.state.activeTargetId = target.id;
@@ -986,6 +1012,7 @@ class MockBridge implements StudioBridge {
       accentColor: profile.accentColor || "#324e78",
       bundleIds: profile.bundleIds.filter(Boolean),
       processNames: profile.processNames.filter(Boolean),
+      enabled: existingIdx >= 0 ? this.state.targets[existingIdx].enabled : true,
       running: false,
       status: "idle",
       statusDetail: "自定义应用配置已就绪",

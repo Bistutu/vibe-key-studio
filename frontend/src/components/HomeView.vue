@@ -8,6 +8,7 @@ import {
 } from "../lib/studioHelpers";
 import { getStatusMeta, type StudioState, type TargetSummary } from "../types/studio";
 import Au05Hardware from "./Au05Hardware.vue";
+import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
 
 const props = defineProps<{
@@ -19,8 +20,15 @@ const emit = defineEmits<{
   openDevice: [];
   openApp: [targetId: string];
   openStats: [];
+  selectTarget: [targetId: string];
   toggleAutoFollow: [enabled: boolean];
 }>();
+
+const enabledTargetOptions = computed<MacSelectOption[]>(() => {
+  const list = props.state.targets.filter((t) => t.enabled !== false);
+  const pool = list.length > 0 ? list : props.state.targets;
+  return pool.map((t) => ({ value: t.id, label: t.name }));
+});
 
 const greeting = computed(() => getTimeGreeting());
 
@@ -203,18 +211,31 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </button>
 
           <div class="flex shrink-0 items-center gap-2.5">
-            <div class="text-right">
-              <div class="text-[12px] font-medium text-[var(--p-text)]">自动跟随</div>
-              <div class="text-[10.5px] text-[var(--p-text-2)]">
-                {{ isAutoFollow ? "跟随前景" : "已锁定" }}
-              </div>
-            </div>
-            <MacSwitch
-              test-id="routing-mode-toggle"
-              aria-label="自动跟随前景 AI 应用"
-              :model-value="isAutoFollow"
-              @update:model-value="emit('toggleAutoFollow', $event)"
+            <MacSelect
+              v-if="enabledTargetOptions.length > 0"
+              size="xs"
+              test-id="home-target-select"
+              aria-label="选择当前控制目标"
+              :model-value="activeTarget?.id ?? state.activeTargetId"
+              :options="enabledTargetOptions"
+              class="max-w-[126px]"
+              @update:model-value="emit('selectTarget', String($event))"
             />
+
+            <div class="flex shrink-0 items-center gap-2">
+              <div class="text-right">
+                <div class="text-[11.5px] font-medium text-[var(--p-text)] leading-tight">自动跟随</div>
+                <div class="text-[10px] text-[var(--p-text-2)] leading-tight">
+                  {{ isAutoFollow ? "跟随前景" : "已锁定" }}
+                </div>
+              </div>
+              <MacSwitch
+                test-id="routing-mode-toggle"
+                aria-label="自动跟随前景 AI 应用"
+                :model-value="isAutoFollow"
+                @update:model-value="emit('toggleAutoFollow', $event)"
+              />
+            </div>
           </div>
         </div>
 

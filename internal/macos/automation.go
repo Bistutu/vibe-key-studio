@@ -163,6 +163,7 @@ type Executor interface {
 	RunningApps(ctx context.Context) (RunningSnapshot, error)
 	IsAppRunning(ctx context.Context, bundleIDs []string, processNames []string) (bool, error)
 	ActivateApp(ctx context.Context, bundleID string, appName string) error
+	HideApp(ctx context.Context, bundleID string, appName string) error
 	SendShortcut(ctx context.Context, keys []string) error
 	SendScroll(ctx context.Context, deltaY int) error
 	RunAppleScript(ctx context.Context, script string) (string, error)
@@ -773,6 +774,10 @@ func (m *MockExecutor) IsAppRunning(_ context.Context, bundleIDs []string, proce
 
 func (m *MockExecutor) ActivateApp(_ context.Context, bundleID string, appName string) error {
 	return m.record("ActivateApp", bundleID, appName)
+}
+
+func (m *MockExecutor) HideApp(_ context.Context, bundleID string, appName string) error {
+	return m.record("HideApp", bundleID, appName)
 }
 
 func (m *MockExecutor) SendShortcut(_ context.Context, keys []string) error {

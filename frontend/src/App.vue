@@ -562,7 +562,10 @@ function openQuickSelfCheck() {
                 type="button"
                 :data-testid="`sidebar-app-${target.id}`"
                 class="meso-nav-item justify-between"
-                :class="currentRoute.kind === 'app' && currentRoute.appId === target.id ? 'is-active' : ''"
+                :class="[
+                  currentRoute.kind === 'app' && currentRoute.appId === target.id ? 'is-active' : '',
+                  target.enabled === false ? 'opacity-45' : '',
+                ]"
                 @click="navigateTo({ kind: 'app', appId: target.id })"
               >
                 <span class="flex min-w-0 items-center gap-2">
@@ -572,8 +575,15 @@ function openQuickSelfCheck() {
                   />
                   <span class="truncate">{{ target.name }}</span>
                 </span>
+                <span
+                  v-if="target.enabled === false"
+                  :data-testid="`sidebar-app-disabled-${target.id}`"
+                  class="shrink-0 text-[10px] text-[var(--p-text-3)]"
+                >
+                  已停用
+                </span>
                 <svg
-                  v-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
+                  v-else-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
                   width="11"
                   height="11"
                   viewBox="0 0 12 12"
@@ -779,6 +789,7 @@ function openQuickSelfCheck() {
             @open-device="navigateTo({ kind: 'device' })"
             @open-app="navigateTo({ kind: 'app', appId: $event })"
             @open-stats="navigateTo({ kind: 'stats' })"
+            @select-target="runMutation(() => bridge.setLockedTarget($event))"
             @toggle-auto-follow="
               runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
             "
@@ -818,6 +829,13 @@ function openQuickSelfCheck() {
             :key="`app-${selectedAppTarget.id}`"
             :state="state"
             :target="selectedAppTarget"
+            @set-target-enabled="
+              (tid, en) =>
+                runMutation(
+                  () => bridge.setTargetEnabled(tid, en),
+                  en ? '已开启此应用生效' : '已停用此应用'
+                )
+            "
             @lock-target="runMutation(() => bridge.setLockedTarget($event), '已锁定 AU05 到此应用')"
             @unlock-target="runMutation(() => bridge.setRoutingMode('auto_follow'), '已恢复自动跟随')"
             @focus-window="runMutation(() => bridge.setActiveTarget($event, false))"
@@ -851,6 +869,13 @@ function openQuickSelfCheck() {
             "
             @reconnect-device="runMutation(() => bridge.reconnectDevice(), '已尝试重新连接 AU05')"
             @safe-disconnect="runMutation(() => bridge.safeDisconnect(), '已安全断开设备')"
+            @set-target-enabled="
+              (tid, en) =>
+                runMutation(
+                  () => bridge.setTargetEnabled(tid, en),
+                  en ? '已开启此应用生效' : '已停用此应用'
+                )
+            "
             @install-hook="runMutation(() => bridge.installHook($event), 'Hook 已安装')"
             @uninstall-hook="runMutation(() => bridge.uninstallHook($event), 'Hook 已移除')"
             @simulate-status="

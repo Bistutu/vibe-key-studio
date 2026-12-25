@@ -600,3 +600,82 @@ func TestMesoPreferencesAndUsageStats(t *testing.T) {
 		t.Fatalf("expected HourlyActivity sum %d == TodayTaps %d", sumHourly, after.UsageStats.TodayTaps)
 	}
 }
+
+func TestStudioServiceSetTargetEnabledAndHTTPBridge(t *testing.T) {
+	cfgDir := t.TempDir()
+	mock := macos.NewMockExecutor()
+	mock.Running["com.google.antigravity"] = true
+	mock.Running["com.openai.codex"] = true
+
+	svc, err := NewStudioService(ServiceOptions{
+		ConfigDir:        cfgDir,
+		HookHomeDir:      t.TempDir(),
+		HookPort:         0,
+		Executor:         mock,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	defer func() { _ = CloseService(svc) }()
+
+	// Poll once so TargetManager sees Antigravity & Codex running.
+	svc.targetMgr.PollOnce(context.Background())
+
+	// Lock Antigravity, then disable it -> must persist and fall back cleanly to running enabled Codex.
+	if _, err := svc.SetLockedTarget("antigravity"); err != nil {
+		t.Fatalf("SetLockedTarget(antigravity): %v", err)
+	}
+	st, err := svc.SetTargetEnabled("antigravity", false)
+	if err != nil {
+		t.Fatalf("SetTargetEnabled(antigravity, false): %v", err)
+	}
+	if st.ActiveTargetID != "codex" {
+		t.Fatalf("expected active target fallback to codex, got %q", st.ActiveTargetID)
+	}
+	for _, tv := range st.Targets {
+		if tv.ID == "antigravity" && tv.Enabled {
+			t.Fatalf("expected antigravity Enabled=false in StudioState")
+		}
+		if tv.ID == "codex" && !tv.Enabled {
+			t.Fatalf("expected codex Enabled=true in StudioState")
+		}
+	}
+
+	// Verify persistence on disk.
+	store, err := config.NewStore(cfgDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	loadedCfg, err := store.Load()
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	if loadedCfg.IsTargetEnabled("antigravity") {
+		t.Fatalf("expected antigravity persisted in DisabledTargets, got %v", loadedCfg.DisabledTargets)
+	}
+
+	// Re-enable via HTTP bridge POST /api/target/enabled.
+	handler := NewHTTPBridgeHandler(svc)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/target/enabled", bytes.NewBufferString(`{"targetId":"antigravity","enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/target/enabled returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated StudioState
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	foundAGEnabled := false
+	for _, tv := range updated.Targets {
+		if tv.ID == "antigravity" && tv.Enabled {
+			foundAGEnabled = true
+		}
+	}
+	if !foundAGEnabled {
+		t.Fatalf("expected antigravity Enabled=true after POST /api/target/enabled")
+	}
+}

@@ -648,3 +648,47 @@ func TestStoreCustomProfileCRUD(t *testing.T) {
 		t.Fatalf("expected error for path-traversal profile ID")
 	}
 }
+
+func TestAppConfigDisabledTargetsHelpersAndPersistence(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.IsTargetEnabled("antigravity") || !cfg.IsTargetEnabled("codex") {
+		t.Fatalf("expected all targets enabled by default")
+	}
+
+	cfg.DisabledTargets = []string{" Codex ", "antigravity", "codex", ""}
+	cfg.Normalize()
+	if len(cfg.DisabledTargets) != 2 || cfg.DisabledTargets[0] != "antigravity" || cfg.DisabledTargets[1] != "codex" {
+		t.Fatalf("expected sorted deduped DisabledTargets, got %v", cfg.DisabledTargets)
+	}
+	if cfg.IsTargetEnabled("antigravity") || cfg.IsTargetEnabled("CODEX") {
+		t.Fatalf("expected disabled targets to report IsTargetEnabled=false")
+	}
+	if !cfg.IsTargetEnabled("cursor") {
+		t.Fatalf("expected cursor to remain enabled")
+	}
+
+	cfg.SetTargetEnabled("antigravity", true)
+	if !cfg.IsTargetEnabled("antigravity") || len(cfg.DisabledTargets) != 1 || cfg.DisabledTargets[0] != "codex" {
+		t.Fatalf("unexpected DisabledTargets after re-enabling antigravity: %v", cfg.DisabledTargets)
+	}
+	cfg.SetTargetEnabled("zed", false)
+	cfg.SetTargetEnabled("cursor", false)
+	if len(cfg.DisabledTargets) != 3 || cfg.DisabledTargets[0] != "codex" || cfg.DisabledTargets[1] != "cursor" || cfg.DisabledTargets[2] != "zed" {
+		t.Fatalf("expected sorted DisabledTargets, got %v", cfg.DisabledTargets)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.IsTargetEnabled("codex") || loaded.IsTargetEnabled("cursor") || !loaded.IsTargetEnabled("antigravity") {
+		t.Fatalf("unexpected persisted DisabledTargets: %v", loaded.DisabledTargets)
+	}
+}

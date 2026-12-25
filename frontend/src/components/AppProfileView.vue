@@ -17,6 +17,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  setTargetEnabled: [targetId: string, enabled: boolean];
   lockTarget: [targetId: string];
   unlockTarget: [];
   focusWindow: [targetId: string];
@@ -26,6 +27,8 @@ const emit = defineEmits<{
   editCustom: [target: TargetSummary];
   deleteCustom: [targetId: string];
 }>();
+
+const isEnabled = computed(() => props.target.enabled !== false);
 
 const statusMeta = computed(() => getStatusMeta(props.target.status));
 const cleanStatusSubtitle = computed(() =>
@@ -170,16 +173,36 @@ function onToggleHook(enabled: boolean) {
         <div class="meso-section-title">路由与状态同步</div>
         <div class="meso-group">
           <div class="meso-row">
-            <div>
+            <div class="min-w-0">
+              <div class="meso-row-title">在 {{ target.name }} 中生效</div>
+              <div class="meso-row-sub">
+                开启后 AU05 可自动跟随并控制此应用；关闭后自动忽略此应用
+              </div>
+            </div>
+            <MacSwitch
+              test-id="app-enabled-switch"
+              :aria-label="`在 ${target.name} 中生效`"
+              :model-value="isEnabled"
+              @update:model-value="emit('setTargetEnabled', target.id, $event)"
+            />
+          </div>
+
+          <div class="meso-row" :class="!isEnabled ? 'opacity-50' : ''">
+            <div class="min-w-0">
               <div class="meso-row-title">锁定 AU05 到 {{ target.name }}</div>
               <div class="meso-row-sub">
-                开启后硬件按键将始终发送到此应用，关闭则自动跟随当前最前方 AI 应用
+                {{
+                  isEnabled
+                    ? "开启后硬件按键将始终发送到此应用，关闭则自动跟随当前最前方 AI 应用"
+                    : "请先开启上方「生效」开关后再锁定此应用"
+                }}
               </div>
             </div>
             <MacSwitch
               test-id="app-lock-switch"
               :aria-label="`锁定 AU05 到 ${target.name}`"
-              :model-value="isLockedHere"
+              :disabled="!isEnabled"
+              :model-value="isLockedHere && isEnabled"
               @update:model-value="onToggleLock"
             />
           </div>

@@ -243,6 +243,18 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		writeStateOrErr(w, st, err)
 	})
 
+	mux.HandleFunc("/api/target/enabled", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TargetID string `json:"targetId"`
+			Enabled  bool   `json:"enabled"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		st, err := svc.SetTargetEnabled(req.TargetID, req.Enabled)
+		writeStateOrErr(w, st, err)
+	})
+
 	mux.HandleFunc("/api/active-target", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TargetID string `json:"targetId"`

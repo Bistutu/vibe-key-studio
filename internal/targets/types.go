@@ -87,6 +87,7 @@ type TargetInfo struct {
 	BundleIDs    []string            `json:"bundleIds,omitempty"`
 	ProcessNames []string            `json:"processNames,omitempty"`
 	Running      bool                `json:"running"`
+	Enabled      bool                `json:"enabled"`
 	Frontmost    bool                `json:"frontmost"`
 	Active       bool                `json:"active"`
 	Locked       bool                `json:"locked"`
@@ -151,7 +152,7 @@ func CanonicalActionCatalog() []ActionMeta {
 		{ID: ActionReject, Label: "拒绝操作", Category: "agent"},
 		{ID: ActionStop, Label: "停止生成", Category: "agent"},
 		{ID: ActionNewChat, Label: "新建对话 / 线程", Category: "agent"},
-		{ID: ActionFocus, Label: "聚焦目标应用", Category: "navigation"},
+		{ID: ActionFocus, Label: "显示 / 切回目标应用", Category: "navigation"},
 		{ID: ActionFocusInput, Label: "聚焦输入框", Category: "navigation"},
 		{ID: ActionQuickSwitcher, Label: "快捷会话切换", Category: "navigation"},
 		{ID: ActionNextSession, Label: "下一个会话", Category: "navigation"},

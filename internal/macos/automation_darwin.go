@@ -157,6 +157,7 @@ type darwinAPIs struct {
 	selRunningAppsWithBundleID uintptr
 	selActivateWithOptions     uintptr
 	selUnhide                  uintptr
+	selHide                    uintptr
 	selIsMainThread            uintptr
 
 	// libSystem libproc (zero-fork CLI process enumeration)
@@ -330,6 +331,7 @@ func (d *darwinAPIs) load() error {
 			d.selRunningAppsWithBundleID = d.selRegisterName("runningApplicationsWithBundleIdentifier:")
 			d.selActivateWithOptions = d.selRegisterName("activateWithOptions:")
 			d.selUnhide = d.selRegisterName("unhide")
+			d.selHide = d.selRegisterName("hide")
 			d.selIsMainThread = d.selRegisterName("isMainThread")
 
 			d.objcReady = d.clsNSWorkspace != 0 && d.clsNSRunningApplication != 0 &&
@@ -917,6 +919,95 @@ func (e *DarwinExecutor) activateViaObjC(bundleID string) bool {
 		}
 	}
 	return activated
+}
+
+func (e *DarwinExecutor) hideViaObjC(bundleID string, appName string) bool {
+	if (bundleID == "" && appName == "") || darwinLib.load() != nil || !darwinLib.objcReady || darwinLib.selHide == 0 {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := darwinLib.objcAutoreleasePoolPush()
+	defer darwinLib.objcAutoreleasePoolPop(pool)
+
+	hidden := false
+	if bundleID != "" {
+		cfBid := darwinLib.cfStr(bundleID)
+		if cfBid != 0 {
+			defer darwinLib.cfRelease(cfBid)
+			arr := darwinLib.objcMsgSend1(darwinLib.clsNSRunningApplication, darwinLib.selRunningAppsWithBundleID, cfBid)
+			if arr != 0 {
+				count := darwinLib.objcMsgSendUInt(arr, darwinLib.selCount)
+				for i := uint64(0); i < count; i++ {
+					app := darwinLib.objcMsgSend1(arr, darwinLib.selObjectAtIndex, uintptr(i))
+					if app != 0 && darwinLib.objcMsgSendBool0(app, darwinLib.selHide) != 0 {
+						hidden = true
+					}
+				}
+			}
+		}
+	}
+	if hidden || appName == "" {
+		return hidden
+	}
+
+	ws := darwinLib.objcMsgSend0(darwinLib.clsNSWorkspace, darwinLib.selSharedWorkspace)
+	if ws == 0 {
+		return false
+	}
+	arr := darwinLib.objcMsgSend0(ws, darwinLib.selRunningApplications)
+	if arr == 0 {
+		return false
+	}
+	count := darwinLib.objcMsgSendUInt(arr, darwinLib.selCount)
+	for i := uint64(0); i < count; i++ {
+		app := darwinLib.objcMsgSend1(arr, darwinLib.selObjectAtIndex, uintptr(i))
+		if app == 0 {
+			continue
+		}
+		nameRef := darwinLib.objcMsgSend0(app, darwinLib.selLocalizedName)
+		if name, ok := darwinLib.goStr(nameRef); ok && strings.EqualFold(strings.TrimSpace(name), appName) {
+			if darwinLib.objcMsgSendBool0(app, darwinLib.selHide) != 0 {
+				hidden = true
+			}
+		}
+	}
+	return hidden
+}
+
+// HideApp hides a running macOS application using zero-fork AppKit NSRunningApplication.hide
+// (with a bounded System Events AppleScript fallback).
+func (e *DarwinExecutor) HideApp(ctx context.Context, bundleID string, appName string) error {
+	b := strings.TrimSpace(bundleID)
+	a := strings.TrimSpace(appName)
+	if b == "" && a == "" {
+		return errors.New("HideApp requires bundleID or appName")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if e.hideViaObjC(b, a) {
+		return nil
+	}
+	subCtx, cancel := context.WithTimeout(ctx, appleScriptTimeout)
+	defer cancel()
+	if b != "" {
+		script := "on run argv\ntell application \"System Events\" to set visible of every process whose bundle identifier is (item 1 of argv) to false\nend run"
+		if err := exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", b).Run(); err == nil {
+			return nil
+		}
+	}
+	if a != "" {
+		script := "on run argv\ntell application \"System Events\" to set visible of every process whose name is (item 1 of argv) to false\nend run"
+		if err := exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", a).Run(); err == nil {
+			return nil
+		}
+	}
+	target := b
+	if target == "" {
+		target = a
+	}
+	return fmt.Errorf("failed to hide app %q", target)
 }
 
 func matchesTargetFrontmost(front FrontmostApp, bundleID string, appName string) bool {

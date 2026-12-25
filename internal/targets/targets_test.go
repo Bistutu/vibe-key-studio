@@ -1099,3 +1099,78 @@ func TestMergeMatcherHooksDeduplicatesLegacyDuplicates(t *testing.T) {
 		t.Fatalf("legacy duplicate URLs still present: %s", string(raw))
 	}
 }
+
+func TestTargetManagerDisabledTargetsAndLastNonTargetApp(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mock.Running["com.todesktop.230313mzl4w4u92"] = true // Cursor running
+	mock.Running["dev.zed.Zed"] = true                   // Zed running
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+	mgr.PollOnce(context.Background())
+
+	// Auto-follow switches to Cursor when Cursor is frontmost.
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"})
+	if got := mgr.ActiveTargetID(); got != "cursor" {
+		t.Fatalf("expected active target cursor, got %q", got)
+	}
+
+	// Passive tracking records non-target Chrome and ignores Vibe Key Studio.
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"})
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"})
+	if last := mgr.LastNonTargetApp(); last.BundleID != "com.google.Chrome" {
+		t.Fatalf("expected LastNonTargetApp=Chrome (ignoring Vibe Key Studio), got %+v", last)
+	}
+
+	// Disabling active target cursor falls back cleanly to running enabled target (zed).
+	if err := mgr.SetTargetEnabled("cursor", false); err != nil {
+		t.Fatalf("SetTargetEnabled(cursor, false): %v", err)
+	}
+	if mgr.IsTargetEnabled("cursor") {
+		t.Fatalf("expected cursor disabled")
+	}
+	if got := mgr.ActiveTargetID(); got != "zed" {
+		t.Fatalf("expected fallback to running enabled target zed, got %q", got)
+	}
+
+	// Auto-follow MUST skip disabled cursor even when Cursor becomes frontmost.
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"})
+	if got := mgr.ActiveTargetID(); got != "zed" {
+		t.Fatalf("expected auto-follow to skip disabled cursor and keep zed, got %q", got)
+	}
+
+	// Locking a disabled target returns a friendly error.
+	if err := mgr.SetLockedTarget("cursor"); err == nil {
+		t.Fatalf("expected SetLockedTarget(cursor) to fail while cursor is disabled")
+	}
+
+	// CycleTarget skips disabled cursor across a full cycle.
+	for i := 0; i < 10; i++ {
+		next, err := mgr.CycleTarget(1)
+		if err != nil {
+			t.Fatalf("CycleTarget: %v", err)
+		}
+		if next == "cursor" {
+			t.Fatalf("CycleTarget must skip disabled target cursor")
+		}
+	}
+
+	// ListTargets reflects Enabled=false for cursor and Enabled=true for zed.
+	var sawCursor, sawZed bool
+	for _, info := range mgr.ListTargets(context.Background()) {
+		if info.ID == "cursor" {
+			sawCursor = true
+			if info.Enabled {
+				t.Fatalf("expected cursor Enabled=false in ListTargets")
+			}
+		}
+		if info.ID == "zed" {
+			sawZed = true
+			if !info.Enabled {
+				t.Fatalf("expected zed Enabled=true in ListTargets")
+			}
+		}
+	}
+	if !sawCursor || !sawZed {
+		t.Fatalf("expected cursor and zed in ListTargets")
+	}
+}

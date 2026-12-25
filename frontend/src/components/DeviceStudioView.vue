@@ -479,7 +479,7 @@ const activeSlotLegend = computed(() => {
                   </button>
                 </div>
               </div>
-              <span class="truncate text-[11.5px] font-medium text-[var(--p-text)]">
+              <span class="truncate whitespace-nowrap text-[11.5px] font-medium text-[var(--p-text)]">
                 {{ ACTION_BY_ID[currentLayer.knob.press]?.shortLabel ?? currentLayer.knob.press }}
               </span>
             </div>

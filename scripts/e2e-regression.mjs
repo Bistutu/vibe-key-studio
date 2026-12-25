@@ -645,9 +645,40 @@ async function main() {
       "clicking sidebar AI app must NOT log or trigger any FocusTarget OS action"
     );
 
-    // Back / forward breadcrumb history + sidebar collapse/expand.
+    // 2b. Per-App Enable (`app-enabled-switch`): disable Codex on its profile page,
+    //     verify sidebar `已停用` badge & disabled `app-lock-switch`, then re-enable cleanly!
+    await driver.setChecked("app-enabled-switch", false);
+    await driver.waitVisible("sidebar-app-disabled-codex");
+    const codexDisabledState = await getBackendState();
+    assert.equal(
+      (codexDisabledState.targets || []).find((t) => t.id === "codex")?.enabled,
+      false,
+      "disabling Codex via app-enabled-switch must persist enabled=false"
+    );
+    const lockDisabledWhenOff = await driver.evalExpr(
+      'Boolean(document.querySelector(\'[data-testid="app-lock-switch"]\')?.disabled)'
+    );
+    assert.equal(lockDisabledWhenOff, true, "app-lock-switch must be disabled when target is disabled");
+    await driver.setChecked("app-enabled-switch", true);
+    await driver.waitHiddenOrDetached("sidebar-app-disabled-codex");
+    assert.equal(
+      ((await getBackendState()).targets || []).find((t) => t.id === "codex")?.enabled,
+      true,
+      "re-enabling Codex via app-enabled-switch must persist enabled=true"
+    );
+
+    // Back / forward breadcrumb history + sidebar collapse/expand + Home quick target select.
     await driver.click("nav-back");
     await driver.waitVisible("home-view");
+    await driver.selectMacOption("home-target-select", "codex");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="home-target-select"]\')?.getAttribute("data-value") === "codex"'
+    );
+    assert.equal((await getBackendState()).activeTargetId, "codex", "home-target-select must switch activeTargetId to codex");
+    await driver.selectMacOption("home-target-select", "antigravity");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="home-target-select"]\')?.getAttribute("data-value") === "antigravity"'
+    );
     await driver.click("nav-forward");
     await driver.waitVisible("app-profile-view");
     await driver.click("sidebar-toggle-btn");
@@ -832,6 +863,25 @@ async function main() {
     await driver.waitVisible("settings-view");
 
     await driver.click("settings-tab-integrations");
+    await driver.waitVisible("settings-enabled-targets-card");
+    await driver.setChecked("settings-target-enabled-codex", false);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-target-enabled-codex"]\')?.checked === false'
+    );
+    assert.equal(
+      ((await getBackendState()).targets || []).find((t) => t.id === "codex")?.enabled,
+      false,
+      "disabling Codex in Settings > AI 集成 must persist enabled=false"
+    );
+    await driver.setChecked("settings-target-enabled-codex", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-target-enabled-codex"]\')?.checked === true'
+    );
+    assert.equal(
+      ((await getBackendState()).targets || []).find((t) => t.id === "codex")?.enabled,
+      true,
+      "re-enabling Codex in Settings > AI 集成 must persist enabled=true"
+    );
     await driver.waitVisible("hook-row-antigravity");
     await driver.setChecked("hook-toggle-antigravity", true);
     await driver.waitExpr(
@@ -917,16 +967,32 @@ async function main() {
       return metrics.heroH;
     };
 
-    // Switch back to Light theme so proportional Home & Studio screenshots showcase crisp Light framing.
+    // Switch back to Light theme so proportional Home, App Profile & Settings AI screenshots are spotless.
     await driver.click("settings-tab-general");
     await driver.click("theme-light");
     await driver.waitExpr('document.documentElement.dataset.theme === "light"');
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.click("settings-tab-integrations");
+      await driver.waitVisible("settings-enabled-targets-card");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "settings-ai-light.png"));
+    }
     await driver.click("settings-back-btn");
     await driver.waitVisible("home-view");
+    if (screenshotDir) {
+      await driver.click("sidebar-app-codex");
+      await driver.waitVisible("app-profile-view");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "app-profile-light.png"));
+    }
 
     // Default viewport (880x620)
     const heroH880 = await measureHomeHeroHeight();
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "home-880x620.png"));
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.screenshot(path.join(screenshotDir, "home-880x620.png"));
+    }
 
     // Min viewport (780x550)
     await driver.setViewport(780, 550);

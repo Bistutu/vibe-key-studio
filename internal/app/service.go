@@ -86,6 +86,7 @@ type TargetView struct {
 	BundleIDs    []string                     `json:"bundleIds"`
 	ProcessNames []string                     `json:"processNames"`
 	Running      bool                         `json:"running"`
+	Enabled      bool                         `json:"enabled"`
 	Status       targets.AgentStatus          `json:"status"`
 	StatusDetail string                       `json:"statusDetail"`
 	StatusSource string                       `json:"statusSource"`
@@ -879,6 +880,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 			BundleIDs:    bundleIDs,
 			ProcessNames: procNames,
 			Running:      info.Running,
+			Enabled:      info.Enabled,
 			Status:       info.Status.Status,
 			StatusDetail: info.Status.Detail,
 			StatusSource: info.Status.Source,
@@ -1547,6 +1549,25 @@ func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
 		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
 	}
 	return s.GetSnapshot(), err
+}
+
+// SetTargetEnabled enables or disables a target app for AU05 auto-follow and actions,
+// persisting DisabledTargets and falling back cleanly if disabling the active/locked target.
+func (s *StudioService) SetTargetEnabled(targetID string, enabled bool) (StudioState, error) {
+	targetID = strings.TrimSpace(targetID)
+	if err := s.targetMgr.SetTargetEnabled(targetID, enabled); err != nil {
+		return s.GetSnapshot(), err
+	}
+	s.mu.Lock()
+	s.cfg.SetTargetEnabled(targetID, enabled)
+	s.cfg.LockedTarget = s.targetMgr.LockedTargetID()
+	disabledCopy := append([]string(nil), s.cfg.DisabledTargets...)
+	saveErr := s.saveConfigLocked()
+	s.mu.Unlock()
+
+	s.actionEngine.SyncDisabledTargets(disabledCopy)
+	s.broadcastState()
+	return s.GetSnapshot(), saveErr
 }
 
 // CycleTarget cycles forward/backward across registered AI targets.

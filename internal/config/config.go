@@ -462,6 +462,7 @@ type AppConfig struct {
 	OnboardingDismissed bool          `json:"onboardingDismissed"`
 	RoutingMode         RoutingMode   `json:"routingMode"`
 	LockedTarget        string        `json:"lockedTarget,omitempty"`
+	DisabledTargets     []string      `json:"disabledTargets,omitempty"`
 	ActiveLayer         int           `json:"activeLayer"`
 	HookPort            int           `json:"hookPort"`
 	LaunchAtLogin       bool          `json:"launchAtLogin"`
@@ -622,6 +623,78 @@ func (c *AppConfig) Normalize() {
 	if c.ActiveLayer < 0 || c.ActiveLayer >= len(c.Layers) {
 		c.ActiveLayer = 0
 	}
+	c.DisabledTargets = normalizeDisabledTargets(c.DisabledTargets)
+}
+
+func normalizeDisabledTargets(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm != "" {
+			seen[norm] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// IsTargetEnabled reports whether target id is enabled (empty DisabledTargets means all enabled).
+func (c *AppConfig) IsTargetEnabled(id string) bool {
+	if c == nil {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == "" {
+		return true
+	}
+	for _, disabled := range c.DisabledTargets {
+		if strings.EqualFold(strings.TrimSpace(disabled), norm) {
+			return false
+		}
+	}
+	return true
+}
+
+// SetTargetEnabled enables or disables a target ID in AppConfig.DisabledTargets (sorted & deduped).
+func (c *AppConfig) SetTargetEnabled(id string, enabled bool) {
+	if c == nil {
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == "" {
+		return
+	}
+	seen := make(map[string]struct{}, len(c.DisabledTargets)+1)
+	for _, raw := range c.DisabledTargets {
+		if n := strings.ToLower(strings.TrimSpace(raw)); n != "" {
+			seen[n] = struct{}{}
+		}
+	}
+	if enabled {
+		delete(seen, norm)
+	} else {
+		seen[norm] = struct{}{}
+	}
+	if len(seen) == 0 {
+		c.DisabledTargets = nil
+		return
+	}
+	out := make([]string, 0, len(seen))
+	for item := range seen {
+		out = append(out, item)
+	}
+	sort.Strings(out)
+	c.DisabledTargets = out
 }
 
 // NormalizeTheme clamps unknown or empty theme values to "system".

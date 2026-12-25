@@ -45,15 +45,17 @@ type TargetManager struct {
 	order        []string
 	adapters     map[string]TargetAdapter
 	running      map[string]bool
+	disabled     map[string]bool
 	statuses     map[string]StatusSnapshot
 	statusEpochs map[string]uint64
 	frontEpoch   uint64
 
-	routingMode    config.RoutingMode
-	lockedTargetID string
-	activeTargetID string
-	lastMatchedID  string
-	frontmost      macos.FrontmostApp
+	routingMode      config.RoutingMode
+	lockedTargetID   string
+	activeTargetID   string
+	lastMatchedID    string
+	frontmost        macos.FrontmostApp
+	lastNonTargetApp macos.FrontmostApp
 
 	doneDecay    time.Duration
 	errorDecay   time.Duration
@@ -76,6 +78,7 @@ func NewTargetManager(store *config.Store, executor macos.Executor) *TargetManag
 		exec:         executor,
 		adapters:     make(map[string]TargetAdapter),
 		running:      make(map[string]bool),
+		disabled:     make(map[string]bool),
 		statuses:     make(map[string]StatusSnapshot),
 		statusEpochs: make(map[string]uint64),
 		routingMode:  config.RoutingAutoFollow,
@@ -222,6 +225,7 @@ func (m *TargetManager) registerCustomSpecLocked(p config.ProfileSpec) {
 func (m *TargetManager) removeAdapterLocked(id string) {
 	delete(m.adapters, id)
 	delete(m.running, id)
+	delete(m.disabled, strings.ToLower(strings.TrimSpace(id)))
 	delete(m.statuses, id)
 	delete(m.statusEpochs, id)
 	newOrder := make([]string, 0, len(m.order))
@@ -251,26 +255,101 @@ func (m *TargetManager) HasTarget(id string) bool {
 	return ok
 }
 
-// ApplyConfig initializes routingMode and lockedTarget from AppConfig.
+// ApplyConfig initializes routingMode, lockedTarget, and disabledTargets from AppConfig.
 func (m *TargetManager) ApplyConfig(cfg *config.AppConfig) {
 	if cfg == nil {
 		return
 	}
 	m.mu.Lock()
+	m.disabled = make(map[string]bool, len(cfg.DisabledTargets))
+	for _, raw := range cfg.DisabledTargets {
+		if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+			m.disabled[norm] = true
+		}
+	}
 	if cfg.RoutingMode == config.RoutingAutoFollow || cfg.RoutingMode == config.RoutingLocked {
 		m.routingMode = cfg.RoutingMode
 	}
 	if cfg.LockedTarget != "" {
-		if _, ok := m.adapters[cfg.LockedTarget]; ok {
+		if _, ok := m.adapters[cfg.LockedTarget]; ok && m.isEnabledLocked(cfg.LockedTarget) {
 			m.lockedTargetID = cfg.LockedTarget
 			if m.routingMode == config.RoutingLocked || m.activeTargetID == "" {
 				m.activeTargetID = cfg.LockedTarget
 			}
 		}
 	}
+	if m.lastMatchedID != "" && !m.isEnabledLocked(m.lastMatchedID) {
+		m.lastMatchedID = ""
+	}
+	if m.lockedTargetID == "" || !m.isEnabledLocked(m.lockedTargetID) {
+		m.lockedTargetID = m.pickInitialTargetLocked()
+	}
+	if m.activeTargetID == "" || !m.isEnabledLocked(m.activeTargetID) {
+		m.activeTargetID = m.pickInitialTargetLocked()
+	}
 	m.frontEpoch++
 	m.mu.Unlock()
 	m.notify()
+}
+
+func (m *TargetManager) isEnabledLocked(id string) bool {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == "" {
+		return true
+	}
+	return !m.disabled[norm]
+}
+
+// IsTargetEnabled reports whether target id is currently enabled for AU05 auto-follow and actions.
+func (m *TargetManager) IsTargetEnabled(id string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.isEnabledLocked(id)
+}
+
+// SetTargetEnabled enables or disables a registered target. When disabling the active or locked
+// target, TargetManager falls back cleanly to the first enabled running target or first enabled target.
+func (m *TargetManager) SetTargetEnabled(id string, enabled bool) error {
+	m.mu.Lock()
+	if _, ok := m.adapters[id]; !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("unknown target %q", id)
+	}
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if enabled {
+		delete(m.disabled, norm)
+		if m.activeTargetID == "" {
+			m.activeTargetID = id
+		}
+		if m.lockedTargetID == "" {
+			m.lockedTargetID = id
+		}
+	} else {
+		m.disabled[norm] = true
+		if m.lastMatchedID == id {
+			m.lastMatchedID = ""
+		}
+		if m.activeTargetID == id || m.lockedTargetID == id {
+			fallback := m.pickInitialTargetLocked()
+			if m.activeTargetID == id {
+				m.activeTargetID = fallback
+			}
+			if m.lockedTargetID == id {
+				m.lockedTargetID = fallback
+			}
+		}
+	}
+	m.frontEpoch++
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+// LastNonTargetApp returns the most recently observed non-target macOS app (excluding Vibe Key Studio).
+func (m *TargetManager) LastNonTargetApp() macos.FrontmostApp {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastNonTargetApp
 }
 
 // Subscribe registers a listener invoked whenever targets, routing, or live statuses change.
@@ -595,8 +674,20 @@ func (m *TargetManager) HandleFrontmostApp(front macos.FrontmostApp) string {
 	return active
 }
 
+func isStudioFrontmost(front macos.FrontmostApp) bool {
+	if strings.EqualFold(strings.TrimSpace(front.BundleID), studioAppBundleID) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(front.Name), "Vibe Key Studio")
+}
+
 func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
 	matchedID := m.matchFrontmostLocked(front)
+	// Passively remember the most recent non-target app (excluding Vibe Key Studio)
+	// for ActionFocus toggle-back even when routingMode is locked.
+	if matchedID == "" && (strings.TrimSpace(front.BundleID) != "" || strings.TrimSpace(front.Name) != "") && !isStudioFrontmost(front) {
+		m.lastNonTargetApp = front
+	}
 	if m.routingMode != config.RoutingAutoFollow {
 		return false
 	}
@@ -608,9 +699,9 @@ func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
 	}
 	// Sticky behavior: when frontmost is a non-AI app (Finder, Safari, Vibe Key Studio),
 	// keep activeTargetID sticky on lastMatchedID; before any frontmost AI match, prefer a
-	// running GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor), else antigravity.
+	// running enabled GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor), else antigravity.
 	if m.lastMatchedID != "" {
-		if a, ok := m.adapters[m.lastMatchedID]; ok {
+		if a, ok := m.adapters[m.lastMatchedID]; ok && m.isEnabledLocked(m.lastMatchedID) {
 			// Do not stay stuck on a RequireProcess CLI target once its process has exited.
 			if strings.TrimSpace(a.MatchRule().RequireProcess) == "" || m.running[m.lastMatchedID] {
 				if m.activeTargetID != m.lastMatchedID {
@@ -620,55 +711,68 @@ func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
 				return false
 			}
 			m.lastMatchedID = ""
+		} else {
+			m.lastMatchedID = ""
 		}
 	}
-	if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
+	if smart := m.pickInitialTargetLocked(); smart != m.activeTargetID {
 		m.activeTargetID = smart
 		return true
 	}
 	return false
 }
 
-// pickInitialTargetLocked chooses the best initial target in priority order:
-// 1) first actually-running GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor -> windsurf -> zed)
-// 2) antigravity if registered
-// 3) first registered non-RequireProcess target (never claude-code by accident)
-// 4) first registered target as last resort
+// pickInitialTargetLocked chooses the best initial enabled target in priority order:
+// 1) first actually-running enabled GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor -> windsurf -> zed)
+// 2) first actually-running enabled non-RequireProcess target (e.g. running custom app)
+// 3) antigravity if registered and enabled
+// 4) first registered enabled non-RequireProcess target (never claude-code by accident)
+// 5) first registered enabled target as last resort (returns "" if all targets are disabled)
 func (m *TargetManager) pickInitialTargetLocked() string {
 	for _, id := range guiTargetPriority {
-		if a, ok := m.adapters[id]; ok && a.MatchRule().RequireProcess == "" && m.running[id] {
-			return id
-		}
-	}
-	if _, ok := m.adapters["antigravity"]; ok {
-		return "antigravity"
-	}
-	for _, id := range guiTargetPriority {
-		if a, ok := m.adapters[id]; ok && a.MatchRule().RequireProcess == "" {
+		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" && m.running[id] {
 			return id
 		}
 	}
 	for _, id := range m.order {
-		if a, ok := m.adapters[id]; ok && a.MatchRule().RequireProcess == "" {
+		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" && m.running[id] {
 			return id
 		}
 	}
-	if len(m.order) > 0 {
-		return m.order[0]
+	if _, ok := m.adapters["antigravity"]; ok && m.isEnabledLocked("antigravity") {
+		return "antigravity"
+	}
+	for _, id := range guiTargetPriority {
+		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" {
+			return id
+		}
+	}
+	for _, id := range m.order {
+		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" {
+			return id
+		}
+	}
+	for _, id := range m.order {
+		if _, ok := m.adapters[id]; ok && m.isEnabledLocked(id) {
+			return id
+		}
 	}
 	return ""
 }
 
-// matchFrontmostLocked finds the best registered adapter matching the frontmost macOS app.
-// Never matches Vibe Key Studio itself, never matches RequireProcess CLI targets unless their
-// required CLI process is actually running, and prefers dedicated BundleID matches over terminal hosts.
+// matchFrontmostLocked finds the best registered enabled adapter matching the frontmost macOS app.
+// Never matches Vibe Key Studio itself, skips disabled targets, never matches RequireProcess CLI targets
+// unless their required CLI process is actually running, and prefers dedicated BundleID matches over terminal hosts.
 func (m *TargetManager) matchFrontmostLocked(front macos.FrontmostApp) string {
-	if strings.EqualFold(strings.TrimSpace(front.BundleID), studioAppBundleID) {
+	if isStudioFrontmost(front) {
 		return ""
 	}
 	bestID := ""
 	bestScore := 0
 	for _, id := range m.order {
+		if !m.isEnabledLocked(id) {
+			continue
+		}
 		a := m.adapters[id]
 		rule := a.MatchRule()
 		if strings.TrimSpace(rule.RequireProcess) != "" && !m.running[id] {
@@ -782,9 +886,15 @@ func (m *TargetManager) ToggleRoutingMode() config.RoutingMode {
 // SetLockedTarget pins the active target and switches to locked mode.
 func (m *TargetManager) SetLockedTarget(id string) error {
 	m.mu.Lock()
-	if _, ok := m.adapters[id]; !ok {
+	a, ok := m.adapters[id]
+	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown target %q", id)
+	}
+	if !m.isEnabledLocked(id) {
+		name := a.Name()
+		m.mu.Unlock()
+		return fmt.Errorf("「%s」未启用，请在应用设置中开启生效", name)
 	}
 	m.lockedTargetID = id
 	m.activeTargetID = id
@@ -795,15 +905,25 @@ func (m *TargetManager) SetLockedTarget(id string) error {
 	return nil
 }
 
-// CycleTarget steps forward or backward through registered targets, locking onto the new selection.
+// CycleTarget steps forward or backward through registered enabled targets, locking onto the new selection.
 func (m *TargetManager) CycleTarget(delta int) (string, error) {
 	m.mu.Lock()
 	if len(m.order) == 0 {
 		m.mu.Unlock()
 		return "", errors.New("no targets registered")
 	}
+	enabledOrder := make([]string, 0, len(m.order))
+	for _, id := range m.order {
+		if m.isEnabledLocked(id) {
+			enabledOrder = append(enabledOrder, id)
+		}
+	}
+	if len(enabledOrder) == 0 {
+		m.mu.Unlock()
+		return "", errors.New("当前没有已启用的 AI 目标应用，请在应用设置中开启生效")
+	}
 	idx := 0
-	for i, id := range m.order {
+	for i, id := range enabledOrder {
 		if id == m.activeTargetID {
 			idx = i
 			break
@@ -812,9 +932,9 @@ func (m *TargetManager) CycleTarget(delta int) (string, error) {
 	if delta == 0 {
 		delta = 1
 	}
-	n := len(m.order)
+	n := len(enabledOrder)
 	nextIdx := ((idx + delta) % n + n) % n
-	nextID := m.order[nextIdx]
+	nextID := enabledOrder[nextIdx]
 	m.activeTargetID = nextID
 	m.lockedTargetID = nextID
 	m.routingMode = config.RoutingLocked
@@ -838,15 +958,15 @@ func (m *TargetManager) LockedTargetID() string {
 	return m.lockedTargetID
 }
 
-// ActiveTarget returns the active TargetAdapter, or nil if none registered.
+// ActiveTarget returns the active enabled TargetAdapter, or nil if none enabled/registered.
 func (m *TargetManager) ActiveTarget() TargetAdapter {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if a, ok := m.adapters[m.activeTargetID]; ok {
+	if a, ok := m.adapters[m.activeTargetID]; ok && m.isEnabledLocked(m.activeTargetID) {
 		return a
 	}
-	if len(m.order) > 0 {
-		return m.adapters[m.order[0]]
+	if id := m.pickInitialTargetLocked(); id != "" {
+		return m.adapters[id]
 	}
 	return nil
 }
@@ -918,6 +1038,7 @@ func (m *TargetManager) ListTargets(_ context.Context) []TargetInfo {
 			BundleIDs:    append([]string(nil), rule.BundleIDs...),
 			ProcessNames: append([]string(nil), rule.ProcessNames...),
 			Running:      m.running[id],
+			Enabled:      m.isEnabledLocked(id),
 			Frontmost:    id == frontID,
 			Active:       id == m.activeTargetID,
 			Locked:       m.routingMode == config.RoutingLocked && id == m.lockedTargetID,

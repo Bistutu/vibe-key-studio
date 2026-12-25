@@ -776,3 +776,157 @@ func TestRound2CPTTFailureDisconnectAutoSendCancelAndRequireProcess(t *testing.T
 		t.Fatalf("SetActiveLayer error = %v, want %v", err, wantErr)
 	}
 }
+
+func TestActionFocusShowToggleBackHideFallbackAndPTTSafety(t *testing.T) {
+	ctx := context.Background()
+	mock := macos.NewMockExecutor()
+	mock.Running["com.google.antigravity"] = true
+	mock.Running["com.google.Chrome"] = true
+	mock.Running["com.apple.Safari"] = true
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"})
+
+	mgr := targets.NewTargetManager(nil, mock)
+	mgr.Register(NewAntigravityAdapter(mock, &AntigravityOptions{}))
+	mgr.Register(NewCodexAdapter(mock, &CodexOptions{}))
+	_ = mgr.SetLockedTarget("antigravity")
+
+	eng := NewActionEngine(config.DefaultConfig(), nil, mgr, mock)
+
+	// 1. Target NOT frontmost (Chrome is frontmost) -> shows Antigravity and saves Chrome for return.
+	mock.ResetCalls()
+	e1 := eng.ExecuteAction(ctx, "hardware", "Knob Press", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !e1.OK || e1.Message != "已显示「Antigravity」" {
+		t.Fatalf("expected 已显示「Antigravity」, got %+v", e1)
+	}
+	calls := mock.RecordedCalls()
+	foundActivateAG := false
+	for _, c := range calls {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "com.google.antigravity" {
+			foundActivateAG = true
+		}
+	}
+	if !foundActivateAG {
+		t.Fatalf("expected ActivateApp(com.google.antigravity), calls=%+v", calls)
+	}
+
+	// 2. Target IS already frontmost -> switches back to Chrome!
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mock.ResetCalls()
+	e2 := eng.ExecuteAction(ctx, "hardware", "Knob Press", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !e2.OK || e2.Message != "已切回「Google Chrome」" {
+		t.Fatalf("expected 已切回「Google Chrome」, got %+v", e2)
+	}
+	foundActivateChrome := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "com.google.Chrome" {
+			foundActivateChrome = true
+		}
+	}
+	if !foundActivateChrome {
+		t.Fatalf("expected ActivateApp(com.google.Chrome), calls=%+v", mock.RecordedCalls())
+	}
+
+	// 3. Previous return app (Chrome) quit -> falls back to TargetManager's passive lastNonTargetApp (Safari).
+	delete(mock.Running, "com.google.Chrome")
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"})
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mock.ResetCalls()
+	e3 := eng.ExecuteAction(ctx, "hardware", "Knob Press", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !e3.OK || e3.Message != "已切回「Safari」" {
+		t.Fatalf("expected fallback 已切回「Safari」, got %+v", e3)
+	}
+
+	// 4. No running previous/non-target app -> falls back to macOS HideApp!
+	delete(mock.Running, "com.apple.Safari")
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mock.ResetCalls()
+	e4 := eng.ExecuteAction(ctx, "hardware", "Knob Press", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !e4.OK || e4.Message != "已隐藏「Antigravity」并切回上一应用" {
+		t.Fatalf("expected HideApp fallback message, got %+v", e4)
+	}
+	foundHideAG := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "HideApp" && len(c.Args) > 0 && c.Args[0] == "com.google.antigravity" {
+			foundHideAG = true
+		}
+	}
+	if !foundHideAG {
+		t.Fatalf("expected HideApp(com.google.antigravity), calls=%+v", mock.RecordedCalls())
+	}
+
+	// 5. CRITICAL PTT & TestTarget safety: holding Key 1 (PTT) or calling TestTarget when Antigravity is
+	// ALREADY frontmost must NEVER hide or switch away!
+	mock.Running["com.google.Chrome"] = true
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mock.ResetCalls()
+	pttStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if pttStart == nil || !pttStart.OK {
+		t.Fatalf("expected PTT start OK, got %+v", pttStart)
+	}
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "HideApp" {
+			t.Fatalf("PTT must NEVER call HideApp when target is already frontmost")
+		}
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] != "com.google.antigravity" {
+			t.Fatalf("PTT must NEVER switch away to another app: %+v", c)
+		}
+	}
+
+	mock.ResetCalls()
+	if _, err := mgr.TestTarget(ctx, "antigravity"); err != nil {
+		t.Fatalf("TestTarget(antigravity): %v", err)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "HideApp" {
+			t.Fatalf("TestTarget must NEVER call HideApp when target is already frontmost")
+		}
+	}
+}
+
+func TestActionEngineBlocksDisabledTargets(t *testing.T) {
+	ctx := context.Background()
+	mock := macos.NewMockExecutor()
+	mock.Running["com.google.antigravity"] = true
+	mock.Running["com.openai.codex"] = true
+
+	mgr := targets.NewTargetManager(nil, mock)
+	mgr.Register(NewAntigravityAdapter(mock, &AntigravityOptions{}))
+	mgr.Register(NewCodexAdapter(mock, &CodexOptions{}))
+
+	cfg := config.DefaultConfig()
+	cfg.SetTargetEnabled("codex", false)
+	mgr.ApplyConfig(cfg)
+	eng := NewActionEngine(cfg, nil, mgr, mock)
+
+	// 1. Hardware/UI action targeting disabled codex returns friendly message with ZERO OS keystrokes.
+	mock.ResetCalls()
+	entry := eng.ExecuteAction(ctx, "hardware", "Key 2", "short_press", targets.ActionSend, "codex", nil)
+	if entry.OK || entry.Message != "「Codex」未启用，请在应用设置中开启生效" {
+		t.Fatalf("expected disabled target refusal, got %+v", entry)
+	}
+	if calls := mock.RecordedCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 macOS calls for disabled target action, got %+v", calls)
+	}
+
+	// 2. PTT targeting disabled codex returns friendly message with ZERO HoldKeyDown/ActivateApp calls.
+	mock.ResetCalls()
+	pttEntry := eng.ExecuteAction(ctx, "hardware", "Key 1", "ptt_start", targets.ActionPushToTalk, "codex", nil)
+	if pttEntry.OK || pttEntry.Message != "「Codex」未启用，请在应用设置中开启生效" {
+		t.Fatalf("expected disabled target PTT refusal, got %+v", pttEntry)
+	}
+	if calls := mock.RecordedCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 macOS calls for disabled target PTT, got %+v", calls)
+	}
+	if eng.PTTActive() {
+		t.Fatalf("PTTActive must remain false after disabled target refusal")
+	}
+
+	// 3. Re-enabling codex via SyncDisabledTargets + TargetManager immediately restores control.
+	_ = mgr.SetTargetEnabled("codex", true)
+	eng.SyncDisabledTargets(nil)
+	okEntry := eng.ExecuteAction(ctx, "hardware", "Key 2", "short_press", targets.ActionSend, "codex", nil)
+	if !okEntry.OK {
+		t.Fatalf("expected re-enabled codex action to succeed, got %+v", okEntry)
+	}
+}
