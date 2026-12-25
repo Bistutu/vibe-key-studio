@@ -468,7 +468,7 @@ func TestGestureRecognizerDoublePressAndZeroLatencyKey1(t *testing.T) {
 		mu.Unlock()
 	})
 	rec.SetDebounceWindow(15 * time.Millisecond)
-	rec.SetDoublePressWindow(70 * time.Millisecond)
+	rec.SetDoublePressWindow(150 * time.Millisecond)
 	rec.SetDoublePressEnabled(ControlKnobPress, true)
 
 	// 1. Key1 (double-press disabled) still emits ShortPress with 0ms delay on Up.
@@ -483,15 +483,15 @@ func TestGestureRecognizerDoublePressAndZeroLatencyKey1(t *testing.T) {
 	events = nil
 	mu.Unlock()
 
-	// 2. KnobPress double-click within 70ms -> Down, Up, Down, Up, DoublePress (no stray ShortPress).
+	// 2. KnobPress double-click within 150ms -> Down, Up, Down, Up, DoublePress (no stray ShortPress).
 	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
 	time.Sleep(20 * time.Millisecond)
 	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
-	time.Sleep(25 * time.Millisecond) // > 15ms debounce, < 70ms double-press window
+	time.Sleep(30 * time.Millisecond) // > 15ms debounce, < 150ms double-press window
 	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
 	time.Sleep(20 * time.Millisecond)
 	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
-	time.Sleep(90 * time.Millisecond) // confirm no delayed ShortPress fires after DoublePress
+	time.Sleep(180 * time.Millisecond) // confirm no delayed ShortPress fires after DoublePress
 
 	mu.Lock()
 	if len(events) != 5 ||
@@ -505,7 +505,7 @@ func TestGestureRecognizerDoublePressAndZeroLatencyKey1(t *testing.T) {
 	events = nil
 	mu.Unlock()
 
-	// 3. KnobPress single-click -> Down, Up, then delayed ShortPress after 70ms window.
+	// 3. KnobPress single-click -> Down, Up, then delayed ShortPress after 150ms window.
 	rec.HandleRaw(ControlKnobPress, true, 0x73, false)
 	time.Sleep(20 * time.Millisecond)
 	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
@@ -516,7 +516,7 @@ func TestGestureRecognizerDoublePressAndZeroLatencyKey1(t *testing.T) {
 	}
 	mu.Unlock()
 
-	time.Sleep(95 * time.Millisecond)
+	time.Sleep(185 * time.Millisecond)
 	mu.Lock()
 	if len(events) != 3 || events[2].Gesture != GestureShortPress {
 		t.Fatalf("KnobPress single-click after window should emit ShortPress, got %+v", events)
@@ -529,7 +529,7 @@ func TestGestureRecognizerDoublePressAndZeroLatencyKey1(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	rec.HandleRaw(ControlKnobPress, false, 0x73, false)
 	rec.Reset()
-	time.Sleep(95 * time.Millisecond)
+	time.Sleep(185 * time.Millisecond)
 
 	mu.Lock()
 	if len(events) != 2 {
@@ -686,5 +686,99 @@ func TestManagerRearmsSoftwareOnlineOnWakeAndRecoversSendFailures(t *testing.T) 
 	mu.Unlock()
 	if totalCreated < 2 {
 		t.Fatalf("expected automatic Reconnect() after 3 consecutive heartbeat SendReport errors (transports created=%d)", totalCreated)
+	}
+}
+
+func TestManagerLiveGestureTimingSettersAcrossAllFourControls(t *testing.T) {
+	mgr := NewManager(ManagerOptions{
+		InitialMode:        ModeVirtual,
+		LongPressThreshold: 800 * time.Millisecond,
+		DoublePressWindow:  400 * time.Millisecond,
+		DebounceWindow:     -1,
+		HeartbeatInterval:  200 * time.Millisecond,
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	// Verify clamping bounds on both runtime setters.
+	mgr.SetLongPressThreshold(50 * time.Millisecond)
+	if got := mgr.LongPressThreshold(); got != MinLongPressThreshold {
+		t.Fatalf("LongPressThreshold floor = %v, want %v", got, MinLongPressThreshold)
+	}
+	mgr.SetLongPressThreshold(5 * time.Second)
+	if got := mgr.LongPressThreshold(); got != MaxLongPressThreshold {
+		t.Fatalf("LongPressThreshold ceiling = %v, want %v", got, MaxLongPressThreshold)
+	}
+	mgr.SetDoublePressWindow(50 * time.Millisecond)
+	if got := mgr.DoublePressWindow(); got != MinDoublePressWindow {
+		t.Fatalf("DoublePressWindow floor = %v, want %v", got, MinDoublePressWindow)
+	}
+	mgr.SetDoublePressWindow(2 * time.Second)
+	if got := mgr.DoublePressWindow(); got != MaxDoublePressWindow {
+		t.Fatalf("DoublePressWindow ceiling = %v, want %v", got, MaxDoublePressWindow)
+	}
+
+	// Lower live thresholds to 150ms without restarting Manager and verify all 4 controls respond immediately.
+	mgr.SetLongPressThreshold(150 * time.Millisecond)
+	mgr.SetDoublePressWindow(150 * time.Millisecond)
+
+	var (
+		mu     sync.Mutex
+		events []InputEvent
+	)
+	unsub := mgr.SubscribeInput(func(ev InputEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	defer unsub()
+
+	controls := []ControlID{ControlKey1, ControlKey2, ControlKey3, ControlKnobPress}
+	for _, ctrl := range controls {
+		mgr.SetDoublePressEnabled(ctrl, true)
+
+		// Live DoublePress within 150ms
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+		mgr.SimulateDown(ctrl)
+		mgr.SimulateUp(ctrl)
+		time.Sleep(25 * time.Millisecond)
+		mgr.SimulateDown(ctrl)
+		mgr.SimulateUp(ctrl)
+
+		mu.Lock()
+		gotDouble := false
+		for _, ev := range events {
+			if ev.Control == ctrl && ev.Gesture == GestureDoublePress {
+				gotDouble = true
+			}
+		}
+		mu.Unlock()
+		if !gotDouble {
+			t.Fatalf("control %s did not emit DoublePress with live 150ms window", ctrl)
+		}
+
+		// Live LongPress at 150ms (originally constructed at 800ms!)
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+		mgr.SimulateDown(ctrl)
+		time.Sleep(180 * time.Millisecond)
+		mgr.SimulateUp(ctrl)
+
+		mu.Lock()
+		gotLong := false
+		for _, ev := range events {
+			if ev.Control == ctrl && ev.Gesture == GestureLongPress {
+				gotLong = true
+			}
+		}
+		mu.Unlock()
+		if !gotLong {
+			t.Fatalf("control %s did not emit LongPress after live threshold lowered to 150ms", ctrl)
+		}
 	}
 }

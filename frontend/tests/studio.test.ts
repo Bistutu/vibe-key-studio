@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  captureShortcutFromKeyEvent,
   computeUsageStatsClient,
   formatCleanStatusDetail,
   formatCompactDeviceBadge,
@@ -366,6 +367,37 @@ describe("studioHelpers", () => {
     assert.equal(
       formatCleanStatusDetail({ running: true, status: "waiting_approval", statusDetail: "等待批准命令: npm run build" }),
       "等待批准命令: npm run build"
+    );
+  });
+
+  it("captures canonical macOS shortcuts cleanly from KeyboardEvents", () => {
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "Meta", code: "MetaLeft", metaKey: true }),
+      { kind: "ignore" }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "Escape", code: "Escape" }),
+      { kind: "cancel" }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "Escape", code: "Escape", shiftKey: true }),
+      { kind: "recorded", keys: ["shift", "escape"] }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "‘", code: "BracketRight", metaKey: true, altKey: true }),
+      { kind: "recorded", keys: ["cmd", "opt", "]"] }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "ArrowDown", code: "ArrowDown", altKey: true }),
+      { kind: "recorded", keys: ["opt", "down"] }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "Enter", code: "Enter" }),
+      { kind: "recorded", keys: ["return"] }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "a", code: "KeyA" }),
+      { kind: "ignore" }
     );
   });
 });

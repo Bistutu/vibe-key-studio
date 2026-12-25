@@ -155,6 +155,24 @@ const ledModeOptions: MacSelectOption[] = [
   { value: "always_on", label: "常亮" },
   { value: "always_off", label: "始终关闭" },
 ];
+const longPressOptions: MacSelectOption[] = [
+  { value: 300, label: "300ms · 灵敏" },
+  { value: 450, label: "450ms · 标准" },
+  { value: 650, label: "650ms · 防误触" },
+  { value: 800, label: "800ms · 长按" },
+];
+const doublePressOptions: MacSelectOption[] = [
+  { value: 200, label: "200ms · 紧凑" },
+  { value: 260, label: "260ms · 标准" },
+  { value: 340, label: "340ms · 宽松" },
+  { value: 420, label: "420ms · 舒缓" },
+];
+const scrollStepOptions: MacSelectOption[] = [
+  { value: 1, label: "1 行 · 微调" },
+  { value: 3, label: "3 行 · 标准" },
+  { value: 5, label: "5 行 · 快速" },
+  { value: 8, label: "8 行 · 极速" },
+];
 
 const hwForm = reactive<HardwareSettings>({
   standbySec: 300,
@@ -162,6 +180,10 @@ const hwForm = reactive<HardwareSettings>({
   micNoiseReduction: 1,
   ledMode: "working",
   ledBrightness: 75,
+  longPressMs: 450,
+  doublePressMs: 260,
+  scrollStep: 3,
+  naturalScroll: false,
 });
 
 watch(
@@ -172,18 +194,35 @@ watch(
     hwForm.micNoiseReduction = s.micNoiseReduction;
     hwForm.ledMode = s.ledMode;
     hwForm.ledBrightness = s.ledBrightness;
+    hwForm.longPressMs = s.longPressMs && s.longPressMs > 0 ? s.longPressMs : 450;
+    hwForm.doublePressMs = s.doublePressMs && s.doublePressMs > 0 ? s.doublePressMs : 260;
+    hwForm.scrollStep = s.scrollStep && s.scrollStep > 0 ? s.scrollStep : 3;
+    hwForm.naturalScroll = Boolean(s.naturalScroll);
   },
   { immediate: true, deep: true }
 );
 
-function applyHardwareSettings() {
-  emit("updateHardwareSettings", {
+function buildHardwarePayload(): HardwareSettings {
+  return {
     standbySec: Number(hwForm.standbySec),
     sleepSec: Number(hwForm.sleepSec),
     micNoiseReduction: Number(hwForm.micNoiseReduction),
     ledMode: hwForm.ledMode as LEDMode,
     ledBrightness: Number(hwForm.ledBrightness),
-  });
+    longPressMs: Number(hwForm.longPressMs ?? 450),
+    doublePressMs: Number(hwForm.doublePressMs ?? 260),
+    scrollStep: Number(hwForm.scrollStep ?? 3),
+    naturalScroll: Boolean(hwForm.naturalScroll),
+  };
+}
+
+function applyHardwareSettings() {
+  emit("updateHardwareSettings", buildHardwarePayload());
+}
+
+function updateGestureFeel(patch: Partial<HardwareSettings>) {
+  Object.assign(hwForm, patch);
+  emit("updateHardwareSettings", buildHardwarePayload());
 }
 
 const deviceStatusSummary = computed(() => formatDeviceStatusPill(props.state.device));
@@ -545,6 +584,66 @@ onUnmounted(() => {
                 }"
               />
             </button>
+          </div>
+        </section>
+
+        <section>
+          <div class="meso-section-title">手势与滚轮手感</div>
+          <div class="meso-group" data-testid="settings-gesture-feel-card">
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">长按判定时长</div>
+                <div class="meso-row-sub">实时生效，调节按键与旋钮触发长按的按住时间</div>
+              </div>
+              <MacSelect
+                test-id="hw-long-press-select"
+                aria-label="长按判定时长"
+                :model-value="hwForm.longPressMs ?? 450"
+                :options="longPressOptions"
+                @update:model-value="updateGestureFeel({ longPressMs: Number($event) })"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">双击判定窗口</div>
+                <div class="meso-row-sub">仅对配置了双击动作的按键/旋钮生效，其余按键保持零延迟</div>
+              </div>
+              <MacSelect
+                test-id="hw-double-press-select"
+                aria-label="双击判定窗口"
+                :model-value="hwForm.doublePressMs ?? 260"
+                :options="doublePressOptions"
+                @update:model-value="updateGestureFeel({ doublePressMs: Number($event) })"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">旋钮滚动步长</div>
+                <div class="meso-row-sub">每次顺/逆时针旋转一格滚动的行数</div>
+              </div>
+              <MacSelect
+                test-id="hw-scroll-step-select"
+                aria-label="旋钮滚动步长"
+                :model-value="hwForm.scrollStep ?? 3"
+                :options="scrollStepOptions"
+                @update:model-value="updateGestureFeel({ scrollStep: Number($event) })"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">反向滚动方向</div>
+                <div class="meso-row-sub">反转旋钮顺时针 / 逆时针的上下滚动方向</div>
+              </div>
+              <MacSwitch
+                test-id="hw-natural-scroll-switch"
+                aria-label="反向滚动方向"
+                :model-value="Boolean(hwForm.naturalScroll)"
+                @update:model-value="updateGestureFeel({ naturalScroll: $event })"
+              />
+            </div>
           </div>
         </section>
 

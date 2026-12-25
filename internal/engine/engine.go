@@ -160,6 +160,67 @@ func (e *ActionEngine) SyncDisabledTargets(disabled []string) {
 	}
 }
 
+// SyncDevicePrefs updates ActionEngine's cached DevicePrefs (scroll step, natural scroll, gesture thresholds).
+func (e *ActionEngine) SyncDevicePrefs(prefs config.DevicePrefs) {
+	if prefs.LongPressMs < 150 || prefs.LongPressMs > 1500 {
+		prefs.LongPressMs = config.DefaultLongPressMs
+	}
+	if prefs.DoublePressMs <= 0 {
+		prefs.DoublePressMs = config.DefaultDoublePressMs
+	} else if prefs.DoublePressMs < 150 {
+		prefs.DoublePressMs = 150
+	} else if prefs.DoublePressMs > 500 {
+		prefs.DoublePressMs = 500
+	}
+	if prefs.ScrollStep <= 0 {
+		prefs.ScrollStep = config.DefaultScrollStep
+	} else if prefs.ScrollStep > 12 {
+		prefs.ScrollStep = 12
+	}
+	e.mu.Lock()
+	e.cfg.Device = prefs
+	e.mu.Unlock()
+}
+
+// SyncShortcutOverrides replaces ActionEngine's cached per-app shortcut overrides cleanly.
+func (e *ActionEngine) SyncShortcutOverrides(overrides map[string]map[string][]string) {
+	var cp map[string]map[string][]string
+	if len(overrides) > 0 {
+		cp = make(map[string]map[string][]string, len(overrides))
+		for tid, acts := range overrides {
+			normTID := strings.ToLower(strings.TrimSpace(tid))
+			if normTID == "" || len(acts) == 0 {
+				continue
+			}
+			inner := make(map[string][]string, len(acts))
+			for aid, keys := range acts {
+				normAID := strings.ToLower(strings.TrimSpace(aid))
+				if normAID == "" || len(keys) == 0 {
+					continue
+				}
+				if normKeys, err := config.ValidateShortcutKeys(keys); err == nil && len(normKeys) > 0 {
+					inner[normAID] = normKeys
+				}
+			}
+			if len(inner) > 0 {
+				cp[normTID] = inner
+			}
+		}
+		if len(cp) == 0 {
+			cp = nil
+		}
+	}
+	e.mu.Lock()
+	e.cfg.ShortcutOverrides = cp
+	e.mu.Unlock()
+}
+
+func (e *ActionEngine) shortcutOverride(targetID string, action targets.ActionID) []string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.GetShortcutOverride(targetID, string(action))
+}
+
 func (e *ActionEngine) isTargetEnabled(id string) bool {
 	if strings.TrimSpace(id) == "" {
 		return true
@@ -225,28 +286,39 @@ func (e *ActionEngine) SetDoublePressSyncCallback(fn func(ctrl au05.ControlID, e
 	}
 }
 
-func (e *ActionEngine) knobDoublePressEnabledLocked() bool {
+func (e *ActionEngine) doublePressStatesLocked() [4]bool {
+	var states [4]bool
 	if len(e.cfg.Layers) == 0 {
-		return false
+		return states
 	}
 	idx := e.activeLayer
 	if idx < 0 || idx >= len(e.cfg.Layers) {
 		idx = 0
 	}
 	layer := e.cfg.Layers[idx]
-	if isPTT, _ := e.isControlPTTLocked(layer, au05.ControlKnobPress); isPTT {
-		return false
+	for i := 0; i < 3 && i < len(layer.Keys); i++ {
+		ctrl := au05.ControlID(i)
+		if isPTT, _ := e.isControlPTTLocked(layer, ctrl); isPTT {
+			states[i] = false
+			continue
+		}
+		states[i] = layer.Keys[i].EffectiveDouble() != ""
 	}
-	return layer.Knob.EffectiveDoublePress() != ""
+	if isPTT, _ := e.isControlPTTLocked(layer, au05.ControlKnobPress); !isPTT {
+		states[3] = layer.Knob.EffectiveDoublePress() != ""
+	}
+	return states
 }
 
 func (e *ActionEngine) notifyDoublePressSync() {
 	e.mu.RLock()
 	fn := e.doublePressHook
-	enabled := e.knobDoublePressEnabledLocked()
+	states := e.doublePressStatesLocked()
 	e.mu.RUnlock()
 	if fn != nil {
-		fn(au05.ControlKnobPress, enabled)
+		for i, enabled := range states {
+			fn(au05.ControlID(i), enabled)
+		}
 	}
 }
 
@@ -443,9 +515,11 @@ func (e *ActionEngine) ResolveKeyPreview(layerIdx, keyIdx int) KeyPreview {
 	if layerIdx < 0 || layerIdx >= len(e.cfg.Layers) {
 		layerIdx = 0
 	}
-	var layer config.LayerConfig
-	if len(e.cfg.Layers) > 0 {
-		layer = e.cfg.Layers[layerIdx]
+	var slot config.KeySlotConfig
+	hasSlot := false
+	if len(e.cfg.Layers) > 0 && keyIdx >= 0 && keyIdx < len(e.cfg.Layers[layerIdx].Keys) {
+		slot = e.cfg.Layers[layerIdx].Keys[keyIdx]
+		hasSlot = true
 	}
 	pttEnabled := e.cfg.PTT.Enabled
 	pttKeys := append([]string(nil), e.cfg.PTT.TriggerKeys...)
@@ -453,14 +527,13 @@ func (e *ActionEngine) ResolveKeyPreview(layerIdx, keyIdx int) KeyPreview {
 	targetMgr := e.targetMgr
 	e.mu.RUnlock()
 
-	if keyIdx < 0 || keyIdx >= len(layer.Keys) {
+	if !hasSlot {
 		return KeyPreview{
 			Label:    fmt.Sprintf("Key %d", keyIdx+1),
 			ActionID: targets.ActionFocus,
 			Tone:     "neutral",
 		}
 	}
-	slot := layer.Keys[keyIdx]
 
 	// 1. Push-to-Talk keycap preview.
 	if pttEnabled && (strings.EqualFold(strings.TrimSpace(slot.Mode), config.KeyModePushToTalk) ||
@@ -777,6 +850,7 @@ func (e *ActionEngine) HandleInputEventWithParams(ctx context.Context, ev au05.I
 	}
 	layer := e.cfg.Layers[layerIdx]
 	isPTT, targetOverride := e.isControlPTTLocked(layer, ev.Control)
+	actionStr, override := resolveLayerBinding(layer, ev.Control, ev.Gesture)
 
 	switch ev.Gesture {
 	case au05.GestureDown:
@@ -833,7 +907,6 @@ func (e *ActionEngine) HandleInputEventWithParams(ctx context.Context, ev au05.I
 		e.mu.Unlock()
 	}
 
-	actionStr, override := resolveLayerBinding(layer, ev.Control, ev.Gesture)
 	if actionStr == "" || strings.EqualFold(actionStr, "none") {
 		return nil
 	}
@@ -1281,6 +1354,8 @@ func resolveLayerBinding(layer config.LayerConfig, control au05.ControlID, gestu
 		switch gesture {
 		case au05.GestureShortPress:
 			return strings.TrimSpace(slot.Short), strings.TrimSpace(slot.ShortTarget)
+		case au05.GestureDoublePress:
+			return slot.EffectiveDouble(), strings.TrimSpace(slot.DoubleTarget)
 		case au05.GestureLongPress:
 			if strings.TrimSpace(slot.Long) != "" {
 				return strings.TrimSpace(slot.Long), strings.TrimSpace(slot.LongTarget)
@@ -1564,13 +1639,35 @@ func (e *ActionEngine) ExecuteAction(
 		return entry
 	}
 
+	if overrideKeys := e.shortcutOverride(adapter.ID(), effectiveAction); len(overrideKeys) > 0 && effectiveAction != targets.ActionFocus {
+		err := e.executeShortcutOverride(ctx, adapter, overrideKeys)
+		if err != nil {
+			entry.OK = false
+			if errors.Is(err, macos.ErrAccessibilityRequired) {
+				entry.Message = "需要授予 macOS 辅助功能 (Accessibility) 权限以发送快捷键/滚动，请前往「状态与权限」开启"
+			} else {
+				entry.Message = err.Error()
+			}
+		} else {
+			entry.Message = fmt.Sprintf("%s -> %s (%s)", adapter.Name(), actionLabel(effectiveAction), strings.Join(overrideKeys, "+"))
+		}
+		e.appendActivity(entry)
+		return entry
+	}
+
 	execParams := params
 	if effectiveAction == targets.ActionScrollUp || effectiveAction == targets.ActionScrollDown {
+		e.mu.RLock()
+		failAt := e.scrollActFailAt[adapter.ID()]
+		scrollStep := e.cfg.Device.ScrollStep
+		naturalScroll := e.cfg.Device.NaturalScroll
+		e.mu.RUnlock()
+		if scrollStep <= 0 {
+			scrollStep = config.DefaultScrollStep
+		}
+
 		skipAct := targets.SkipActivateFromParams(execParams)
 		if !skipAct {
-			e.mu.RLock()
-			failAt := e.scrollActFailAt[adapter.ID()]
-			e.mu.RUnlock()
 			if !failAt.IsZero() && e.nowFn().Sub(failAt) < time.Second {
 				skipAct = true
 			} else if e.exec != nil {
@@ -1588,14 +1685,24 @@ func (e *ActionEngine) ExecuteAction(
 				}
 			}
 		}
-		if skipAct {
-			cloned := make(map[string]any, len(execParams)+1)
-			for k, v := range execParams {
-				cloned[k] = v
-			}
-			cloned["skipActivate"] = true
-			execParams = cloned
+
+		steps := targets.ScrollStepsFromParams(execParams)
+		dir := 1
+		if effectiveAction == targets.ActionScrollDown {
+			dir = -1
 		}
+		if naturalScroll {
+			dir = -dir
+		}
+		cloned := make(map[string]any, len(execParams)+2)
+		for k, v := range execParams {
+			cloned[k] = v
+		}
+		cloned["deltaY"] = dir * scrollStep * steps
+		if skipAct {
+			cloned["skipActivate"] = true
+		}
+		execParams = cloned
 	}
 
 	err := adapter.ExecuteAction(ctx, effectiveAction, execParams)
@@ -1618,6 +1725,28 @@ func (e *ActionEngine) ExecuteAction(
 
 	e.appendActivity(entry)
 	return entry
+}
+
+func (e *ActionEngine) executeShortcutOverride(ctx context.Context, adapter targets.TargetAdapter, keys []string) error {
+	if e.exec == nil {
+		return errors.New("macOS 执行器未初始化")
+	}
+	rule := adapter.MatchRule()
+	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" {
+		if run, err := adapter.DetectRunning(ctx); err != nil || !run {
+			return fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", adapter.Name(), reqProc)
+		}
+	}
+	alreadyFront := false
+	if front, err := e.exec.FrontmostApp(ctx); err == nil && adapterMatchesFrontmost(adapter, front) {
+		alreadyFront = true
+	}
+	if !alreadyFront {
+		if err := adapter.ExecuteAction(ctx, targets.ActionFocus, nil); err != nil {
+			return err
+		}
+	}
+	return e.exec.SendShortcut(ctx, keys)
 }
 
 func isValidFrontmostApp(app macos.FrontmostApp) bool {

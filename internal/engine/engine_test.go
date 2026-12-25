@@ -937,23 +937,39 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 	mgr.HandleFrontmostApp(mock.Frontmost)
 
-	var syncHistory []bool
+	syncState := map[au05.ControlID]bool{}
 	eng.SetDoublePressSyncCallback(func(ctrl au05.ControlID, enabled bool) {
-		if ctrl != au05.ControlKnobPress {
-			t.Fatalf("expected ControlKnobPress, got %v", ctrl)
-		}
-		syncHistory = append(syncHistory, enabled)
+		syncState[ctrl] = enabled
 	})
-	if len(syncHistory) != 1 || !syncHistory[0] {
-		t.Fatalf("expected initial double-press sync enabled=true, got %v", syncHistory)
+	if !syncState[au05.ControlKnobPress] || syncState[au05.ControlKey1] || syncState[au05.ControlKey2] || syncState[au05.ControlKey3] {
+		t.Fatalf("expected only knob double-press enabled by default, got %+v", syncState)
 	}
 
-	// Layer 0 Knob DoublePress -> next_session (cmd+shift+]).
+	// Layer 0 Knob DoublePress -> next_session (opt+down on Antigravity).
 	entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionNextSession {
 		t.Fatalf("Layer 0 double_press failed: %+v", entry)
 	}
-	assertLastShortcut(t, mock, []string{"cmd", "shift", "]"})
+	assertLastShortcut(t, mock, []string{"opt", "down"})
+
+	// Enable Key 2 double-press and try setting Key 1 (PTT) double-press -> Key 2 syncs true & dispatches, Key 1 stays false (0ms PTT)!
+	layers := eng.Layers()
+	layers[0].Keys[0].Double = "new_chat" // Key 1 is PTT mode -> must stay disabled!
+	layers[0].Keys[1].Double = "new_chat" // Key 2 is tap_hold -> enabled!
+	if err := eng.UpdateLayers(layers); err != nil {
+		t.Fatalf("UpdateLayers key double: %v", err)
+	}
+	if syncState[au05.ControlKey1] {
+		t.Fatalf("PTT Key 1 must NEVER enable double-press (0ms latency guarantee)")
+	}
+	if !syncState[au05.ControlKey2] {
+		t.Fatalf("expected Key 2 double-press enabled=true")
+	}
+	k2Entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+	if k2Entry == nil || !k2Entry.OK || k2Entry.ActionID != targets.ActionNewChat {
+		t.Fatalf("Key 2 double_press failed: %+v", k2Entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "n"})
 
 	// Layer 1 Knob DoublePress -> toggle_follow_mode.
 	if err := eng.SetActiveLayer(1); err != nil {
@@ -975,13 +991,13 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 	assertLastShortcut(t, mock, []string{"cmd", "k"})
 
 	// Disabling DoublePress ("none") on active layer syncs enabled=false and no-ops GestureDoublePress.
-	layers := eng.Layers()
+	layers = eng.Layers()
 	layers[2].Knob.DoublePress = "none"
 	if err := eng.UpdateLayers(layers); err != nil {
 		t.Fatalf("UpdateLayers: %v", err)
 	}
-	if syncHistory[len(syncHistory)-1] {
-		t.Fatalf("expected double-press sync enabled=false after setting \"none\", history=%v", syncHistory)
+	if syncState[au05.ControlKnobPress] {
+		t.Fatalf("expected double-press sync enabled=false after setting \"none\", state=%+v", syncState)
 	}
 	if got := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress}); got != nil {
 		t.Fatalf("expected nil for disabled double_press, got %+v", got)
@@ -994,14 +1010,30 @@ func TestVerifiedCodexAndAntigravityShortcuts(t *testing.T) {
 	mock.Running["claude"] = true
 	mock.Running["opencode"] = true
 
-	// Verify Codex shortcuts against audited ChatGPT.app keybinding registry.
+	// Verify Antigravity prev/next conversation shortcuts (opt+up / opt+down).
+	agAny, ok := mgr.Get("antigravity")
+	if !ok {
+		t.Fatalf("missing antigravity adapter")
+	}
+	ag := agAny.(*AntigravityAdapter)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	if err := ag.ExecuteAction(ctx, targets.ActionPrevSession, nil); err != nil {
+		t.Fatalf("antigravity prev_session: %v", err)
+	}
+	assertLastShortcut(t, mock, []string{"opt", "up"})
+	if err := ag.ExecuteAction(ctx, targets.ActionNextSession, nil); err != nil {
+		t.Fatalf("antigravity next_session: %v", err)
+	}
+	assertLastShortcut(t, mock, []string{"opt", "down"})
+
+	// Verify Codex shortcuts against audited ChatGPT.app Electron keybinding registry.
 	codexAny, ok := mgr.Get("codex")
 	if !ok {
 		t.Fatalf("missing codex adapter")
 	}
 	codex := codexAny.(*CodexAdapter)
-	if got := codex.FocusInputShortcut(); len(got) != 2 || got[0] != "shift" || got[1] != "escape" {
-		t.Fatalf("Codex FocusInputShortcut() = %v, want [shift escape]", got)
+	if got := codex.FocusInputShortcut(); got != nil {
+		t.Fatalf("Codex FocusInputShortcut() = %v, want nil (Tier 2 AXUIElement on macOS Electron)", got)
 	}
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
 	codexChecks := []struct {
@@ -1012,15 +1044,13 @@ func TestVerifiedCodexAndAntigravityShortcuts(t *testing.T) {
 		{targets.ActionNextSession, []string{"cmd", "opt", "]"}},
 		{targets.ActionVoiceToggle, []string{"cmd", "shift", "d"}},
 		{targets.ActionToggleSidebar, []string{"cmd", "shift", "s"}},
+		{targets.ActionToggleDiff, []string{"cmd", "opt", "b"}},
 	}
 	for _, tc := range codexChecks {
 		if err := codex.ExecuteAction(ctx, tc.action, nil); err != nil {
 			t.Fatalf("codex %s: %v", tc.action, err)
 		}
 		assertLastShortcut(t, mock, tc.want)
-	}
-	if err := codex.ExecuteAction(ctx, targets.ActionToggleDiff, nil); err == nil {
-		t.Fatalf("expected bogus codex toggle_diff (cmd+d) to be removed")
 	}
 
 	// Verify ALL 9 built-in apps respond to Knob DoublePress (next_session) with zero errors.
@@ -1133,4 +1163,58 @@ func TestFocusToggleExcludesVibeKeyStudioFromLastFocusReturn(t *testing.T) {
 			t.Fatalf("focus toggle activated Vibe Key Studio: %+v", mock.RecordedCalls())
 		}
 	}
+}
+
+func TestScrollStepNaturalScrollAndShortcutOverrides(t *testing.T) {
+	ctx := context.Background()
+	eng, _, mock := setupTestEngine(t)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+
+	// 1. Custom ScrollStep=6 + NaturalScroll=true flips scroll_down to +12 when coalesced 2 steps.
+	eng.SyncDevicePrefs(config.DevicePrefs{
+		TransportMode: "auto",
+		LongPressMs:   450,
+		DoublePressMs: 260,
+		ScrollStep:    6,
+		NaturalScroll: true,
+	})
+	mock.ResetCalls()
+	entry := eng.HandleInputEventWithParams(
+		ctx,
+		au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW},
+		map[string]any{"steps": 2},
+	)
+	if entry == nil || !entry.OK {
+		t.Fatalf("natural scroll failed: %+v", entry)
+	}
+	var gotDelta int
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "SendScroll" && len(c.Args) > 0 {
+			gotDelta, _ = c.Args[0].(int)
+		}
+	}
+	if gotDelta != 12 {
+		t.Fatalf("expected natural scroll delta +12 (6*2 flipped), got %d", gotDelta)
+	}
+
+	// 2. Per-app ShortcutOverride dispatches custom shortcut and logs keys in activity message.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
+	eng.SyncShortcutOverrides(map[string]map[string][]string{
+		"codex": {
+			"toggle_mode": {"cmd", "opt", "p"},
+		},
+	})
+	over := eng.ExecuteAction(ctx, "hardware", "Key 2", "long_press", targets.ActionToggleMode, "codex", nil)
+	if !over.OK || !strings.Contains(over.Message, "cmd+opt+p") {
+		t.Fatalf("expected overridden shortcut logged, got %+v", over)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "opt", "p"})
+
+	// 3. Clearing override restores built-in shortcut (shift+tab).
+	eng.SyncShortcutOverrides(nil)
+	restored := eng.ExecuteAction(ctx, "hardware", "Key 2", "long_press", targets.ActionToggleMode, "codex", nil)
+	if !restored.OK {
+		t.Fatalf("expected restored toggle_mode to succeed, got %+v", restored)
+	}
+	assertLastShortcut(t, mock, []string{"shift", "tab"})
 }

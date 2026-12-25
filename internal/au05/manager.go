@@ -162,6 +162,26 @@ func (m *Manager) SetDoublePressEnabled(ctrl ControlID, enabled bool) {
 	m.recognizer.SetDoublePressEnabled(ctrl, enabled)
 }
 
+// SetLongPressThreshold updates the live LongPress hold threshold (clamped to 150ms..1500ms).
+func (m *Manager) SetLongPressThreshold(d time.Duration) {
+	m.recognizer.SetLongPressThreshold(d)
+}
+
+// LongPressThreshold returns the active LongPress hold threshold.
+func (m *Manager) LongPressThreshold() time.Duration {
+	return m.recognizer.LongPressThreshold()
+}
+
+// SetDoublePressWindow updates the live DoublePress disambiguation window (clamped to 150ms..600ms).
+func (m *Manager) SetDoublePressWindow(d time.Duration) {
+	m.recognizer.SetDoublePressWindow(d)
+}
+
+// DoublePressWindow returns the active DoublePress disambiguation window.
+func (m *Manager) DoublePressWindow() time.Duration {
+	return m.recognizer.DoublePressWindow()
+}
+
 // Start opens the configured transport and starts background heartbeat/telemetry workers.
 func (m *Manager) Start() error {
 	m.lifecycleMu.Lock()
@@ -405,7 +425,7 @@ func (m *Manager) SimulatePress(ctrl ControlID, long bool) {
 	m.SimulateDown(ctrl)
 	hold := 40 * time.Millisecond
 	if long {
-		hold = m.opts.LongPressThreshold + 40*time.Millisecond
+		hold = m.LongPressThreshold() + 40*time.Millisecond
 	}
 	m.spawnSessionWorker(func(ctx context.Context) {
 		timer := time.NewTimer(hold)

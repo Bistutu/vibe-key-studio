@@ -195,6 +195,28 @@ func ScrollStepsFromParams(params map[string]any) int {
 	return steps
 }
 
+// ScrollDeltaFromParams returns an explicit scroll deltaY from params["deltaY"] when provided,
+// otherwise falls back to baseDelta * ScrollStepsFromParams(params).
+func ScrollDeltaFromParams(params map[string]any, baseDelta int) int {
+	if params != nil {
+		switch v := params["deltaY"].(type) {
+		case int:
+			if v != 0 {
+				return v
+			}
+		case int64:
+			if v != 0 {
+				return int(v)
+			}
+		case float64:
+			if int(v) != 0 {
+				return int(v)
+			}
+		}
+	}
+	return baseDelta * ScrollStepsFromParams(params)
+}
+
 // SkipActivateFromParams reports whether the caller requested skipping target activation (e.g. fast scroll ticks).
 func SkipActivateFromParams(params map[string]any) bool {
 	if params == nil {

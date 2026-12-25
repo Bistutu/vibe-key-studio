@@ -1209,7 +1209,14 @@ func TestBuiltinShortcutsPrevNextSessionAndScrollSteps(t *testing.T) {
 		}
 	}
 
+	checkActionKeys("t3-code", ActionPrevSession, []string{"ctrl", "shift", "tab"})
+	checkActionKeys("t3-code", ActionNextSession, []string{"ctrl", "tab"})
+	checkActionKeys("t3-code", ActionToggleMode, []string{"cmd", "shift", "a"})
 	checkActionKeys("cursor", ActionNewChat, []string{"cmd", "shift", "l"})
+	checkActionKeys("cursor", ActionPrevSession, []string{"cmd", "["})
+	checkActionKeys("cursor", ActionNextSession, []string{"cmd", "]"})
+	checkActionKeys("cursor", ActionToggleMode, []string{"cmd", "."})
+	checkActionKeys("cursor", ActionQuickSwitcher, []string{"cmd", "opt", "'"})
 	checkActionKeys("windsurf", ActionSend, []string{"return"})
 	checkActionKeys("windsurf", ActionNewChat, []string{"cmd", "shift", "l"})
 	checkActionKeys("zed", ActionFocusInput, []string{"cmd", "\\"})

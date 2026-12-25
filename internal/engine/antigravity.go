@@ -118,8 +118,8 @@ func defaultAntigravityProfileSpec() config.ProfileSpec {
 			string(targets.ActionStop):           {Type: "shortcut", Keys: []string{"escape"}},
 			string(targets.ActionNewChat):        {Type: "shortcut", Keys: []string{"cmd", "n"}},
 			string(targets.ActionQuickSwitcher):  {Type: "shortcut", Keys: []string{"cmd", "k"}},
-			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-			string(targets.ActionNextSession):    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
+			string(targets.ActionPrevSession):    {Type: "shortcut", Keys: []string{"opt", "up"}},
+			string(targets.ActionNextSession):    {Type: "shortcut", Keys: []string{"opt", "down"}},
 			string(targets.ActionScrollUp):       {Type: "scroll", DeltaY: 3},
 			string(targets.ActionScrollDown):     {Type: "scroll", DeltaY: -3},
 			string(targets.ActionToggleSidebar):  {Type: "shortcut", Keys: []string{"cmd", "b"}},
@@ -432,7 +432,7 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 				return err
 			}
 		}
-		return a.exec.SendScroll(ctx, 3*targets.ScrollStepsFromParams(params))
+		return a.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, 3))
 
 	case targets.ActionScrollDown:
 		if !targets.SkipActivateFromParams(params) {
@@ -440,7 +440,7 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 				return err
 			}
 		}
-		return a.exec.SendScroll(ctx, -3*targets.ScrollStepsFromParams(params))
+		return a.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, -3))
 
 	case targets.ActionNewChat:
 		if prompt, ok := params["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
@@ -469,7 +469,7 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 	case "shortcut":
 		return a.exec.SendShortcut(ctx, spec.Keys)
 	case "scroll":
-		return a.exec.SendScroll(ctx, spec.DeltaY*targets.ScrollStepsFromParams(params))
+		return a.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, spec.DeltaY))
 	case "dictation":
 		return a.exec.TriggerDictation(ctx)
 	case "activate":

@@ -414,9 +414,17 @@ func ParseVersionReply(pt [PlaintextSize]byte) string {
 const (
 	// DefaultLongPressThreshold is the default hold duration to trigger a LongPress gesture.
 	DefaultLongPressThreshold = 450 * time.Millisecond
+	// MinLongPressThreshold is the minimum allowed runtime LongPress threshold.
+	MinLongPressThreshold = 150 * time.Millisecond
+	// MaxLongPressThreshold is the maximum allowed runtime LongPress threshold.
+	MaxLongPressThreshold = 1500 * time.Millisecond
 	// DefaultDoublePressWindow is the default max interval between tap 1 release and tap 2 down
 	// to classify a DoublePress on controls where double-press is enabled.
 	DefaultDoublePressWindow = 260 * time.Millisecond
+	// MinDoublePressWindow is the minimum allowed runtime DoublePress window.
+	MinDoublePressWindow = 150 * time.Millisecond
+	// MaxDoublePressWindow is the maximum allowed runtime DoublePress window.
+	MaxDoublePressWindow = 600 * time.Millisecond
 	// DefaultDebounceWindow is the default mechanical switch anti-chatter window applied
 	// strictly to rapid up->down bounce glitches (0ms latency on initial Key Down for PTT).
 	DefaultDebounceWindow = 20 * time.Millisecond
@@ -502,14 +510,46 @@ func (g *GestureRecognizer) SetDoublePressEnabled(ctrl ControlID, enabled bool) 
 	g.mu.Unlock()
 }
 
-// SetDoublePressWindow configures the double-press disambiguation window.
-func (g *GestureRecognizer) SetDoublePressWindow(d time.Duration) {
+// SetLongPressThreshold updates the live LongPress threshold (clamped to 150ms..1500ms).
+func (g *GestureRecognizer) SetLongPressThreshold(d time.Duration) {
+	if d <= 0 {
+		d = DefaultLongPressThreshold
+	} else if d < MinLongPressThreshold {
+		d = MinLongPressThreshold
+	} else if d > MaxLongPressThreshold {
+		d = MaxLongPressThreshold
+	}
 	g.mu.Lock()
+	g.longPressThreshold = d
+	g.mu.Unlock()
+}
+
+// LongPressThreshold returns the active LongPress hold threshold.
+func (g *GestureRecognizer) LongPressThreshold() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.longPressThreshold
+}
+
+// SetDoublePressWindow configures the double-press disambiguation window (clamped to 150ms..600ms).
+func (g *GestureRecognizer) SetDoublePressWindow(d time.Duration) {
 	if d <= 0 {
 		d = DefaultDoublePressWindow
+	} else if d < MinDoublePressWindow {
+		d = MinDoublePressWindow
+	} else if d > MaxDoublePressWindow {
+		d = MaxDoublePressWindow
 	}
+	g.mu.Lock()
 	g.doublePressWindow = d
 	g.mu.Unlock()
+}
+
+// DoublePressWindow returns the active double-press disambiguation window.
+func (g *GestureRecognizer) DoublePressWindow() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.doublePressWindow
 }
 
 // SetStaleHoldTimeout configures recovery timeout if a wireless Up packet is dropped over RF.

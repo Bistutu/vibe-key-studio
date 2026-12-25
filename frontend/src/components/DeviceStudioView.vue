@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import {
+  formatHumanActivity,
   formatTriggerKeys,
   formatVirtualPreview,
   resolveLayerPreviews,
@@ -127,6 +128,22 @@ const actionSelectOptions = computed<MacSelectOption[]>(() =>
   }))
 );
 
+const normalizedSelectedKeyDouble = computed<string>(() => {
+  const raw = selectedKeySlot.value?.double;
+  return raw && raw !== "none" ? raw : "none";
+});
+
+const hasSelectedKeyDouble = computed(() => normalizedSelectedKeyDouble.value !== "none");
+
+const latestRealEvent = computed(() => {
+  const entry = props.state.activities.find((a) => a.source !== "hook") ?? props.state.activities[0];
+  if (!entry) return null;
+  return {
+    entry,
+    human: formatHumanActivity(entry),
+  };
+});
+
 const knobDoublePressOptions = computed<MacSelectOption[]>(() => [
   { value: "none", label: "无（单按零延迟）" },
   ...actionSelectOptions.value,
@@ -198,12 +215,14 @@ function setKeyMode(mode: KeyMode) {
   flashSaved();
 }
 
-function updateKeyField(field: "short" | "long" | "targetOverride", value: string) {
+function updateKeyField(field: "short" | "double" | "long" | "targetOverride", value: string) {
   const idx = selectedKeyIndex.value;
   if (idx === null) return;
   const next = cloneLayer();
   if (field === "targetOverride") {
     next.keys[idx].targetOverride = value || undefined;
+  } else if (field === "double") {
+    next.keys[idx].double = value === "none" ? "none" : (value as ActionID);
   } else {
     next.keys[idx][field] = value as ActionID;
   }
@@ -581,23 +600,41 @@ const activeSlotLegend = computed(() => {
           </div>
         </div>
 
-        <!-- Reserved 28px Floating Virtual Preview Capsule (Zero Layout Shift) -->
-        <div class="flex h-7 w-full items-center justify-center">
-          <Transition name="preview-pill" mode="out-in">
-            <div
-              v-if="previewHint"
-              key="active"
-              data-testid="deck-virtual-preview"
-              class="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium"
-              style="background: var(--p-canvas); color: var(--p-text); box-shadow: var(--p-bento-shadow);"
-            >
-              <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background: var(--p-accent);" />
-              <span class="truncate">{{ previewHint }}</span>
-            </div>
-            <span v-else key="idle" class="text-[10.5px] text-[var(--p-text-3)]">
-              点击或滚轮预览 · 不触发真实输入
+        <!-- Reserved 28px Floating Virtual Preview Capsule + Live Trigger Feedback Bar -->
+        <div class="flex w-full flex-col items-center gap-1">
+          <div class="flex h-7 w-full items-center justify-center">
+            <Transition name="preview-pill" mode="out-in">
+              <div
+                v-if="previewHint"
+                key="active"
+                data-testid="deck-virtual-preview"
+                class="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium"
+                style="background: var(--p-canvas); color: var(--p-text); box-shadow: var(--p-bento-shadow);"
+              >
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background: var(--p-accent);" />
+                <span class="truncate">{{ previewHint }}</span>
+              </div>
+              <span v-else key="idle" class="text-[10.5px] text-[var(--p-text-3)]">
+                点击或滚轮预览 · 不触发真实输入
+              </span>
+            </Transition>
+          </div>
+
+          <div
+            v-if="latestRealEvent"
+            data-testid="studio-last-event"
+            :title="latestRealEvent.human.rawDetail"
+            class="flex w-full items-center justify-center gap-1.5 truncate rounded-[7px] px-2 py-1 text-[10.5px] text-[var(--p-text-2)]"
+            style="background: var(--p-canvas); box-shadow: var(--p-ring);"
+          >
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :style="{ backgroundColor: latestRealEvent.entry.ok ? 'var(--p-green)' : 'var(--p-red)' }"
+            />
+            <span class="truncate">
+              最近 · {{ latestRealEvent.human.controlTag || "事件" }} → {{ latestRealEvent.human.target }} · {{ latestRealEvent.human.summary }}
             </span>
-          </Transition>
+          </div>
         </div>
       </div>
 
@@ -781,8 +818,22 @@ const activeSlotLegend = computed(() => {
 
                 <div class="meso-row-compact">
                   <div>
+                    <div class="meso-row-title">双击动作</div>
+                    <div class="meso-row-sub">连续快速按两下触发（选“无”则单按零延迟）</div>
+                  </div>
+                  <MacSelect
+                    test-id="key-double-select"
+                    aria-label="双击动作"
+                    :model-value="normalizedSelectedKeyDouble"
+                    :options="knobDoublePressOptions"
+                    @update:model-value="updateKeyField('double', String($event))"
+                  />
+                </div>
+
+                <div class="meso-row-compact">
+                  <div>
                     <div class="meso-row-title">长按动作</div>
-                    <div class="meso-row-sub">长按约 0.45 秒触发的扩展动作</div>
+                    <div class="meso-row-sub">长按达到判定时长后触发的扩展动作</div>
                   </div>
                   <MacSelect
                     test-id="keymap-long-select"
@@ -846,6 +897,15 @@ const activeSlotLegend = computed(() => {
                     @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'short_press')"
                   >
                     测试短按
+                  </button>
+                  <button
+                    v-if="hasSelectedKeyDouble"
+                    type="button"
+                    data-testid="inspector-test-double"
+                    class="ui-btn-secondary"
+                    @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'double_press')"
+                  >
+                    双击
                   </button>
                   <button
                     type="button"

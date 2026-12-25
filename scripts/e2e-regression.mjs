@@ -854,7 +854,28 @@ async function main() {
       '(document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent || "").includes("发送消息")'
     );
 
+    // Select Key 2, wait for inspector to bind smart_confirm, mutate via MacSelect,
+    // also verify Key 2 Double-Press (`key-double-select`) + live trigger strip (`studio-last-event`),
+    // then reset layer!
     await driver.click("deck-key-2");
+    await driver.waitVisible("studio-last-event");
+    await driver.waitVisible("key-double-select");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
+    );
+    await driver.selectMacOption("key-double-select", "new_chat");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "new_chat"'
+    );
+    assert.equal(
+      (await getBackendState()).layers?.[0]?.keys?.[1]?.double,
+      "new_chat",
+      "Key 2 double-press binding must persist new_chat"
+    );
+    if (screenshotDir) {
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "device-studio-k2-dark.png"));
+    }
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
     );
@@ -865,6 +886,9 @@ async function main() {
     await driver.click("reset-layer-btn");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
+    );
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
 
     // 7. Recipes & Stats views.
@@ -946,6 +970,46 @@ async function main() {
     await driver.waitExpr('document.documentElement.dataset.reducedMotion === "true"');
 
     await driver.click("settings-tab-device");
+    await driver.waitVisible("settings-gesture-feel-card");
+    await driver.selectMacOption("hw-scroll-step-select", "5");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="hw-scroll-step-select"]\')?.getAttribute("data-value") === "5"'
+    );
+    await driver.setChecked("hw-natural-scroll-switch", true);
+    {
+      const deadline = Date.now() + 8000;
+      let persisted = false;
+      while (Date.now() < deadline) {
+        const feelState = await getBackendState();
+        if (
+          feelState.device.settings.scrollStep === 5 &&
+          feelState.device.settings.naturalScroll === true
+        ) {
+          persisted = true;
+          break;
+        }
+        await driver.sleep(80);
+      }
+      assert.equal(persisted, true, "scrollStep=5 and naturalScroll=true must persist");
+    }
+    await driver.selectMacOption("hw-scroll-step-select", "3");
+    await driver.setChecked("hw-natural-scroll-switch", false);
+    {
+      const deadline = Date.now() + 8000;
+      let restored = false;
+      while (Date.now() < deadline) {
+        const feelState = await getBackendState();
+        if (
+          feelState.device.settings.scrollStep === 3 &&
+          !feelState.device.settings.naturalScroll
+        ) {
+          restored = true;
+          break;
+        }
+        await driver.sleep(80);
+      }
+      assert.equal(restored, true, "scrollStep=3 and naturalScroll=false must restore");
+    }
     await driver.click("hw-save-btn");
     await driver.click("device-disconnect-btn");
     {
@@ -998,12 +1062,16 @@ async function main() {
       return metrics.heroH;
     };
 
-    // Switch back to Light theme so proportional Home, App Profile & Settings AI screenshots are spotless.
+    // Switch back to Light theme so proportional Home, App Profile & Settings screenshots are spotless.
     await driver.click("settings-tab-general");
     await driver.click("theme-light");
     await driver.waitExpr('document.documentElement.dataset.theme === "light"');
     if (screenshotDir) {
       await driver.waitHiddenOrDetached("studio-toast");
+      await driver.click("settings-tab-device");
+      await driver.waitVisible("settings-gesture-feel-card");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "settings-device-light.png"));
       await driver.click("settings-tab-integrations");
       await driver.waitVisible("settings-enabled-targets-card");
       await driver.sleep(200);
@@ -1011,6 +1079,44 @@ async function main() {
     }
     await driver.click("settings-back-btn");
     await driver.waitVisible("home-view");
+
+    // 9b. Click-to-Record Per-App Shortcut & Reset on Antigravity (`shortcut-record-next_session`).
+    await driver.click("sidebar-app-antigravity");
+    await driver.waitVisible("app-profile-view");
+    await driver.waitVisible("shortcut-record-next_session");
+    const agDefaultNext = await driver.innerText("shortcut-record-next_session");
+    assert.ok(
+      agDefaultNext.includes("⌥") && agDefaultNext.includes("↓"),
+      `expected Antigravity default next_session shortcut to show ⌥ ↓, got: ${agDefaultNext}`
+    );
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "app-profile-antigravity-light.png"));
+    }
+    await driver.click("shortcut-record-next_session");
+    await driver.evalExpr(`(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "]",
+        code: "BracketRight",
+        metaKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }));
+    })()`);
+    await driver.waitVisible("shortcut-reset-next_session");
+    await driver.waitVisible("app-reset-shortcuts-btn");
+    assert.ok(
+      ((await getBackendState()).targets || []).find((t) => t.id === "antigravity")?.overriddenActions?.includes("next_session"),
+      "recorded shortcut override for antigravity.next_session must persist"
+    );
+    await driver.click("app-reset-shortcuts-btn");
+    await driver.waitHiddenOrDetached("app-reset-shortcuts-btn");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="shortcut-record-next_session"]\')?.innerText || "").includes("↓")'
+    );
+
     if (screenshotDir) {
       await driver.click("sidebar-app-codex");
       await driver.waitVisible("app-profile-view");

@@ -255,6 +255,30 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		writeStateOrErr(w, st, err)
 	})
 
+	mux.HandleFunc("/api/target/shortcut", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TargetID string   `json:"targetId"`
+			ActionID string   `json:"actionId"`
+			Keys     []string `json:"keys"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		st, err := svc.SetTargetActionShortcut(req.TargetID, req.ActionID, req.Keys)
+		writeStateOrErr(w, st, err)
+	})
+
+	mux.HandleFunc("/api/target/shortcut/reset", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TargetID string `json:"targetId"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		st, err := svc.ResetTargetShortcuts(req.TargetID)
+		writeStateOrErr(w, st, err)
+	})
+
 	mux.HandleFunc("/api/active-target", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TargetID string `json:"targetId"`

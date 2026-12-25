@@ -840,6 +840,16 @@ function openQuickSelfCheck() {
             @unlock-target="runMutation(() => bridge.setRoutingMode('auto_follow'), '已恢复自动跟随')"
             @focus-window="runMutation(() => bridge.setActiveTarget($event, false))"
             @execute-action="(tid, aid) => runMutation(() => bridge.executeAction(tid, aid))"
+            @set-action-shortcut="
+              (tid, aid, keys) =>
+                runMutation(
+                  () => bridge.setTargetActionShortcut(tid, aid, keys),
+                  keys.length > 0 ? '快捷键已保存' : '已恢复默认快捷键'
+                )
+            "
+            @reset-shortcuts="
+              (tid) => runMutation(() => bridge.resetTargetShortcuts(tid), '已恢复该应用默认键位')
+            "
             @install-hook="runMutation(() => bridge.installHook($event), '已安装实时状态 Hook')"
             @uninstall-hook="runMutation(() => bridge.uninstallHook($event), '已卸载状态 Hook')"
             @edit-custom="openEditCustomModal"

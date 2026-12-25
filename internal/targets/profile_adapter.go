@@ -353,7 +353,7 @@ func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.Actio
 		if delta == 0 {
 			delta = -4
 		}
-		delta *= ScrollStepsFromParams(params)
+		delta = ScrollDeltaFromParams(params, delta)
 		if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
 			if err := a.ensureActivated(ctx); err != nil {
 				return err
@@ -1049,8 +1049,8 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"reject":          {Type: "shortcut", Keys: []string{"escape"}},
 				"stop":            {Type: "shortcut", Keys: []string{"escape"}},
 				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "n"}},
-				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
+				"next_session":    {Type: "shortcut", Keys: []string{"ctrl", "tab"}},
+				"prev_session":    {Type: "shortcut", Keys: []string{"ctrl", "shift", "tab"}},
 				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "k"}},
 				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
 				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
@@ -1124,13 +1124,13 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 				"reject":          {Type: "shortcut", Keys: []string{"cmd", "backspace"}},
 				"stop":            {Type: "shortcut", Keys: []string{"cmd", "shift", "backspace"}},
 				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "shift", "l"}},
-				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "i"}},
+				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "["}},
+				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "]"}},
+				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "opt", "'"}},
 				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
 				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
 				"command_palette": {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
-				"toggle_mode":     {Type: "shortcut", Keys: []string{"cmd", "e"}},
+				"toggle_mode":     {Type: "shortcut", Keys: []string{"cmd", "."}},
 				"scroll_up":       {Type: "scroll", DeltaY: 4},
 				"scroll_down":     {Type: "scroll", DeltaY: -4},
 			},

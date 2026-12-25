@@ -41,6 +41,8 @@ export interface StudioBridge {
   dismissOnboarding(): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
   setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState>;
+  setTargetActionShortcut(targetId: string, actionId: ActionID, keys: string[]): Promise<StudioState>;
+  resetTargetShortcuts(targetId: string): Promise<StudioState>;
   setLockedTarget(targetId: string): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
@@ -192,6 +194,22 @@ class MyGoBridge implements StudioBridge {
 
   async setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
     return (await StudioService.setTargetEnabled(targetId, enabled)) as unknown as StudioState;
+  }
+
+  async setTargetActionShortcut(
+    targetId: string,
+    actionId: ActionID,
+    keys: string[]
+  ): Promise<StudioState> {
+    return (await StudioService.setTargetActionShortcut(
+      targetId,
+      actionId,
+      keys
+    )) as unknown as StudioState;
+  }
+
+  async resetTargetShortcuts(targetId: string): Promise<StudioState> {
+    return (await StudioService.resetTargetShortcuts(targetId)) as unknown as StudioState;
   }
 
   async setLockedTarget(targetId: string): Promise<StudioState> {
@@ -370,6 +388,12 @@ class HttpBridge implements StudioBridge {
   }
   setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/target/enabled", { targetId, enabled });
+  }
+  setTargetActionShortcut(targetId: string, actionId: ActionID, keys: string[]): Promise<StudioState> {
+    return this.request<StudioState>("/api/target/shortcut", { targetId, actionId, keys });
+  }
+  resetTargetShortcuts(targetId: string): Promise<StudioState> {
+    return this.request<StudioState>("/api/target/shortcut/reset", { targetId });
   }
   setLockedTarget(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/locked-target", { targetId });
@@ -775,6 +799,42 @@ class MockBridge implements StudioBridge {
     return this.emit();
   }
 
+  async setTargetActionShortcut(
+    targetId: string,
+    actionId: ActionID,
+    keys: string[]
+  ): Promise<StudioState> {
+    const target = this.state.targets.find((t) => t.id === targetId);
+    if (!target) return this.emit();
+    const cleaned = keys.map((k) => k.trim().toLowerCase()).filter(Boolean);
+    const overridden = new Set(target.overriddenActions ?? []);
+    if (cleaned.length === 0) {
+      overridden.delete(actionId);
+      const defaults = createInitialMockState().targets.find((t) => t.id === targetId);
+      if (defaults?.actions[actionId]) {
+        target.actions[actionId] = defaults.actions[actionId];
+      } else {
+        delete target.actions[actionId];
+      }
+    } else {
+      target.actions[actionId] = { type: "shortcut", keys: cleaned };
+      overridden.add(actionId);
+    }
+    target.overriddenActions = Array.from(overridden);
+    return this.emit();
+  }
+
+  async resetTargetShortcuts(targetId: string): Promise<StudioState> {
+    const target = this.state.targets.find((t) => t.id === targetId);
+    if (!target) return this.emit();
+    const defaults = createInitialMockState().targets.find((t) => t.id === targetId);
+    if (defaults) {
+      target.actions = JSON.parse(JSON.stringify(defaults.actions));
+    }
+    target.overriddenActions = [];
+    return this.emit();
+  }
+
   async setLockedTarget(targetId: string): Promise<StudioState> {
     const target = this.getTarget(targetId);
     this.state.activeTargetId = target.id;
@@ -841,8 +901,15 @@ class MockBridge implements StudioBridge {
 
     if (control === 0 || control === 1 || control === 2) {
       const slot = layer.keys[control];
-      actionId = gesture === "long_press" ? slot.long : slot.short;
-      targetOverride = slot.targetOverride;
+      if (gesture === "double_press") {
+        const dp = slot.double;
+        if (!dp || dp === "none") return this.emit();
+        actionId = dp;
+        targetOverride = slot.doubleTarget || slot.targetOverride;
+      } else {
+        actionId = gesture === "long_press" ? slot.long : slot.short;
+        targetOverride = slot.targetOverride;
+      }
     } else if (control === 3) {
       if (gesture === "double_press") {
         const dp = layer.knob.doublePress;
@@ -1124,6 +1191,7 @@ class MockBridge implements StudioBridge {
 
   async updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
     this.state.device.settings = {
+      ...this.state.device.settings,
       ...settings,
       micNoiseReduction: Math.max(0, Math.min(2, settings.micNoiseReduction)),
     };

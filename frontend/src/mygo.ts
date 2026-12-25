@@ -80,7 +80,7 @@ export interface DeviceSnapshot {
 
 export type GestureType = string;
 
-/** HardwareSettings mirrors the safe device parameters edited from the UI. */
+/** HardwareSettings mirrors the safe device and gesture-feel parameters edited from the UI. */
 export interface HardwareSettings {
   standbySec: number;
   sleepSec: number;
@@ -89,6 +89,10 @@ export interface HardwareSettings {
   ledMode: string;
   /** 0..100 */
   ledBrightness: number;
+  longPressMs?: number;
+  doublePressMs?: number;
+  scrollStep?: number;
+  naturalScroll?: boolean;
 }
 
 /** HookView describes one 1-click hook integration card in the UI. */
@@ -125,8 +129,10 @@ export interface KeySlotView {
   /** tap_hold | push_to_talk */
   mode?: string;
   short: string;
+  double?: string;
   long: string;
   targetOverride?: string;
+  doubleTarget?: string;
 }
 
 /** KnobView is the UI representation of the AU05 rotary encoder binding. */
@@ -234,6 +240,7 @@ export interface TargetView {
   updatedAt: string;
   capabilities: AdapterCaps;
   actions: Record<string, ActionSpec>;
+  overriddenActions?: string[];
 }
 
 /** UsageStats summarizes today's key taps, voice PTT sessions, and 24-hour activity histogram. */
@@ -281,6 +288,8 @@ export const StudioService = {
   requestAccessibility: bind<[], StudioState>("StudioService.RequestAccessibility", () => []),
   /** ResetLayer restores a single layer back to its factory default keymap and persists. */
   resetLayer: bind<[number], StudioState>("StudioService.ResetLayer", (layerIndex: number) => [layerIndex]),
+  /** ResetTargetShortcuts clears all per-app shortcut overrides for targetID, restoring built-in defaults. */
+  resetTargetShortcuts: bind<[string], StudioState>("StudioService.ResetTargetShortcuts", (targetID: string) => [targetID]),
   /** RunSelfCheck executes live readiness diagnostics and latency measurements. */
   runSelfCheck: bind<[], SelfCheckReport>("StudioService.RunSelfCheck", () => []),
   /** SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle. */
@@ -303,6 +312,8 @@ export const StudioService = {
   setRoutingMode: bind<[string], StudioState>("StudioService.SetRoutingMode", (mode: string) => [mode]),
   /** SetShowHUD updates and persists whether transient layer/target feedback notifications are shown. */
   setShowHUD: bind<[boolean], StudioState>("StudioService.SetShowHUD", (enabled: boolean) => [enabled]),
+  /** SetTargetActionShortcut records a per-app shortcut override (or resets that action when keys is empty). */
+  setTargetActionShortcut: bind<[string, string, string[]], StudioState>("StudioService.SetTargetActionShortcut", (targetID: string, actionID: string, keys: string[]) => [targetID, actionID, keys]),
   /**
    * SetTargetEnabled enables or disables a target app for AU05 auto-follow and actions,
    * persisting DisabledTargets and falling back cleanly if disabling the active/locked target.

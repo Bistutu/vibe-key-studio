@@ -82,6 +82,8 @@ export interface KeySlotConfig {
   label: string;
   mode?: KeyMode;
   short: ActionID;
+  double?: ActionID | "" | "none";
+  doubleTarget?: string;
   long: ActionID;
   targetOverride?: string;
 }
@@ -136,6 +138,7 @@ export interface TargetSummary {
   updatedAt: string;
   capabilities: AdapterCaps;
   actions: Partial<Record<ActionID, ActionSpec>>;
+  overriddenActions?: ActionID[];
 }
 
 export interface CustomProfileInput {
@@ -169,6 +172,10 @@ export interface HardwareSettings {
   micNoiseReduction: number; // 0 = off, 1 = low, 2 = standard
   ledMode: LEDMode;
   ledBrightness: number; // 0..100
+  longPressMs?: number;
+  doublePressMs?: number;
+  scrollStep?: number;
+  naturalScroll?: boolean;
 }
 
 export interface DeviceInfo {

@@ -130,7 +130,6 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 		},
 		Actions: map[string]config.ActionSpec{
 			string(targets.ActionFocus):          {Type: "activate"},
-			string(targets.ActionFocusInput):     {Type: "shortcut", Keys: []string{"shift", "escape"}},
 			string(targets.ActionVoiceToggle):    {Type: "shortcut", Keys: []string{"cmd", "shift", "d"}},
 			string(targets.ActionDictation):      {Type: "dictation"},
 			string(targets.ActionSend):           {Type: "shortcut", Keys: []string{"return"}},
@@ -147,6 +146,7 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 			string(targets.ActionToggleTerminal): {Type: "shortcut", Keys: []string{"cmd", "j"}},
 			string(targets.ActionCommandPalette): {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
 			string(targets.ActionToggleMode):     {Type: "shortcut", Keys: []string{"shift", "tab"}},
+			string(targets.ActionToggleDiff):     {Type: "shortcut", Keys: []string{"cmd", "opt", "b"}},
 		},
 	}
 }
@@ -179,9 +179,10 @@ func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
 }
 
 // FocusInputShortcut implements targets.FocusInputHintProvider.
-// Verified in ChatGPT.app (com.openai.codex) early-bootstrap keybinding registry (`focusMainChat`).
+// Returns nil because ChatGPT.app's focusMainChat shortcut (Shift+Escape) is browser-only
+// (platformDefaultKeybindings.macOS: []), so Tier 2 Electron AXUIElement handles input focus reliably.
 func (c *CodexAdapter) FocusInputShortcut() []string {
-	return []string{"shift", "escape"}
+	return nil
 }
 
 // DetectCLI finds `codex` on PATH or bundled inside /Applications/ChatGPT.app.
@@ -650,7 +651,7 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 				return err
 			}
 		}
-		return c.exec.SendScroll(ctx, 3*targets.ScrollStepsFromParams(params))
+		return c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, 3))
 
 	case targets.ActionScrollDown:
 		if !targets.SkipActivateFromParams(params) {
@@ -658,7 +659,7 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 				return err
 			}
 		}
-		return c.exec.SendScroll(ctx, -3*targets.ScrollStepsFromParams(params))
+		return c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, -3))
 
 	case targets.ActionSend:
 		// Headless queue support when caller explicitly supplies thread + message.
@@ -696,7 +697,7 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 	case "shortcut":
 		return c.exec.SendShortcut(ctx, spec.Keys)
 	case "scroll":
-		return c.exec.SendScroll(ctx, spec.DeltaY*targets.ScrollStepsFromParams(params))
+		return c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, spec.DeltaY))
 	case "dictation":
 		return c.exec.TriggerDictation(ctx)
 	case "activate":

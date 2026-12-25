@@ -747,3 +747,80 @@ func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 		t.Fatalf("expected EffectiveDoublePress() == \"\" for \"none\", got %q", got)
 	}
 }
+
+func TestKeyDoubleDeviceFeelAndShortcutOverrides(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Device.DoublePressMs != DefaultDoublePressMs || cfg.Device.ScrollStep != DefaultScrollStep || cfg.Device.NaturalScroll {
+		t.Fatalf("unexpected default gesture/scroll prefs: %+v", cfg.Device)
+	}
+	cfg.Normalize()
+	for i, layer := range cfg.Layers {
+		for k, slot := range layer.Keys {
+			if slot.Double != "none" || slot.EffectiveDouble() != "" {
+				t.Fatalf("layer %d key %d expected default Double=\"none\", got %+v", i, k, slot)
+			}
+		}
+	}
+
+	// Clamping out-of-range gesture/scroll settings.
+	cfg.Device.LongPressMs = 9999
+	cfg.Device.DoublePressMs = 50
+	cfg.Device.ScrollStep = 99
+	cfg.Device.NaturalScroll = true
+	cfg.Normalize()
+	if cfg.Device.LongPressMs != DefaultLongPressMs || cfg.Device.DoublePressMs != 150 || cfg.Device.ScrollStep != 12 || !cfg.Device.NaturalScroll {
+		t.Fatalf("clamping failed: %+v", cfg.Device)
+	}
+
+	// ValidateShortcutKeys rejects bare modifiers, duplicates, and unknown keys.
+	if _, err := ValidateShortcutKeys([]string{"cmd"}); err == nil {
+		t.Fatalf("expected error for bare modifier shortcut")
+	}
+	if _, err := ValidateShortcutKeys([]string{"cmd", "cmd", "k"}); err == nil {
+		t.Fatalf("expected error for duplicate modifier shortcut")
+	}
+	if _, err := ValidateShortcutKeys([]string{"cmd", "bogus_key"}); err == nil {
+		t.Fatalf("expected error for unknown key")
+	}
+	norm, err := ValidateShortcutKeys([]string{"Command", "Shift", "K"})
+	if err != nil || len(norm) != 3 || norm[0] != "cmd" || norm[1] != "shift" || norm[2] != "k" {
+		t.Fatalf("expected normalized [cmd shift k], got %v err=%v", norm, err)
+	}
+
+	// Set, query, persist, clear one action, and reset all overrides.
+	if err := cfg.SetShortcutOverride("codex", "toggle_mode", []string{"Command", "Opt", "M"}); err != nil {
+		t.Fatalf("SetShortcutOverride: %v", err)
+	}
+	if err := cfg.SetShortcutOverride("codex", "next_session", []string{"ctrl", "tab"}); err != nil {
+		t.Fatalf("SetShortcutOverride 2: %v", err)
+	}
+	overridden := cfg.OverriddenActionIDs("codex")
+	if len(overridden) != 2 || overridden[0] != "next_session" || overridden[1] != "toggle_mode" {
+		t.Fatalf("unexpected OverriddenActionIDs: %v", overridden)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := reloaded.GetShortcutOverride("codex", "toggle_mode"); len(got) != 3 || got[0] != "cmd" || got[1] != "opt" || got[2] != "m" {
+		t.Fatalf("expected persisted override [cmd opt m], got %v", got)
+	}
+	if err := reloaded.SetShortcutOverride("codex", "toggle_mode", nil); err != nil {
+		t.Fatalf("clear single override: %v", err)
+	}
+	if got := reloaded.GetShortcutOverride("codex", "toggle_mode"); got != nil {
+		t.Fatalf("expected cleared override to be nil, got %v", got)
+	}
+	reloaded.ResetShortcutOverrides("codex")
+	if len(reloaded.OverriddenActionIDs("codex")) != 0 {
+		t.Fatalf("expected all codex overrides cleared, got %v", reloaded.OverriddenActionIDs("codex"))
+	}
+}

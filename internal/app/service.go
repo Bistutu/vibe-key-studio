@@ -25,13 +25,17 @@ const (
 	maxCoalescedRotarySteps = 6
 )
 
-// HardwareSettings mirrors the safe device parameters edited from the UI.
+// HardwareSettings mirrors the safe device and gesture-feel parameters edited from the UI.
 type HardwareSettings struct {
 	StandbySec        uint32 `json:"standbySec"`
 	SleepSec          uint32 `json:"sleepSec"`
 	MicNoiseReduction int    `json:"micNoiseReduction"`
 	LEDMode           string `json:"ledMode"`       // working | always_on | always_off
 	LEDBrightness     int    `json:"ledBrightness"` // 0..100
+	LongPressMs       int    `json:"longPressMs,omitempty"`
+	DoublePressMs     int    `json:"doublePressMs,omitempty"`
+	ScrollStep        int    `json:"scrollStep,omitempty"`
+	NaturalScroll     bool   `json:"naturalScroll,omitempty"`
 }
 
 // DeviceSnapshot is the UI-ready view of AU05 hardware / simulator state.
@@ -57,8 +61,10 @@ type KeySlotView struct {
 	Label          string `json:"label"`
 	Mode           string `json:"mode,omitempty"` // tap_hold | push_to_talk
 	Short          string `json:"short"`
+	Double         string `json:"double,omitempty"`
 	Long           string `json:"long"`
 	TargetOverride string `json:"targetOverride,omitempty"`
+	DoubleTarget   string `json:"doubleTarget,omitempty"`
 }
 
 // KnobView is the UI representation of the AU05 rotary encoder binding.
@@ -93,8 +99,9 @@ type TargetView struct {
 	StatusDetail string                       `json:"statusDetail"`
 	StatusSource string                       `json:"statusSource"`
 	UpdatedAt    time.Time                    `json:"updatedAt"`
-	Capabilities targets.AdapterCaps          `json:"capabilities"`
-	Actions      map[string]config.ActionSpec `json:"actions"`
+	Capabilities      targets.AdapterCaps          `json:"capabilities"`
+	Actions           map[string]config.ActionSpec `json:"actions"`
+	OverriddenActions []string                     `json:"overriddenActions,omitempty"`
 }
 
 // CustomProfileInput is sent from the UI modal when creating or updating a custom app profile.
@@ -314,6 +321,8 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 		InitialMode:        initialTransport,
 		LongPressThreshold: time.Duration(cfg.Device.LongPressMs) * time.Millisecond,
 	})
+	au05Mgr.SetLongPressThreshold(time.Duration(cfg.Device.LongPressMs) * time.Millisecond)
+	au05Mgr.SetDoublePressWindow(time.Duration(cfg.Device.DoublePressMs) * time.Millisecond)
 
 	svc := &StudioService{
 		version:         strings.TrimPrefix(opts.Version, "v"),
@@ -895,7 +904,18 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 	for _, info := range targetInfos {
 		actions := map[string]config.ActionSpec{}
 		if info.Profile != nil && info.Profile.Actions != nil {
-			actions = info.Profile.Actions
+			for k, v := range info.Profile.Actions {
+				actions[k] = v
+			}
+		}
+		overridden := cfgCopy.OverriddenActionIDs(info.ID)
+		for _, actID := range overridden {
+			if keys := cfgCopy.GetShortcutOverride(info.ID, actID); len(keys) > 0 {
+				actions[actID] = config.ActionSpec{
+					Type: "shortcut",
+					Keys: keys,
+				}
+			}
 		}
 		bundleIDs := info.BundleIDs
 		if bundleIDs == nil {
@@ -910,20 +930,21 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 			accent = "#324e78"
 		}
 		targetViews = append(targetViews, TargetView{
-			ID:           info.ID,
-			Name:         info.Name,
-			Kind:         info.Kind,
-			AccentColor:  accent,
-			BundleIDs:    bundleIDs,
-			ProcessNames: procNames,
-			Running:      info.Running,
-			Enabled:      info.Enabled,
-			Status:       info.Status.Status,
-			StatusDetail: info.Status.Detail,
-			StatusSource: info.Status.Source,
-			UpdatedAt:    info.Status.UpdatedAt,
-			Capabilities: info.Capabilities,
-			Actions:      actions,
+			ID:                info.ID,
+			Name:              info.Name,
+			Kind:              info.Kind,
+			AccentColor:       accent,
+			BundleIDs:         bundleIDs,
+			ProcessNames:      procNames,
+			Running:           info.Running,
+			Enabled:           info.Enabled,
+			Status:            info.Status.Status,
+			StatusDetail:      info.Status.Detail,
+			StatusSource:      info.Status.Source,
+			UpdatedAt:         info.Status.UpdatedAt,
+			Capabilities:      info.Capabilities,
+			Actions:           actions,
+			OverriddenActions: overridden,
 		})
 	}
 
@@ -942,19 +963,26 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 				if mode == "" {
 					mode = config.KeyModeTapHold
 				}
+				dbl := strings.TrimSpace(slot.Double)
+				if dbl == "" {
+					dbl = "none"
+				}
 				keys = append(keys, KeySlotView{
 					Label:          slot.Label,
 					Mode:           mode,
 					Short:          slot.Short,
+					Double:         dbl,
 					Long:           slot.Long,
 					TargetOverride: override,
+					DoubleTarget:   slot.DoubleTarget,
 				})
 			} else {
 				keys = append(keys, KeySlotView{
-					Label: fmt.Sprintf("Key %d", k+1),
-					Mode:  config.KeyModeTapHold,
-					Short: string(targets.ActionFocus),
-					Long:  string(targets.ActionFocus),
+					Label:  fmt.Sprintf("Key %d", k+1),
+					Mode:   config.KeyModeTapHold,
+					Short:  string(targets.ActionFocus),
+					Double: "none",
+					Long:   string(targets.ActionFocus),
 				})
 			}
 		}
@@ -1014,6 +1042,10 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		MicNoiseReduction: micNR,
 		LEDMode:           ledModeCodeToString(cfgCopy.Device.LEDMode),
 		LEDBrightness:     int(cfgCopy.Device.LEDBrightness),
+		LongPressMs:       cfgCopy.Device.LongPressMs,
+		DoublePressMs:     cfgCopy.Device.DoublePressMs,
+		ScrollStep:        cfgCopy.Device.ScrollStep,
+		NaturalScroll:     cfgCopy.Device.NaturalScroll,
 	}
 	if dev.Connected {
 		if dev.StandbySeconds > 0 {
@@ -1254,13 +1286,23 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 		if mode != config.KeyModePushToTalk {
 			mode = config.KeyModeTapHold
 		}
+		kd := strings.TrimSpace(k.Double)
+		if kd == "" || strings.EqualFold(kd, "none") {
+			kd = "none"
+		}
+		dblTarget := strings.TrimSpace(k.DoubleTarget)
+		if dblTarget == "" {
+			dblTarget = k.TargetOverride
+		}
 		newKeys = append(newKeys, config.KeySlotConfig{
-			Label:       k.Label,
-			Mode:        mode,
-			Short:       k.Short,
-			Long:        k.Long,
-			ShortTarget: k.TargetOverride,
-			LongTarget:  k.TargetOverride,
+			Label:        k.Label,
+			Mode:         mode,
+			Short:        k.Short,
+			Double:       kd,
+			Long:         k.Long,
+			ShortTarget:  k.TargetOverride,
+			DoubleTarget: dblTarget,
+			LongTarget:   k.TargetOverride,
 		})
 	}
 	target.Keys = newKeys
@@ -1557,6 +1599,8 @@ func (s *StudioService) ImportConfig(rawJSON string) (StudioState, error) {
 	if themeFn != nil {
 		themeFn(imported.Theme)
 	}
+	s.au05Mgr.SetLongPressThreshold(time.Duration(imported.Device.LongPressMs) * time.Millisecond)
+	s.au05Mgr.SetDoublePressWindow(time.Duration(imported.Device.DoublePressMs) * time.Millisecond)
 	s.invalidateHookCache()
 	s.syncPersistedPrefsToVirtualDevice()
 	s.broadcastState()
@@ -1611,6 +1655,47 @@ func (s *StudioService) SetTargetEnabled(targetID string, enabled bool) (StudioS
 	s.mu.Unlock()
 
 	s.actionEngine.SyncDisabledTargets(disabledCopy)
+	s.broadcastState()
+	return s.GetSnapshot(), saveErr
+}
+
+// SetTargetActionShortcut records a per-app shortcut override (or resets that action when keys is empty).
+func (s *StudioService) SetTargetActionShortcut(targetID string, actionID string, keys []string) (StudioState, error) {
+	targetID = strings.ToLower(strings.TrimSpace(targetID))
+	actionID = strings.ToLower(strings.TrimSpace(actionID))
+	if !s.targetMgr.HasTarget(targetID) {
+		return s.GetSnapshot(), fmt.Errorf("unknown target %q", targetID)
+	}
+	if actionID == "" {
+		return s.GetSnapshot(), fmt.Errorf("actionId is required")
+	}
+	s.mu.Lock()
+	if err := s.cfg.SetShortcutOverride(targetID, actionID, keys); err != nil {
+		s.mu.Unlock()
+		return s.GetSnapshot(), err
+	}
+	overridesCopy := s.cfg.Clone().ShortcutOverrides
+	saveErr := s.saveConfigLocked()
+	s.mu.Unlock()
+
+	s.actionEngine.SyncShortcutOverrides(overridesCopy)
+	s.broadcastState()
+	return s.GetSnapshot(), saveErr
+}
+
+// ResetTargetShortcuts clears all per-app shortcut overrides for targetID, restoring built-in defaults.
+func (s *StudioService) ResetTargetShortcuts(targetID string) (StudioState, error) {
+	targetID = strings.ToLower(strings.TrimSpace(targetID))
+	if !s.targetMgr.HasTarget(targetID) {
+		return s.GetSnapshot(), fmt.Errorf("unknown target %q", targetID)
+	}
+	s.mu.Lock()
+	s.cfg.ResetShortcutOverrides(targetID)
+	overridesCopy := s.cfg.Clone().ShortcutOverrides
+	saveErr := s.saveConfigLocked()
+	s.mu.Unlock()
+
+	s.actionEngine.SyncShortcutOverrides(overridesCopy)
 	s.broadcastState()
 	return s.GetSnapshot(), saveErr
 }
@@ -1832,8 +1917,40 @@ func (s *StudioService) UpdateDeviceSettings(settings HardwareSettings) (StudioS
 	s.cfg.Device.MicNRLevel = uint8(settings.MicNoiseReduction)
 	s.cfg.Device.LEDBrightness = uint8(settings.LEDBrightness)
 	s.cfg.Device.LEDMode = ledModeStringToCode(settings.LEDMode)
+	if settings.LongPressMs > 0 {
+		lp := settings.LongPressMs
+		if lp < 150 {
+			lp = 150
+		} else if lp > 1500 {
+			lp = 1500
+		}
+		s.cfg.Device.LongPressMs = lp
+	}
+	if settings.DoublePressMs > 0 {
+		dp := settings.DoublePressMs
+		if dp < 150 {
+			dp = 150
+		} else if dp > 500 {
+			dp = 500
+		}
+		s.cfg.Device.DoublePressMs = dp
+	}
+	if settings.ScrollStep > 0 {
+		step := settings.ScrollStep
+		if step > 12 {
+			step = 12
+		}
+		s.cfg.Device.ScrollStep = step
+	}
+	s.cfg.Device.NaturalScroll = settings.NaturalScroll
+	s.cfg.Normalize()
+	devCopy := s.cfg.Device
 	saveErr := s.saveConfigLocked()
 	s.mu.Unlock()
+
+	s.au05Mgr.SetLongPressThreshold(time.Duration(devCopy.LongPressMs) * time.Millisecond)
+	s.au05Mgr.SetDoublePressWindow(time.Duration(devCopy.DoublePressMs) * time.Millisecond)
+	s.actionEngine.SyncDevicePrefs(devCopy)
 
 	var applyErr error
 	if s.au05Mgr.State().Connected {

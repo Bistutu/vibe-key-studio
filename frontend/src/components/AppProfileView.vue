@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { formatCleanStatusDetail, formatShortcutGlyphs } from "../lib/studioHelpers";
+import { computed, onUnmounted, ref, watch } from "vue";
+import {
+  captureShortcutFromKeyEvent,
+  formatCleanStatusDetail,
+  formatShortcutGlyphs,
+} from "../lib/studioHelpers";
 import {
   ACTION_BY_ID,
   getStatusMeta,
@@ -22,6 +26,8 @@ const emit = defineEmits<{
   unlockTarget: [];
   focusWindow: [targetId: string];
   executeAction: [targetId: string, actionId: ActionID];
+  setActionShortcut: [targetId: string, actionId: ActionID, keys: string[]];
+  resetShortcuts: [targetId: string];
   installHook: [targetId: string];
   uninstallHook: [targetId: string];
   editCustom: [target: TargetSummary];
@@ -29,7 +35,6 @@ const emit = defineEmits<{
 }>();
 
 const isEnabled = computed(() => props.target.enabled !== false);
-
 const statusMeta = computed(() => getStatusMeta(props.target.status));
 const cleanStatusSubtitle = computed(() =>
   formatCleanStatusDetail(props.target, {
@@ -46,41 +51,141 @@ const targetHook = computed<HookStatus | null>(
   () => props.state.hooks.find((h) => h.targetId === props.target.id) ?? null
 );
 
-const configuredActions = computed(() => {
-  const order: ActionID[] = [
-    "voice_toggle",
-    "send",
-    "approve",
-    "reject",
-    "stop",
-    "new_chat",
-    "quick_switcher",
-    "prev_session",
-    "next_session",
-    "toggle_mode",
-    "custom",
-  ];
-  const rows: { id: ActionID; label: string; glyph: string }[] = [];
-  for (const id of order) {
+const overriddenSet = computed(() => new Set<string>(props.target.overriddenActions ?? []));
+const hasAnyOverride = computed(() => overriddenSet.value.size > 0);
+
+const CORE_RECORDABLE_ACTIONS: ActionID[] = [
+  "voice_toggle",
+  "send",
+  "approve",
+  "reject",
+  "stop",
+  "new_chat",
+  "prev_session",
+  "next_session",
+  "quick_switcher",
+  "toggle_mode",
+  "toggle_diff",
+];
+
+const EXTRA_ACTION_ORDER: ActionID[] = [
+  "toggle_sidebar",
+  "toggle_terminal",
+  "command_palette",
+  "custom",
+];
+
+interface ShortcutRow {
+  id: ActionID;
+  label: string;
+  glyph: string;
+  recordable: boolean;
+  isOverridden: boolean;
+  isBound: boolean;
+}
+
+const configuredActions = computed<ShortcutRow[]>(() => {
+  const rows: ShortcutRow[] = [];
+  const seen = new Set<ActionID>();
+
+  const pushAction = (id: ActionID, includeIfMissing: boolean) => {
+    if (seen.has(id)) return;
     const spec = props.target.actions[id];
-    if (!spec) continue;
-    let glyph: string = spec.type;
-    if (spec.type === "shortcut") {
-      glyph = formatShortcutGlyphs(spec.keys);
-    } else if (spec.type === "http" || spec.type === "url") {
-      glyph = spec.url || spec.type.toUpperCase();
-    } else if (spec.type === "cli") {
-      glyph = spec.command || "CLI";
-    } else if (spec.type === "applescript") {
-      glyph = "AppleScript";
+    if (!spec && !includeIfMissing) return;
+    seen.add(id);
+
+    let glyph = "未绑定";
+    let recordable = true;
+    let isBound = false;
+
+    if (spec) {
+      isBound = true;
+      if (spec.type === "shortcut") {
+        glyph = formatShortcutGlyphs(spec.keys);
+      } else if (spec.type === "http" || spec.type === "url") {
+        glyph = spec.url || spec.type.toUpperCase();
+        recordable = false;
+      } else if (spec.type === "cli") {
+        glyph = spec.command || "CLI";
+        recordable = false;
+      } else if (spec.type === "applescript") {
+        glyph = "AppleScript";
+        recordable = false;
+      } else {
+        glyph = spec.type;
+      }
     }
+
     rows.push({
       id,
       label: ACTION_BY_ID[id]?.label ?? id,
       glyph,
+      recordable,
+      isOverridden: overriddenSet.value.has(id),
+      isBound,
     });
+  };
+
+  for (const id of CORE_RECORDABLE_ACTIONS) {
+    pushAction(id, true);
+  }
+  for (const id of EXTRA_ACTION_ORDER) {
+    pushAction(id, false);
   }
   return rows;
+});
+
+/* ---- Live Click-to-Record Shortcut Capture ---- */
+const recordingActionId = ref<ActionID | null>(null);
+
+function stopRecording() {
+  if (recordingActionId.value === null) return;
+  recordingActionId.value = null;
+  window.removeEventListener("keydown", onRecordKeydown, true);
+  window.removeEventListener("pointerdown", onRecordOutsidePointerDown, true);
+}
+
+function onRecordKeydown(ev: KeyboardEvent) {
+  const actId = recordingActionId.value;
+  if (!actId) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  const res = captureShortcutFromKeyEvent(ev);
+  if (res.kind === "cancel") {
+    stopRecording();
+    return;
+  }
+  if (res.kind === "recorded") {
+    stopRecording();
+    emit("setActionShortcut", props.target.id, actId, res.keys);
+  }
+}
+
+function onRecordOutsidePointerDown(ev: PointerEvent) {
+  const el = ev.target as HTMLElement | null;
+  if (el?.closest(`[data-testid="shortcut-record-${recordingActionId.value}"]`)) return;
+  stopRecording();
+}
+
+function toggleRecord(actionId: ActionID) {
+  if (recordingActionId.value === actionId) {
+    stopRecording();
+    return;
+  }
+  stopRecording();
+  recordingActionId.value = actionId;
+  window.addEventListener("keydown", onRecordKeydown, true);
+  window.addEventListener("pointerdown", onRecordOutsidePointerDown, true);
+}
+
+watch(
+  () => props.target.id,
+  () => stopRecording()
+);
+
+onUnmounted(() => {
+  stopRecording();
 });
 
 function onToggleLock(locked: boolean) {
@@ -231,28 +336,90 @@ function onToggleHook(enabled: boolean) {
         </div>
       </section>
 
-      <!-- Grouped Card 2: Configured Shortcuts & Direct Test -->
+      <!-- Grouped Card 2: Click-to-Record Action Shortcuts -->
       <section>
-        <div class="meso-section-title">动作快捷键</div>
-        <div v-if="configuredActions.length > 0" class="meso-group">
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <div class="meso-section-title mb-0">动作快捷键</div>
+            <span class="text-[11px] text-[var(--p-text-3)]">点击快捷键即可录制自定义组合键</span>
+          </div>
+          <button
+            v-if="hasAnyOverride"
+            type="button"
+            data-testid="app-reset-shortcuts-btn"
+            class="ui-btn-ghost"
+            @click="emit('resetShortcuts', target.id)"
+          >
+            恢复默认键位
+          </button>
+        </div>
+
+        <div class="meso-group">
           <div
             v-for="item in configuredActions"
             :key="item.id"
             class="meso-row-compact"
           >
-            <div class="min-w-0">
-              <div class="text-[12.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="truncate text-[12.5px] font-medium text-[var(--p-text)]">
+                {{ item.label }}
+              </span>
+              <span
+                v-if="item.isOverridden"
+                class="shrink-0 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium"
+                style="background: var(--p-accent-soft); color: var(--p-accent);"
+              >
+                已自定义
+              </span>
             </div>
-            <div class="flex shrink-0 items-center gap-2.5">
+
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                v-if="item.isOverridden"
+                type="button"
+                :data-testid="`shortcut-reset-${item.id}`"
+                class="ui-btn-ghost text-[11px]"
+                @click="emit('setActionShortcut', target.id, item.id, [])"
+              >
+                恢复
+              </button>
+
+              <button
+                v-if="item.recordable"
+                type="button"
+                :data-testid="`shortcut-record-${item.id}`"
+                :title="recordingActionId === item.id ? '按下组合键保存，按 Esc 取消' : '点击录制快捷键'"
+                class="ui-pressable inline-flex h-[24px] min-w-[68px] items-center justify-center rounded-[6px] px-2 font-mono text-[11px] font-medium cursor-pointer"
+                :style="
+                  recordingActionId === item.id
+                    ? {
+                        background: 'var(--p-accent)',
+                        color: 'var(--p-on-accent)',
+                        boxShadow: 'var(--p-ring-accent)',
+                      }
+                    : {
+                        background: 'var(--p-canvas)',
+                        color: item.isBound ? 'var(--p-text)' : 'var(--p-text-3)',
+                        boxShadow: 'var(--p-ring)',
+                      }
+                "
+                @click.stop="toggleRecord(item.id)"
+              >
+                {{ recordingActionId === item.id ? "按下快捷键…" : item.glyph }}
+              </button>
+
               <kbd
+                v-else
                 class="rounded-[6px] px-2 py-0.5 font-mono text-[11px] text-[var(--p-text-2)]"
                 style="background: var(--p-canvas); box-shadow: var(--p-ring);"
               >
                 {{ item.glyph }}
               </kbd>
+
               <button
                 type="button"
                 :data-testid="`app-test-action-${item.id}`"
+                :disabled="!item.isBound"
                 class="ui-btn-compact"
                 @click="emit('executeAction', target.id, item.id)"
               >
@@ -260,10 +427,6 @@ function onToggleHook(enabled: boolean) {
               </button>
             </div>
           </div>
-        </div>
-
-        <div v-else class="meso-group px-4 py-6 text-center text-[12px] text-[var(--p-text-2)]">
-          此应用使用默认通用动作策略
         </div>
       </section>
     </div>

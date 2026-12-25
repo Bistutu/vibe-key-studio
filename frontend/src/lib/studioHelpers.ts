@@ -404,6 +404,10 @@ const KEY_CAP_MAP: Record<string, string> = {
   backspace: "⌫",
   delete: "⌫",
   tab: "⇥",
+  up: "↑",
+  down: "↓",
+  left: "←",
+  right: "→",
   space: "Space",
   fn: "Fn",
 };
@@ -445,4 +449,156 @@ export function formatCleanStatusDetail(
   }
 
   return cleaned;
+}
+
+export interface ShortcutKeyLike {
+  key: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}
+
+export type ShortcutCaptureResult =
+  | { kind: "ignore" }
+  | { kind: "cancel" }
+  | { kind: "recorded"; keys: string[] };
+
+const MODIFIER_ONLY_KEYS = new Set([
+  "meta",
+  "control",
+  "alt",
+  "shift",
+  "capslock",
+  "fn",
+  "fnlock",
+  "dead",
+  "process",
+  "unidentified",
+]);
+
+const CODE_TO_CANONICAL: Record<string, string> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Tab: "tab",
+  Enter: "return",
+  NumpadEnter: "return",
+  Escape: "escape",
+  Backspace: "backspace",
+  Delete: "delete",
+  Space: "space",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Period: ".",
+  Comma: ",",
+  Quote: "'",
+  Slash: "/",
+  Minus: "-",
+  Equal: "=",
+  Semicolon: ";",
+  Backquote: "`",
+  Home: "home",
+  End: "end",
+  PageUp: "pageup",
+  PageDown: "pagedown",
+};
+
+const KEY_TO_CANONICAL: Record<string, string> = {
+  arrowup: "up",
+  arrowdown: "down",
+  arrowleft: "left",
+  arrowright: "right",
+  enter: "return",
+  esc: "escape",
+  escape: "escape",
+  " ": "space",
+  spacebar: "space",
+  tab: "tab",
+  backspace: "backspace",
+  delete: "delete",
+};
+
+const ALLOWED_SINGLE_KEYS = new Set([
+  "return",
+  "tab",
+  "backspace",
+  "delete",
+  "space",
+  "up",
+  "down",
+  "left",
+  "right",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  "f1",
+  "f2",
+  "f3",
+  "f4",
+  "f5",
+  "f6",
+  "f7",
+  "f8",
+  "f9",
+  "f10",
+  "f11",
+  "f12",
+]);
+
+/**
+ * Converts a browser KeyboardEvent into canonical Vibe Key shortcut tokens
+ * (`cmd`, `ctrl`, `opt`, `shift` + key). Uses `ev.code` first so Option-modified
+ * keys on macOS (e.g., Option+], Option+A) resolve cleanly instead of Unicode symbols.
+ */
+export function captureShortcutFromKeyEvent(ev: ShortcutKeyLike): ShortcutCaptureResult {
+  const rawKey = (ev.key || "").trim();
+  const lowerKey = rawKey.toLowerCase();
+
+  if (MODIFIER_ONLY_KEYS.has(lowerKey)) {
+    return { kind: "ignore" };
+  }
+
+  const hasMods = Boolean(ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey);
+  if ((lowerKey === "escape" || lowerKey === "esc" || ev.code === "Escape") && !hasMods) {
+    return { kind: "cancel" };
+  }
+
+  let mainKey = "";
+  const code = ev.code || "";
+  if (code.startsWith("Key") && code.length === 4) {
+    mainKey = code.slice(3).toLowerCase();
+  } else if (code.startsWith("Digit") && code.length === 6) {
+    mainKey = code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    mainKey = code.toLowerCase();
+  } else if (code in CODE_TO_CANONICAL) {
+    mainKey = CODE_TO_CANONICAL[code];
+  } else if (lowerKey in KEY_TO_CANONICAL) {
+    mainKey = KEY_TO_CANONICAL[lowerKey];
+  } else if (/^[a-z0-9\[\]\\.,'\/\-=;`]$/.test(lowerKey)) {
+    mainKey = lowerKey;
+  } else if (/^f([1-9]|1[0-2])$/.test(lowerKey)) {
+    mainKey = lowerKey;
+  }
+
+  if (!mainKey) {
+    return { kind: "ignore" };
+  }
+
+  const mods: string[] = [];
+  if (ev.metaKey) mods.push("cmd");
+  if (ev.ctrlKey) mods.push("ctrl");
+  if (ev.altKey) mods.push("opt");
+  if (ev.shiftKey) mods.push("shift");
+
+  if (mods.length === 0 && !ALLOWED_SINGLE_KEYS.has(mainKey)) {
+    return { kind: "ignore" };
+  }
+
+  return { kind: "recorded", keys: [...mods, mainKey] };
 }

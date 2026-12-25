@@ -22,6 +22,8 @@ const (
 	CurrentProfileVersion = 1
 	DefaultHookPort       = 17865
 	DefaultLongPressMs    = 450
+	DefaultDoublePressMs  = 260
+	DefaultScrollStep     = 3
 	DefaultPTTDelayMs     = 260
 	DefaultPTTMaxHoldSec  = 60
 	DefaultDoubaoSourceID = "com.bytedance.inputmethod.doubaoime"
@@ -96,14 +98,25 @@ type ActionSpec struct {
 	Steps    []ActionSpec      `json:"steps,omitempty"`
 }
 
-// KeySlotConfig binds one physical AU05 key (short press & long press, or push-to-talk) on a layer.
+// KeySlotConfig binds one physical AU05 key (short, double, & long press, or push-to-talk) on a layer.
 type KeySlotConfig struct {
-	Label       string `json:"label"`
-	Mode        string `json:"mode,omitempty"` // "tap_hold" | "push_to_talk"
-	Short       string `json:"short"`
-	Long        string `json:"long,omitempty"`
-	ShortTarget string `json:"shortTarget,omitempty"`
-	LongTarget  string `json:"longTarget,omitempty"`
+	Label        string `json:"label"`
+	Mode         string `json:"mode,omitempty"` // "tap_hold" | "push_to_talk"
+	Short        string `json:"short"`
+	Double       string `json:"double,omitempty"`
+	Long         string `json:"long,omitempty"`
+	ShortTarget  string `json:"shortTarget,omitempty"`
+	DoubleTarget string `json:"doubleTarget,omitempty"`
+	LongTarget   string `json:"longTarget,omitempty"`
+}
+
+// EffectiveDouble returns the bound double-press action ID for a key, or "" if disabled ("none" or empty).
+func (k KeySlotConfig) EffectiveDouble() string {
+	d := strings.TrimSpace(k.Double)
+	if d == "" || strings.EqualFold(d, "none") {
+		return ""
+	}
+	return d
 }
 
 // KnobConfig binds the AU05 rotary encoder (CW, CCW, Press, DoublePress, LongPress) on a layer.
@@ -172,10 +185,13 @@ type ProfileSpec struct {
 	Layers      []LayerConfig         `json:"layers,omitempty"`
 }
 
-// DevicePrefs stores AU05 hardware/simulator preferences.
+// DevicePrefs stores AU05 hardware/simulator and gesture feel preferences.
 type DevicePrefs struct {
 	TransportMode string `json:"transportMode"` // auto | hardware | virtual
 	LongPressMs   int    `json:"longPressMs"`
+	DoublePressMs int    `json:"doublePressMs,omitempty"`
+	ScrollStep    int    `json:"scrollStep,omitempty"`
+	NaturalScroll bool   `json:"naturalScroll,omitempty"`
 	StandbySec    uint32 `json:"standbySec"`
 	SleepSec      uint32 `json:"sleepSec"`
 	LEDMode       uint8  `json:"ledMode"`       // 0=working, 1=always_on, 2=always_off
@@ -461,24 +477,67 @@ var validHoldKeys = func() map[string]bool {
 	return m
 }()
 
+// ValidateShortcutKeys validates and canonicalizes a user-recorded shortcut key combo.
+// Returns an empty slice with nil error when keys is empty (meaning reset to built-in default).
+func ValidateShortcutKeys(keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	tokens := expandShortcutTokens(keys)
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	if len(tokens) > MaxTriggerKeyLen {
+		return nil, fmt.Errorf("shortcut has too many keys (%d > %d)", len(tokens), MaxTriggerKeyLen)
+	}
+	norm := make([]string, 0, len(tokens))
+	seen := make(map[string]bool, len(tokens))
+	nonModCount := 0
+	for _, raw := range tokens {
+		n := normalizeKeyAlias(raw)
+		if n == "" {
+			continue
+		}
+		if _, ok := validHoldKeys[n]; !ok {
+			return nil, fmt.Errorf("unsupported shortcut key %q", raw)
+		}
+		if seen[n] {
+			return nil, fmt.Errorf("duplicate key %q in shortcut", n)
+		}
+		seen[n] = true
+		if !validModifierKeys[n] {
+			nonModCount++
+		}
+		norm = append(norm, n)
+	}
+	if len(norm) == 0 {
+		return nil, nil
+	}
+	if nonModCount != 1 {
+		return nil, fmt.Errorf("shortcut must contain exactly 1 main key (plus optional modifiers), got %v", keys)
+	}
+	return norm, nil
+}
+
 // AppConfig is the top-level persisted configuration in config.json.
 type AppConfig struct {
-	Version             int           `json:"version"`
-	Theme               string        `json:"theme"`           // "system" | "light" | "dark"
-	WindowStyle         string        `json:"windowStyle"`     // "solid" | "glass" | "translucent"
-	HideDockOnClose     bool          `json:"hideDockOnClose"` // hide Dock icon when window closes to tray
-	ReducedMotion       bool          `json:"reducedMotion"`
-	ShowHUD             bool          `json:"showHud"`
-	OnboardingDismissed bool          `json:"onboardingDismissed"`
-	RoutingMode         RoutingMode   `json:"routingMode"`
-	LockedTarget        string        `json:"lockedTarget,omitempty"`
-	DisabledTargets     []string      `json:"disabledTargets,omitempty"`
-	ActiveLayer         int           `json:"activeLayer"`
-	HookPort            int           `json:"hookPort"`
-	LaunchAtLogin       bool          `json:"launchAtLogin"`
-	Device              DevicePrefs   `json:"device"`
-	PTT                 PTTConfig     `json:"ptt"`
-	Layers              []LayerConfig `json:"layers"`
+	Version             int                            `json:"version"`
+	Theme               string                         `json:"theme"`           // "system" | "light" | "dark"
+	WindowStyle         string                         `json:"windowStyle"`     // "solid" | "glass" | "translucent"
+	HideDockOnClose     bool                           `json:"hideDockOnClose"` // hide Dock icon when window closes to tray
+	ReducedMotion       bool                           `json:"reducedMotion"`
+	ShowHUD             bool                           `json:"showHud"`
+	OnboardingDismissed bool                           `json:"onboardingDismissed"`
+	RoutingMode         RoutingMode                    `json:"routingMode"`
+	LockedTarget        string                         `json:"lockedTarget,omitempty"`
+	DisabledTargets     []string                       `json:"disabledTargets,omitempty"`
+	ShortcutOverrides   map[string]map[string][]string `json:"shortcutOverrides,omitempty"`
+	ActiveLayer         int                            `json:"activeLayer"`
+	HookPort            int                            `json:"hookPort"`
+	LaunchAtLogin       bool                           `json:"launchAtLogin"`
+	Device              DevicePrefs                    `json:"device"`
+	PTT                 PTTConfig                      `json:"ptt"`
+	Layers              []LayerConfig                  `json:"layers"`
 }
 
 // ConfigBundle is the portable JSON export/import format containing AppConfig and all custom profiles.
@@ -576,6 +635,9 @@ func DefaultConfig() *AppConfig {
 		Device: DevicePrefs{
 			TransportMode: "auto",
 			LongPressMs:   DefaultLongPressMs,
+			DoublePressMs: DefaultDoublePressMs,
+			ScrollStep:    DefaultScrollStep,
+			NaturalScroll: false,
 			StandbySec:    300,
 			SleepSec:      3600,
 			LEDMode:       0,
@@ -603,8 +665,20 @@ func (c *AppConfig) Normalize() {
 	if c.Device.TransportMode != "auto" && c.Device.TransportMode != "hardware" && c.Device.TransportMode != "virtual" {
 		c.Device.TransportMode = "auto"
 	}
-	if c.Device.LongPressMs < 150 || c.Device.LongPressMs > 3000 {
+	if c.Device.LongPressMs < 150 || c.Device.LongPressMs > 1500 {
 		c.Device.LongPressMs = DefaultLongPressMs
+	}
+	if c.Device.DoublePressMs <= 0 {
+		c.Device.DoublePressMs = DefaultDoublePressMs
+	} else if c.Device.DoublePressMs < 150 {
+		c.Device.DoublePressMs = 150
+	} else if c.Device.DoublePressMs > 500 {
+		c.Device.DoublePressMs = 500
+	}
+	if c.Device.ScrollStep <= 0 {
+		c.Device.ScrollStep = DefaultScrollStep
+	} else if c.Device.ScrollStep > 12 {
+		c.Device.ScrollStep = 12
 	}
 	if c.Device.LEDMode > 2 {
 		c.Device.LEDMode = 0
@@ -636,6 +710,12 @@ func (c *AppConfig) Normalize() {
 			if mode != "" && mode != KeyModeTapHold && mode != KeyModePushToTalk {
 				c.Layers[i].Keys[k].Mode = KeyModeTapHold
 			}
+			kd := strings.TrimSpace(c.Layers[i].Keys[k].Double)
+			if kd == "" || strings.EqualFold(kd, "none") {
+				c.Layers[i].Keys[k].Double = "none"
+			} else {
+				c.Layers[i].Keys[k].Double = kd
+			}
 		}
 		dp := strings.TrimSpace(c.Layers[i].Knob.DoublePress)
 		switch {
@@ -653,6 +733,127 @@ func (c *AppConfig) Normalize() {
 		c.ActiveLayer = 0
 	}
 	c.DisabledTargets = normalizeDisabledTargets(c.DisabledTargets)
+	c.ShortcutOverrides = normalizeShortcutOverrides(c.ShortcutOverrides)
+}
+
+func normalizeShortcutOverrides(raw map[string]map[string][]string) map[string]map[string][]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string][]string)
+	for rawTID, actions := range raw {
+		tid := strings.ToLower(strings.TrimSpace(rawTID))
+		if tid == "" || len(actions) == 0 {
+			continue
+		}
+		cleanActions := make(map[string][]string)
+		for rawAct, rawKeys := range actions {
+			act := strings.ToLower(strings.TrimSpace(rawAct))
+			if act == "" {
+				continue
+			}
+			keys, err := ValidateShortcutKeys(rawKeys)
+			if err != nil || len(keys) == 0 {
+				continue
+			}
+			cleanActions[act] = keys
+		}
+		if len(cleanActions) > 0 {
+			out[tid] = cleanActions
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// GetShortcutOverride returns a copy of the overridden shortcut keys for targetID+actionID, or nil if unset.
+func (c *AppConfig) GetShortcutOverride(targetID, actionID string) []string {
+	if c == nil || len(c.ShortcutOverrides) == 0 {
+		return nil
+	}
+	tid := strings.ToLower(strings.TrimSpace(targetID))
+	act := strings.ToLower(strings.TrimSpace(actionID))
+	actions, ok := c.ShortcutOverrides[tid]
+	if !ok {
+		return nil
+	}
+	keys, ok := actions[act]
+	if !ok || len(keys) == 0 {
+		return nil
+	}
+	return append([]string(nil), keys...)
+}
+
+// SetShortcutOverride sets (or clears when keys is empty) a per-app shortcut override.
+func (c *AppConfig) SetShortcutOverride(targetID, actionID string, keys []string) error {
+	if c == nil {
+		return errors.New("config is nil")
+	}
+	tid := strings.ToLower(strings.TrimSpace(targetID))
+	act := strings.ToLower(strings.TrimSpace(actionID))
+	if tid == "" || act == "" {
+		return errors.New("targetId and actionId are required")
+	}
+	normKeys, err := ValidateShortcutKeys(keys)
+	if err != nil {
+		return err
+	}
+	if len(normKeys) == 0 {
+		if c.ShortcutOverrides != nil {
+			if actions, ok := c.ShortcutOverrides[tid]; ok {
+				delete(actions, act)
+				if len(actions) == 0 {
+					delete(c.ShortcutOverrides, tid)
+				}
+			}
+			if len(c.ShortcutOverrides) == 0 {
+				c.ShortcutOverrides = nil
+			}
+		}
+		return nil
+	}
+	if c.ShortcutOverrides == nil {
+		c.ShortcutOverrides = make(map[string]map[string][]string)
+	}
+	if c.ShortcutOverrides[tid] == nil {
+		c.ShortcutOverrides[tid] = make(map[string][]string)
+	}
+	c.ShortcutOverrides[tid][act] = normKeys
+	return nil
+}
+
+// ResetShortcutOverrides clears all shortcut overrides for targetID.
+func (c *AppConfig) ResetShortcutOverrides(targetID string) {
+	if c == nil || c.ShortcutOverrides == nil {
+		return
+	}
+	tid := strings.ToLower(strings.TrimSpace(targetID))
+	delete(c.ShortcutOverrides, tid)
+	if len(c.ShortcutOverrides) == 0 {
+		c.ShortcutOverrides = nil
+	}
+}
+
+// OverriddenActionIDs returns a sorted list of action IDs currently overridden for targetID.
+func (c *AppConfig) OverriddenActionIDs(targetID string) []string {
+	if c == nil || len(c.ShortcutOverrides) == 0 {
+		return nil
+	}
+	tid := strings.ToLower(strings.TrimSpace(targetID))
+	actions := c.ShortcutOverrides[tid]
+	if len(actions) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(actions))
+	for act, keys := range actions {
+		if len(keys) > 0 {
+			out = append(out, act)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func normalizeDisabledTargets(ids []string) []string {

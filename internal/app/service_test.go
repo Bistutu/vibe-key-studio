@@ -755,3 +755,114 @@ func TestStudioService_KnobDoublePressAndRotaryCoalescing(t *testing.T) {
 			sawSend, totalScroll, mockExec.RecordedCalls())
 	}
 }
+
+func TestStudioService_PersonalizationKeyDoubleGestureFeelAndShortcutOverrides(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// 1. Key 2 double-press update via UpdateLayerKeymap + SimulateInput("double_press").
+	snap := svc.GetSnapshot()
+	if snap.Layers[0].Keys[1].Double != "none" {
+		t.Fatalf("expected default Key 2 Double=\"none\", got %q", snap.Layers[0].Keys[1].Double)
+	}
+	layer0 := snap.Layers[0]
+	layer0.Keys[1].Double = "new_chat"
+	snap, err := svc.UpdateLayerKeymap(layer0)
+	if err != nil {
+		t.Fatalf("UpdateLayerKeymap key2 double: %v", err)
+	}
+	if snap.Layers[0].Keys[1].Double != "new_chat" {
+		t.Fatalf("expected Key 2 Double=\"new_chat\", got %q", snap.Layers[0].Keys[1].Double)
+	}
+	st, err := svc.SimulateInput(int(au05.ControlKey2), "double_press")
+	if err != nil {
+		t.Fatalf("SimulateInput key2 double_press: %v", err)
+	}
+	if len(st.Activities) == 0 || st.Activities[0].ActionID != targets.ActionNewChat {
+		t.Fatalf("expected new_chat from Key 2 double_press, got %+v", st.Activities)
+	}
+
+	// 2. Live gesture/scroll settings update via UpdateDeviceSettings updates AU05 timing & scroll feel immediately.
+	hs := st.Device.Settings
+	hs.LongPressMs = 650
+	hs.DoublePressMs = 340
+	hs.ScrollStep = 5
+	hs.NaturalScroll = true
+	st, err = svc.UpdateDeviceSettings(hs)
+	if err != nil {
+		t.Fatalf("UpdateDeviceSettings: %v", err)
+	}
+	if st.Device.Settings.LongPressMs != 650 || st.Device.Settings.DoublePressMs != 340 ||
+		st.Device.Settings.ScrollStep != 5 || !st.Device.Settings.NaturalScroll {
+		t.Fatalf("unexpected Device.Settings after update: %+v", st.Device.Settings)
+	}
+	if got := svc.au05Mgr.LongPressThreshold(); got != 650*time.Millisecond {
+		t.Fatalf("expected live AU05 LongPressThreshold=650ms, got %v", got)
+	}
+	if got := svc.au05Mgr.DoublePressWindow(); got != 340*time.Millisecond {
+		t.Fatalf("expected live AU05 DoublePressWindow=340ms, got %v", got)
+	}
+
+	// 3. Per-app shortcut override via HTTP bridge POST /api/target/shortcut & reset via /api/target/shortcut/reset.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/target/shortcut",
+		bytes.NewBufferString(`{"targetId":"antigravity","actionId":"toggle_mode","keys":["cmd","opt","m"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/target/shortcut failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	var updated StudioState
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal shortcut update: %v", err)
+	}
+	var foundOverride bool
+	for _, tv := range updated.Targets {
+		if tv.ID == "antigravity" {
+			act := tv.Actions["toggle_mode"]
+			if len(act.Keys) == 3 && act.Keys[0] == "cmd" && act.Keys[1] == "opt" && act.Keys[2] == "m" &&
+				len(tv.OverriddenActions) == 1 && tv.OverriddenActions[0] == "toggle_mode" {
+				foundOverride = true
+			}
+		}
+	}
+	if !foundOverride {
+		t.Fatalf("expected antigravity toggle_mode override reflected in TargetView")
+	}
+
+	// Execute overridden action -> sends cmd+opt+m.
+	mockExec.ResetCalls()
+	if _, err := svc.TriggerAction("antigravity", "toggle_mode"); err != nil {
+		t.Fatalf("TriggerAction toggle_mode: %v", err)
+	}
+	var sawOverrideKeys bool
+	for _, c := range mockExec.RecordedCalls() {
+		if c.Method == "SendShortcut" && len(c.Args) > 0 {
+			if ks, ok := c.Args[0].([]string); ok && len(ks) == 3 && ks[0] == "cmd" && ks[1] == "opt" && ks[2] == "m" {
+				sawOverrideKeys = true
+			}
+		}
+	}
+	if !sawOverrideKeys {
+		t.Fatalf("expected SendShortcut([cmd opt m]), calls=%+v", mockExec.RecordedCalls())
+	}
+
+	// Reset all overrides on antigravity via HTTP bridge.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/target/shortcut/reset",
+		bytes.NewBufferString(`{"targetId":"antigravity"}`))
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/target/shortcut/reset failed (%d): %s", rec.Code, rec.Body.String())
+	}
+	var resetState StudioState
+	if err := json.Unmarshal(rec.Body.Bytes(), &resetState); err != nil {
+		t.Fatalf("unmarshal reset state: %v", err)
+	}
+	for _, tv := range resetState.Targets {
+		if tv.ID == "antigravity" && len(tv.OverriddenActions) != 0 {
+			t.Fatalf("expected 0 OverriddenActions after reset, got %v", tv.OverriddenActions)
+		}
+	}
+}
