@@ -20,22 +20,32 @@ import (
 	"vibe-key-studio/internal/macos"
 )
 
+const (
+	maxCLIOutputBytes     = 64 * 1024
+	httpStatusCacheTTL    = 3 * time.Second
+	t3SQLiteRowSeparator  = "\x1f"
+)
+
 // StatusProbeFunc allows a ProfileAdapter to customize live status probing.
 type StatusProbeFunc func(ctx context.Context, running bool) (StatusSnapshot, bool)
 
 // ProfileAdapter implements TargetAdapter driven by a declarative config.ProfileSpec.
 type ProfileAdapter struct {
-	spec       config.ProfileSpec
-	kind       string // "builtin" | "custom"
-	caps       AdapterCaps
-	exec       macos.Executor
-	httpClient *http.Client
-	probeFn    StatusProbeFunc
+	spec           config.ProfileSpec
+	kind           string // "builtin" | "custom"
+	caps           AdapterCaps
+	exec           macos.Executor
+	httpClient     *http.Client
+	probeFn        StatusProbeFunc
+	runningProbeFn func(ctx context.Context) bool
 
-	httpAliveMu    sync.Mutex
-	lastHTTPCheck  time.Time
-	lastHTTPAlive  bool
-	httpAliveTTL   time.Duration
+	httpAliveMu       sync.Mutex
+	lastHTTPCheck     time.Time
+	lastHTTPAlive     bool
+	httpAliveTTL      time.Duration
+	lastHTTPStatusAt  time.Time
+	lastHTTPStatus    StatusSnapshot
+	hasHTTPStatusSnap bool
 }
 
 // NewProfileAdapter creates a ProfileAdapter from a validated ProfileSpec.
@@ -50,6 +60,16 @@ func NewProfileAdapter(spec config.ProfileSpec, kind string, caps AdapterCaps, e
 		exec: executor,
 		httpClient: &http.Client{
 			Timeout: 4 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return errors.New("too many redirects")
+				}
+				// Disallow cross-host redirects to prevent SSRF pivots from loopback URLs.
+				if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
 		},
 		httpAliveTTL: 5 * time.Second,
 	}
@@ -58,6 +78,12 @@ func NewProfileAdapter(spec config.ProfileSpec, kind string, caps AdapterCaps, e
 // WithStatusProbe attaches an optional custom live-status probe.
 func (a *ProfileAdapter) WithStatusProbe(fn StatusProbeFunc) *ProfileAdapter {
 	a.probeFn = fn
+	return a
+}
+
+// WithRunningProbe attaches an optional extra liveness check (e.g. T3 Code :3773 TCP check).
+func (a *ProfileAdapter) WithRunningProbe(fn func(ctx context.Context) bool) *ProfileAdapter {
+	a.runningProbeFn = fn
 	return a
 }
 
@@ -89,7 +115,7 @@ func (a *ProfileAdapter) DefaultKeymap() []config.LayerConfig {
 	return config.DefaultLayers()
 }
 
-// ProfileSpec returns a copy of the backing declarative ProfileSpec.
+// ProfileSpec returns a deep copy of the backing declarative ProfileSpec.
 func (a *ProfileAdapter) ProfileSpec() *config.ProfileSpec {
 	raw, err := json.Marshal(a.spec)
 	if err != nil {
@@ -117,6 +143,9 @@ func (a *ProfileAdapter) FocusInputShortcut() []string {
 // DetectRunningFromSnapshot checks running state in memory against a bulk RunningSnapshot.
 func (a *ProfileAdapter) DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool {
 	if matchRuleRunningFromSnapshot(a.spec.Match, snap) {
+		return true
+	}
+	if a.runningProbeFn != nil && a.runningProbeFn(ctx) {
 		return true
 	}
 	if a.spec.Status.PollURL != "" {
@@ -156,6 +185,9 @@ func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
 		if err == nil && running {
 			return true, nil
 		}
+	}
+	if a.runningProbeFn != nil && a.runningProbeFn(ctx) {
+		return true, nil
 	}
 	// If the profile defines an HTTP poll endpoint (e.g. OpenCode serve on :4096), probe it as liveness.
 	if a.spec.Status.PollURL != "" {
@@ -201,7 +233,7 @@ func (a *ProfileAdapter) statusForRunning(ctx context.Context, running bool) Sta
 		}
 	}
 	if a.spec.Status.Source == "http_poll" && a.spec.Status.PollURL != "" {
-		if snap, ok := a.probeHTTPStatus(ctx, a.spec.Status.PollURL); ok {
+		if snap, ok := a.probeHTTPStatusCached(ctx, a.spec.Status.PollURL); ok {
 			return snap
 		}
 	}
@@ -267,7 +299,7 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 	// Handle ActionFocusInput via 3-tier FocusInputBox unless profile overrides with a custom non-shortcut action.
 	if action == ActionFocusInput {
 		if customSpec, hasCustom := a.spec.Actions[string(ActionFocusInput)]; hasCustom && strings.ToLower(strings.TrimSpace(customSpec.Type)) != "shortcut" {
-			return a.executeSpec(ctx, customSpec, true)
+			return a.executeSpecDepth(ctx, customSpec, true, 0)
 		}
 		if a.spec.Activation.ActivateBeforeAction {
 			if err := a.ensureActivated(ctx); err != nil {
@@ -290,10 +322,14 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 		}
 	}
 
-	return a.executeSpec(ctx, spec, action != ActionFocus)
+	return a.executeSpecDepth(ctx, spec, action != ActionFocus, 0)
 }
 
-func (a *ProfileAdapter) executeSpec(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool) error {
+func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool, depth int) error {
+	if depth > config.MaxSequenceDepth {
+		return fmt.Errorf("sequence action exceeded max recursion depth (%d)", config.MaxSequenceDepth)
+	}
+
 	switch strings.ToLower(strings.TrimSpace(spec.Type)) {
 	case "activate":
 		return a.activate(ctx)
@@ -347,9 +383,11 @@ func (a *ProfileAdapter) executeSpec(ctx context.Context, spec config.ActionSpec
 			return errors.New("cli action has empty command")
 		}
 		cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("cli %q failed: %w (%s)", spec.Command, err, strings.TrimSpace(string(out)))
+		outBuf := &limitedBuffer{max: maxCLIOutputBytes}
+		cmd.Stdout = outBuf
+		cmd.Stderr = outBuf
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("cli %q failed: %w (%s)", spec.Command, err, strings.TrimSpace(outBuf.String()))
 		}
 		return nil
 
@@ -357,12 +395,19 @@ func (a *ProfileAdapter) executeSpec(ctx context.Context, spec config.ActionSpec
 		return a.executeHTTP(ctx, spec)
 
 	case "sequence":
+		if len(spec.Steps) > config.MaxSequenceSteps {
+			return fmt.Errorf("sequence action exceeded max steps (%d > %d)", len(spec.Steps), config.MaxSequenceSteps)
+		}
 		for i, step := range spec.Steps {
-			if err := a.executeSpec(ctx, step, allowAutoActivate && i == 0); err != nil {
+			if err := a.executeSpecDepth(ctx, step, allowAutoActivate && i == 0, depth+1); err != nil {
 				return fmt.Errorf("sequence step %d: %w", i, err)
 			}
-			if step.DelayMs > 0 {
-				if err := sleepCtx(ctx, time.Duration(step.DelayMs)*time.Millisecond); err != nil {
+			delayMs := step.DelayMs
+			if delayMs > config.MaxActionDelayMs {
+				delayMs = config.MaxActionDelayMs
+			}
+			if delayMs > 0 {
+				if err := sleepCtx(ctx, time.Duration(delayMs)*time.Millisecond); err != nil {
 					return err
 				}
 			}
@@ -372,6 +417,30 @@ func (a *ProfileAdapter) executeSpec(ctx context.Context, spec config.ActionSpec
 	default:
 		return fmt.Errorf("unsupported action spec type %q", spec.Type)
 	}
+}
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (lb *limitedBuffer) Write(p []byte) (int, error) {
+	if lb.max <= 0 {
+		return len(p), nil
+	}
+	rem := lb.max - lb.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = lb.buf.Write(p[:rem])
+		} else {
+			_, _ = lb.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (lb *limitedBuffer) String() string {
+	return lb.buf.String()
 }
 
 func (a *ProfileAdapter) activate(ctx context.Context) error {
@@ -409,6 +478,8 @@ func (a *ProfileAdapter) ensureActivated(ctx context.Context) error {
 	delay := a.spec.Activation.DelayMs
 	if delay <= 0 {
 		delay = 60
+	} else if delay > config.MaxActionDelayMs {
+		delay = config.MaxActionDelayMs
 	}
 	return sleepCtx(ctx, time.Duration(delay)*time.Millisecond)
 }
@@ -439,8 +510,13 @@ func (a *ProfileAdapter) executeHTTP(ctx context.Context, spec config.ActionSpec
 	if err != nil {
 		return fmt.Errorf("http action %s %s: %w", method, spec.URL, err)
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("http action %s %s blocked cross-host redirect (%d)", method, spec.URL, resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("http action %s %s returned status %d", method, spec.URL, resp.StatusCode)
 	}
@@ -480,9 +556,31 @@ func (a *ProfileAdapter) probeHTTPAlive(ctx context.Context, rawURL string) bool
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		_ = resp.Body.Close()
+	}()
 	return resp.StatusCode < 500
+}
+
+func (a *ProfileAdapter) probeHTTPStatusCached(ctx context.Context, rawURL string) (StatusSnapshot, bool) {
+	a.httpAliveMu.Lock()
+	if !a.lastHTTPStatusAt.IsZero() && time.Since(a.lastHTTPStatusAt) < httpStatusCacheTTL {
+		snap := a.lastHTTPStatus
+		ok := a.hasHTTPStatusSnap
+		a.httpAliveMu.Unlock()
+		return snap, ok
+	}
+	a.httpAliveMu.Unlock()
+
+	snap, ok := a.probeHTTPStatus(ctx, rawURL)
+
+	a.httpAliveMu.Lock()
+	a.lastHTTPStatusAt = time.Now()
+	a.lastHTTPStatus = snap
+	a.hasHTTPStatusSnap = ok
+	a.httpAliveMu.Unlock()
+	return snap, ok
 }
 
 func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (StatusSnapshot, bool) {
@@ -496,7 +594,10 @@ func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (St
 	if err != nil {
 		return StatusSnapshot{}, false
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode >= 400 {
 		return StatusSnapshot{}, false
 	}
@@ -516,7 +617,7 @@ func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (St
 				return StatusSnapshot{
 					TargetID:  a.spec.ID,
 					Status:    st,
-					Detail:    detail,
+					Detail:    truncateRunes(detail, 120),
 					Source:    "api",
 					UpdatedAt: time.Now(),
 				}, true
@@ -600,14 +701,15 @@ func expandHomePath(p string) string {
 }
 
 // t3CodeProbeCache eliminates repeated sqlite3 subprocess forks and TCP dials
-// when T3 Code's SQLite database + WAL files have not changed.
+// when T3 Code's SQLite database + WAL + SHM files have not changed.
+// Transient query errors (e.g. SQLITE_BUSY) are never negative-cached.
 type t3CodeProbeCache struct {
 	mu          sync.Mutex
 	dbPath      string
 	addr        string
 	tcpCooldown time.Duration
 	nowFn       func() time.Time
-	queryFn     func(ctx context.Context, dbPath string) (StatusSnapshot, bool)
+	queryFn     func(ctx context.Context, dbPath string) (StatusSnapshot, bool, bool) // (snap, ok, transientErr)
 	tcpProbeFn  func(ctx context.Context, addr string, timeout time.Duration) bool
 
 	lastTCPCheck time.Time
@@ -618,6 +720,8 @@ type t3CodeProbeCache struct {
 	lastDBSize   int64
 	lastWALMod   time.Time
 	lastWALSize  int64
+	lastSHMMod   time.Time
+	lastSHMSize  int64
 	hasDBSnap    bool
 	cachedDBSnap StatusSnapshot
 }
@@ -628,9 +732,13 @@ func newT3CodeProbeCache(dbPath, addr string) *t3CodeProbeCache {
 		addr:        addr,
 		tcpCooldown: 5 * time.Second,
 		nowFn:       time.Now,
-		queryFn:     queryT3CodeSQLite,
+		queryFn:     queryT3CodeSQLiteWithRetrySignal,
 		tcpProbeFn:  probeTCPAlive,
 	}
+}
+
+func (c *t3CodeProbeCache) isServerAlive(ctx context.Context) bool {
+	return c.checkTCPCached(ctx, c.nowFn())
 }
 
 func (c *t3CodeProbeCache) probe(ctx context.Context, running bool) (StatusSnapshot, bool) {
@@ -688,11 +796,15 @@ func (c *t3CodeProbeCache) queryDBIfChanged(ctx context.Context, resolvedPath st
 	if err != nil {
 		return StatusSnapshot{}, false
 	}
-	var walMod time.Time
-	var walSize int64
+	var walMod, shmMod time.Time
+	var walSize, shmSize int64
 	if walInfo, err := os.Stat(resolvedPath + "-wal"); err == nil {
 		walMod = walInfo.ModTime()
 		walSize = walInfo.Size()
+	}
+	if shmInfo, err := os.Stat(resolvedPath + "-shm"); err == nil {
+		shmMod = shmInfo.ModTime()
+		shmSize = shmInfo.Size()
 	}
 
 	c.mu.Lock()
@@ -700,7 +812,9 @@ func (c *t3CodeProbeCache) queryDBIfChanged(ctx context.Context, resolvedPath st
 		dbInfo.ModTime().Equal(c.lastDBMod) &&
 		dbInfo.Size() == c.lastDBSize &&
 		walMod.Equal(c.lastWALMod) &&
-		walSize == c.lastWALSize {
+		walSize == c.lastWALSize &&
+		shmMod.Equal(c.lastSHMMod) &&
+		shmSize == c.lastSHMSize {
 		snap := c.cachedDBSnap
 		ok := c.hasDBSnap
 		c.mu.Unlock()
@@ -712,7 +826,12 @@ func (c *t3CodeProbeCache) queryDBIfChanged(ctx context.Context, resolvedPath st
 	}
 	c.mu.Unlock()
 
-	snap, ok := c.queryFn(ctx, resolvedPath)
+	snap, ok, transientErr := c.queryFn(ctx, resolvedPath)
+
+	// Never negative-cache transient SQLITE_BUSY / timeout errors; retry cleanly next tick.
+	if transientErr {
+		return StatusSnapshot{}, false
+	}
 
 	c.mu.Lock()
 	c.hasDBStat = true
@@ -720,6 +839,8 @@ func (c *t3CodeProbeCache) queryDBIfChanged(ctx context.Context, resolvedPath st
 	c.lastDBSize = dbInfo.Size()
 	c.lastWALMod = walMod
 	c.lastWALSize = walSize
+	c.lastSHMMod = shmMod
+	c.lastSHMSize = shmSize
 	c.hasDBSnap = ok
 	if ok {
 		snap.UpdatedAt = now
@@ -749,81 +870,115 @@ func probeTCPAlive(ctx context.Context, addr string, timeout time.Duration) bool
 }
 
 func queryT3CodeSQLite(ctx context.Context, dbPath string) (StatusSnapshot, bool) {
+	snap, ok, _ := queryT3CodeSQLiteWithRetrySignal(ctx, dbPath)
+	return snap, ok
+}
+
+// queryT3CodeSQLiteWithRetrySignal runs a single read-only sqlite3 invocation with `--`
+// combining pending-approval count and latest thread session status.
+// Returns (snapshot, ok, transientErr).
+func queryT3CodeSQLiteWithRetrySignal(ctx context.Context, dbPath string) (StatusSnapshot, bool, bool) {
 	sqliteBin := "/usr/bin/sqlite3"
 	if _, err := os.Stat(sqliteBin); err != nil {
 		var lookErr error
 		sqliteBin, lookErr = exec.LookPath("sqlite3")
 		if lookErr != nil {
-			return StatusSnapshot{}, false
+			return StatusSnapshot{}, false, false
 		}
 	}
 
 	qCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 
-	// Check pending approvals first; tolerate schema differences across T3 Code versions.
-	if out, err := exec.CommandContext(qCtx, sqliteBin, "-readonly", dbPath,
-		"SELECT COUNT(*) FROM projection_pending_approvals;").Output(); err == nil {
-		cnt := strings.TrimSpace(string(out))
-		if cnt != "" && cnt != "0" {
-			return StatusSnapshot{
-				TargetID:  "t3-code",
-				Status:    StatusWaitingApproval,
-				Detail:    fmt.Sprintf("%s pending approval(s)", cnt),
-				Source:    "sqlite",
-				UpdatedAt: time.Now(),
-			}, true
+	// Single combined read-only SQL query (1 fork instead of 2) with `--` separator.
+	combinedSQL := `SELECT COALESCE((SELECT COUNT(*) FROM projection_pending_approvals), 0), COALESCE((SELECT status FROM projection_thread_sessions ORDER BY updated_at DESC LIMIT 1), ''), COALESCE((SELECT provider_name FROM projection_thread_sessions ORDER BY updated_at DESC LIMIT 1), '');`
+	cmd := exec.CommandContext(qCtx, sqliteBin, "-readonly", "-separator", t3SQLiteRowSeparator, "--", dbPath, combinedSQL)
+	var stdout, stderr limitedBuffer
+	stdout.max = 4096
+	stderr.max = 4096
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		errMsg := strings.ToLower(stderr.String() + " " + err.Error())
+		if qCtx.Err() != nil || strings.Contains(errMsg, "locked") || strings.Contains(errMsg, "busy") {
+			return StatusSnapshot{}, false, true
 		}
+		return StatusSnapshot{}, false, false
 	}
 
-	// Check active running sessions.
-	if out, err := exec.CommandContext(qCtx, sqliteBin, "-readonly", dbPath,
-		"SELECT status, COALESCE(provider_name,'') FROM projection_thread_sessions ORDER BY updated_at DESC LIMIT 1;").Output(); err == nil {
-		line := strings.TrimSpace(string(out))
-		if line != "" {
-			parts := strings.SplitN(line, "|", 2)
-			rawState := strings.ToLower(strings.TrimSpace(parts[0]))
-			provider := ""
-			if len(parts) > 1 {
-				provider = strings.TrimSpace(parts[1])
-			}
-			switch rawState {
-			case "running", "working", "streaming", "busy", "in_progress":
-				return StatusSnapshot{
-					TargetID:  "t3-code",
-					Status:    StatusRunning,
-					Detail:    provider,
-					Source:    "sqlite",
-					UpdatedAt: time.Now(),
-				}, true
-			case "waiting_approval", "approval", "pending_approval":
-				return StatusSnapshot{
-					TargetID:  "t3-code",
-					Status:    StatusWaitingApproval,
-					Detail:    provider,
-					Source:    "sqlite",
-					UpdatedAt: time.Now(),
-				}, true
-			case "error", "failed":
-				return StatusSnapshot{
-					TargetID:  "t3-code",
-					Status:    StatusError,
-					Detail:    provider,
-					Source:    "sqlite",
-					UpdatedAt: time.Now(),
-				}, true
-			default:
-				return StatusSnapshot{
-					TargetID:  "t3-code",
-					Status:    StatusIdle,
-					Detail:    provider,
-					Source:    "sqlite",
-					UpdatedAt: time.Now(),
-				}, true
-			}
-		}
+	line := strings.TrimSpace(stdout.String())
+	if line == "" {
+		return StatusSnapshot{}, false, false
 	}
-	return StatusSnapshot{}, false
+	parts := strings.SplitN(line, t3SQLiteRowSeparator, 3)
+	if len(parts) < 3 {
+		return StatusSnapshot{}, false, false
+	}
+
+	pendingCnt := strings.TrimSpace(parts[0])
+	rawState := strings.ToLower(strings.TrimSpace(parts[1]))
+	provider := strings.TrimSpace(parts[2])
+
+	if pendingCnt != "" && pendingCnt != "0" {
+		return StatusSnapshot{
+			TargetID:  "t3-code",
+			Status:    StatusWaitingApproval,
+			Detail:    fmt.Sprintf("%s pending approval(s)", pendingCnt),
+			Source:    "sqlite",
+			UpdatedAt: time.Now(),
+		}, true, false
+	}
+	if rawState == "" {
+		return StatusSnapshot{}, false, false
+	}
+
+	switch rawState {
+	case "running", "working", "streaming", "busy", "in_progress":
+		return StatusSnapshot{
+			TargetID:  "t3-code",
+			Status:    StatusRunning,
+			Detail:    provider,
+			Source:    "sqlite",
+			UpdatedAt: time.Now(),
+		}, true, false
+	case "waiting_approval", "approval", "pending_approval":
+		return StatusSnapshot{
+			TargetID:  "t3-code",
+			Status:    StatusWaitingApproval,
+			Detail:    provider,
+			Source:    "sqlite",
+			UpdatedAt: time.Now(),
+		}, true, false
+	case "error", "failed":
+		return StatusSnapshot{
+			TargetID:  "t3-code",
+			Status:    StatusError,
+			Detail:    provider,
+			Source:    "sqlite",
+			UpdatedAt: time.Now(),
+		}, true, false
+	default:
+		return StatusSnapshot{
+			TargetID:  "t3-code",
+			Status:    StatusIdle,
+			Detail:    provider,
+			Source:    "sqlite",
+			UpdatedAt: time.Now(),
+		}, true, false
+	}
+}
+
+var commonTerminalBundleIDs = []string{
+	"com.googlecode.iterm2",
+	"com.apple.Terminal",
+	"com.mitchellh.ghostty",
+	"dev.warp.Warp-Stable",
+	"org.tabby",
+	"org.alacritty",
+	"io.alacritty",
+	"com.github.wez.wezterm",
+	"net.kovidgoyal.kitty",
 }
 
 // BuiltinProfileSpecs returns the verified built-in AI app presets
@@ -910,33 +1065,24 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Icon:        "command",
 			AccentColor: "#EA580C",
 			Match: config.MatchRule{
-				BundleIDs: []string{
-					"com.googlecode.iterm2",
-					"com.apple.Terminal",
-					"com.mitchellh.ghostty",
-					"dev.warp.Warp-Stable",
-					"org.tabby",
-					"org.alacritty",
-					"com.github.wez.wezterm",
-					"net.kovidgoyal.kitty",
-				},
+				BundleIDs:      append([]string(nil), commonTerminalBundleIDs...),
 				ProcessNames:   []string{"claude"},
 				RequireProcess: "claude",
 			},
 			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 50},
 			Actions: map[string]config.ActionSpec{
-				"focus":          {Type: "activate"},
-				"voice_toggle":   {Type: "dictation"},
-				"dictation":      {Type: "dictation"},
-				"send":           {Type: "shortcut", Keys: []string{"return"}},
-				"approve":        {Type: "shortcut", Keys: []string{"return"}},
-				"reject":         {Type: "shortcut", Keys: []string{"escape"}},
-				"stop":           {Type: "shortcut", Keys: []string{"escape"}},
-				"toggle_mode":    {Type: "shortcut", Keys: []string{"shift", "tab"}},
-				"toggle_diff":    {Type: "shortcut", Keys: []string{"ctrl", "o"}},
-				"new_chat":       {Type: "shortcut", Keys: []string{"escape"}},
-				"scroll_up":      {Type: "scroll", DeltaY: 4},
-				"scroll_down":    {Type: "scroll", DeltaY: -4},
+				"focus":        {Type: "activate"},
+				"voice_toggle": {Type: "dictation"},
+				"dictation":    {Type: "dictation"},
+				"send":         {Type: "shortcut", Keys: []string{"return"}},
+				"approve":      {Type: "shortcut", Keys: []string{"return"}},
+				"reject":       {Type: "shortcut", Keys: []string{"escape"}},
+				"stop":         {Type: "shortcut", Keys: []string{"escape"}},
+				"toggle_mode":  {Type: "shortcut", Keys: []string{"shift", "tab"}},
+				"toggle_diff":  {Type: "shortcut", Keys: []string{"ctrl", "o"}},
+				"new_chat":     {Type: "shortcut", Keys: []string{"escape"}},
+				"scroll_up":    {Type: "scroll", DeltaY: 4},
+				"scroll_down":  {Type: "scroll", DeltaY: -4},
 			},
 			Status: config.StatusConfig{
 				Source:         "http_hook",
@@ -1058,10 +1204,11 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 			Icon:        "cpu",
 			AccentColor: "#10B981",
 			Match: config.MatchRule{
+				BundleIDs:      append([]string(nil), commonTerminalBundleIDs...),
 				ProcessNames:   []string{"opencode"},
 				RequireProcess: "opencode",
 			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: false},
+			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 50},
 			Actions: map[string]config.ActionSpec{
 				"focus":        {Type: "activate"},
 				"voice_toggle": {Type: "dictation"},
@@ -1107,6 +1254,7 @@ func NewBuiltinProfileAdapters(executor macos.Executor) []TargetAdapter {
 		if spec.ID == "t3-code" {
 			cache := newT3CodeProbeCache(spec.Status.SQLitePath, "127.0.0.1:3773")
 			adapter.WithStatusProbe(cache.probe)
+			adapter.WithRunningProbe(cache.isServerAlive)
 		}
 		adapters = append(adapters, adapter)
 	}

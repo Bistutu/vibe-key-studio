@@ -61,6 +61,18 @@ func main() {
 	timeout := flag.Duration("timeout", 2*time.Second, "device connect timeout")
 	flag.Parse()
 
+	out, code := run(*jsonMode, *timeout)
+	if *jsonMode {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+	} else if out.Error != "" {
+		fmt.Fprintln(os.Stderr, out.Error)
+	}
+	os.Exit(code)
+}
+
+func run(jsonMode bool, timeout time.Duration) (probeOutputJSON, int) {
 	access := au05.CheckHIDAccess()
 	devs, enumErr := au05.ListMatchingHIDDevices(au05.VendorID)
 	if devs == nil {
@@ -72,7 +84,7 @@ func main() {
 		Interfaces: devs,
 	}
 
-	if !*jsonMode {
+	if !jsonMode {
 		fmt.Printf("macOS Input Monitoring access: granted=%v status=%s\n", access.Granted, access.Status)
 		if enumErr != nil {
 			fmt.Printf("IOKit HID enumeration note: %v\n", enumErr)
@@ -97,7 +109,7 @@ func main() {
 	onReport := func(raw []byte) {
 		var pt [au05.PlaintextSize]byte
 		if err := au05.DecodeReportInto(&pt, raw); err != nil {
-			if !*jsonMode {
+			if !jsonMode {
 				fmt.Printf("  [rx err] %v (raw=%s)\n", err, hex.EncodeToString(raw))
 			}
 			return
@@ -107,7 +119,7 @@ func main() {
 			mu.Lock()
 			replies[au05.OpKey{Group: f.Group, Op: f.Op}] = pt
 			mu.Unlock()
-		} else if !*jsonMode {
+		} else if !jsonMode {
 			fmt.Printf("  [rx async] cmd=0x%02x sub=0x%02x pt[0:16]=%s\n", f.Cmd, f.NoticeSub, hex.EncodeToString(pt[:16]))
 		}
 	}
@@ -124,7 +136,7 @@ func main() {
 
 	if err := tr.Start(onReport, onConn); err != nil {
 		out.Error = fmt.Sprintf("failed to start IOKit transport: %v", err)
-		finish(out, *jsonMode, 1)
+		return out, 1
 	}
 	defer tr.Close()
 
@@ -132,15 +144,15 @@ func main() {
 	case err := <-connCh:
 		if err != nil {
 			out.Error = fmt.Sprintf("AU05 device open error: %v", err)
-			finish(out, *jsonMode, 2)
+			return out, 2
 		}
 		out.Connected = true
-		if !*jsonMode {
+		if !jsonMode {
 			fmt.Println("AU05 Vendor Interface (0xFFF1:0x00DD, UsagePage 0xFFFC) connected!")
 		}
-	case <-time.After(*timeout):
+	case <-time.After(timeout):
 		out.Error = "timed out waiting for AU05 (0xFFF1:0x00DD, UsagePage 0xFFFC)"
-		finish(out, *jsonMode, 3)
+		return out, 3
 	}
 
 	for _, q := range readOnlyQueries {
@@ -155,7 +167,7 @@ func main() {
 		if err := tr.SendReport(enc); err != nil {
 			entry.Error = err.Error()
 			out.Results = append(out.Results, entry)
-			if !*jsonMode {
+			if !jsonMode {
 				fmt.Printf("%-26s -> SEND ERR: %v\n", q.name, err)
 			}
 			continue
@@ -176,7 +188,7 @@ func main() {
 		}
 		if !ok {
 			out.Results = append(out.Results, entry)
-			if !*jsonMode {
+			if !jsonMode {
 				fmt.Printf("%-26s -> (no reply within 350ms)\n", q.name)
 			}
 			continue
@@ -185,23 +197,12 @@ func main() {
 		entry.RawHex = hex.EncodeToString(got[:20])
 		entry.Parsed = summarize(q.op, got)
 		out.Results = append(out.Results, entry)
-		if !*jsonMode {
+		if !jsonMode {
 			fmt.Printf("%-26s -> pt[0:20]=%s  %s\n", q.name, entry.RawHex, entry.Parsed)
 		}
 	}
 
-	finish(out, *jsonMode, 0)
-}
-
-func finish(out probeOutputJSON, jsonMode bool, code int) {
-	if jsonMode {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(out)
-	} else if out.Error != "" {
-		fmt.Fprintln(os.Stderr, out.Error)
-	}
-	os.Exit(code)
+	return out, 0
 }
 
 func summarize(op au05.OpKey, pt [au05.PlaintextSize]byte) string {

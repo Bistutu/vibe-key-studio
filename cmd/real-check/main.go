@@ -21,6 +21,8 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
+	// Disable NSWorkspace runloop cache in headless CLI mode so FrontmostApp/RunningApps are always fresh.
+	macos.SetHeadlessMode(true)
 	exec := macos.NewExecutor()
 
 	fmt.Println("=== Vibe Key Studio Real macOS Diagnostic ===")

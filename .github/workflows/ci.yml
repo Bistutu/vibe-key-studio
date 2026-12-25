@@ -56,8 +56,13 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go vet ./...
 
-      - name: Run unit & soak tests
+      - name: Run unit & soak tests (CGO_ENABLED=0)
         run: go test -v -count=1 ./...
+
+      - name: Run race detector tests (CGO_ENABLED=1)
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
 
       - name: Run benchmark sanity check
         run: go test -run=^$ -bench=. -benchmem -benchtime=50ms ./...
@@ -102,7 +107,7 @@ jobs:
       - name: Install Playwright Chromium in isolated directory
         run: |
           mkdir -p /tmp/vibe-key-pw
-          npm --prefix /tmp/vibe-key-pw install --no-save playwright
+          npm --prefix /tmp/vibe-key-pw install --no-save playwright@1.52.0
           /tmp/vibe-key-pw/node_modules/.bin/playwright install chromium --with-deps
 
       - name: Run full-stack Playwright E2E regression suite

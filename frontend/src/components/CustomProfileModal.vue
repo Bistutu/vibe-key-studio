@@ -1,16 +1,43 @@
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import type { ActionSpecType, CustomProfileInput, TargetSummary } from "../types/studio";
+import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 
-const props = defineProps<{
-  open: boolean;
-  editing: TargetSummary | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    editing: TargetSummary | null;
+    saving?: boolean;
+    errorMessage?: string;
+  }>(),
+  {
+    saving: false,
+    errorMessage: "",
+  }
+);
 
 const emit = defineEmits<{
   close: [];
   save: [profile: CustomProfileInput];
 }>();
+
+const nameInputRef = ref<HTMLInputElement | null>(null);
+let previouslyFocused: HTMLElement | null = null;
+
+function onGlobalKeydown(ev: KeyboardEvent) {
+  if (props.open && ev.key === "Escape" && !props.saving) {
+    ev.preventDefault();
+    emit("close");
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onGlobalKeydown);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", onGlobalKeydown);
+});
 
 interface QuickStarter {
   name: string;
@@ -22,10 +49,18 @@ interface QuickStarter {
 }
 
 const QUICK_STARTERS: QuickStarter[] = [
-  { name: "ChatGPT", bundleId: "com.openai.chat", processName: "ChatGPT", accentColor: "#10b981", voiceShortcut: "opt+space", newChatShortcut: "cmd+n" },
-  { name: "Gemini", bundleId: "com.google.gemini", processName: "Gemini", accentColor: "#6366f1", voiceShortcut: "fn+fn", newChatShortcut: "cmd+n" },
-  { name: "Qoder", bundleId: "com.qoder.desktop", processName: "Qoder", accentColor: "#06b6d4", voiceShortcut: "cmd+shift+d", newChatShortcut: "cmd+n" },
-  { name: "DeepSeek Harness", bundleId: "com.deepseek.harness", processName: "DeepSeek Harness", accentColor: "#3b82f6", voiceShortcut: "fn+fn", newChatShortcut: "cmd+n" },
+  { name: "ChatGPT", bundleId: "com.openai.chat", processName: "ChatGPT", accentColor: "#26744c", voiceShortcut: "opt+space", newChatShortcut: "cmd+n" },
+  { name: "Gemini", bundleId: "com.google.gemini", processName: "Gemini", accentColor: "#324e78", voiceShortcut: "fn+fn", newChatShortcut: "cmd+n" },
+  { name: "Qoder", bundleId: "com.qoder.desktop", processName: "Qoder", accentColor: "#1d63b8", voiceShortcut: "cmd+shift+d", newChatShortcut: "cmd+n" },
+  { name: "DeepSeek Harness", bundleId: "com.deepseek.harness", processName: "DeepSeek Harness", accentColor: "#67509d", voiceShortcut: "fn+fn", newChatShortcut: "cmd+n" },
+];
+
+const customActionOptions: MacSelectOption[] = [
+  { value: "http", label: "HTTP Webhook" },
+  { value: "shortcut", label: "快捷键" },
+  { value: "applescript", label: "AppleScript" },
+  { value: "cli", label: "CLI 命令" },
+  { value: "url", label: "URL Scheme" },
 ];
 
 const form = reactive({
@@ -33,7 +68,7 @@ const form = reactive({
   name: "",
   bundleId: "",
   processName: "",
-  accentColor: "#6366f1",
+  accentColor: "#324e78",
   voiceShortcut: "fn+fn",
   sendShortcut: "return",
   stopShortcut: "escape",
@@ -55,7 +90,7 @@ function resetFromProps() {
     form.name = props.editing.name;
     form.bundleId = props.editing.bundleIds[0] ?? "";
     form.processName = props.editing.processNames[0] ?? "";
-    form.accentColor = props.editing.accentColor || "#6366f1";
+    form.accentColor = props.editing.accentColor || "#324e78";
     form.voiceShortcut = props.editing.actions.voice_toggle?.keys?.join("+") ?? "fn+fn";
     form.sendShortcut = props.editing.actions.send?.keys?.join("+") ?? "return";
     form.stopShortcut = props.editing.actions.stop?.keys?.join("+") ?? "escape";
@@ -68,7 +103,7 @@ function resetFromProps() {
     form.name = "";
     form.bundleId = "";
     form.processName = "";
-    form.accentColor = "#6366f1";
+    form.accentColor = "#324e78";
     form.voiceShortcut = "fn+fn";
     form.sendShortcut = "return";
     form.stopShortcut = "escape";
@@ -80,7 +115,17 @@ function resetFromProps() {
 
 watch(
   () => [props.open, props.editing],
-  () => resetFromProps(),
+  async ([isOpen]) => {
+    if (isOpen) {
+      previouslyFocused = document.activeElement as HTMLElement | null;
+      resetFromProps();
+      await nextTick();
+      nameInputRef.value?.focus();
+    } else if (previouslyFocused) {
+      previouslyFocused.focus();
+      previouslyFocused = null;
+    }
+  },
   { immediate: true }
 );
 
@@ -95,30 +140,58 @@ function applyStarter(starter: QuickStarter) {
 
 function submit() {
   if (!form.name.trim()) return;
+  // Non-destructive merge when editing an existing custom profile: preserve
+  // unedited actions (approve/reject/focus_input/headers/body/args) & extra matchers.
+  const baseActions: CustomProfileInput["actions"] = props.editing
+    ? JSON.parse(JSON.stringify(props.editing.actions ?? {}))
+    : {};
   const actions: CustomProfileInput["actions"] = {
-    focus: { type: "activate" },
-    voice_toggle: { type: "shortcut", keys: splitKeys(form.voiceShortcut) },
-    send: { type: "shortcut", keys: splitKeys(form.sendShortcut) },
-    stop: { type: "shortcut", keys: splitKeys(form.stopShortcut) },
-    new_chat: { type: "shortcut", keys: splitKeys(form.newChatShortcut) },
+    ...baseActions,
+    focus: baseActions.focus ?? { type: "activate" },
+    voice_toggle: { ...(baseActions.voice_toggle ?? {}), type: "shortcut", keys: splitKeys(form.voiceShortcut) },
+    send: { ...(baseActions.send ?? {}), type: "shortcut", keys: splitKeys(form.sendShortcut) },
+    stop: { ...(baseActions.stop ?? {}), type: "shortcut", keys: splitKeys(form.stopShortcut) },
+    new_chat: { ...(baseActions.new_chat ?? {}), type: "shortcut", keys: splitKeys(form.newChatShortcut) },
   };
-  if (form.customActionValue.trim()) {
+  const customVal = form.customActionValue.trim();
+  if (customVal) {
+    const prevCustom = baseActions.custom?.type === form.customActionType ? baseActions.custom : undefined;
     if (form.customActionType === "http" || form.customActionType === "url") {
-      actions.custom = { type: form.customActionType, method: "POST", url: form.customActionValue.trim() };
+      actions.custom = {
+        ...(prevCustom ?? {}),
+        type: form.customActionType,
+        method: prevCustom?.method ?? "POST",
+        url: customVal,
+      };
     } else if (form.customActionType === "applescript") {
-      actions.custom = { type: "applescript", script: form.customActionValue.trim() };
+      actions.custom = { ...(prevCustom ?? {}), type: "applescript", script: customVal };
     } else if (form.customActionType === "cli") {
-      actions.custom = { type: "cli", command: form.customActionValue.trim() };
+      actions.custom = { ...(prevCustom ?? {}), type: "cli", command: customVal };
     } else if (form.customActionType === "shortcut") {
-      actions.custom = { type: "shortcut", keys: splitKeys(form.customActionValue) };
+      actions.custom = { type: "shortcut", keys: splitKeys(customVal) };
     }
+  } else {
+    delete actions.custom;
   }
+
+  const extraBundleIds = props.editing ? props.editing.bundleIds.slice(1).filter(Boolean) : [];
+  const bundleIds = form.bundleId.trim()
+    ? [form.bundleId.trim(), ...extraBundleIds.filter((b) => b !== form.bundleId.trim())]
+    : extraBundleIds;
+
+  const extraProcessNames = props.editing ? props.editing.processNames.slice(1).filter(Boolean) : [];
+  const primaryProcess = form.processName.trim() || form.name.trim();
+  const processNames = [
+    primaryProcess,
+    ...extraProcessNames.filter((p) => p !== primaryProcess),
+  ];
+
   emit("save", {
     id: form.id || undefined,
     name: form.name.trim(),
     accentColor: form.accentColor,
-    bundleIds: form.bundleId ? [form.bundleId.trim()] : [],
-    processNames: form.processName ? [form.processName.trim()] : [form.name.trim()],
+    bundleIds,
+    processNames,
     actions,
   });
 }
@@ -129,151 +202,174 @@ function submit() {
     <Transition name="modal-fade">
       <div
         v-if="open"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        class="fixed inset-0 z-50 flex items-center justify-center p-4"
+        style="background: var(--ui-scrim);"
         data-testid="custom-profile-modal"
         @click.self="emit('close')"
       >
-        <div class="modal-panel studio-card w-full max-w-lg rounded-2xl p-5">
-        <div class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-3">
-          <div class="min-w-0">
-            <h3 class="text-sm font-semibold text-[var(--text-primary)]">
-              {{ editing ? `编辑 · ${editing.name}` : "添加自定义 AI 应用" }}
-            </h3>
-            <p class="mt-0.5 text-xs text-[var(--text-muted)]">
-              配置 Bundle ID、快捷键或 Webhook 即可接入 AU05
-            </p>
-          </div>
-          <button
-            type="button"
-            data-testid="custom-profile-close"
-            class="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            @click="emit('close')"
-          >
-            关闭
-          </button>
-        </div>
-
-        <div v-if="!editing" class="mt-3.5">
-          <div class="text-[11px] font-medium text-[var(--text-muted)]">快速模板</div>
-          <div class="mt-1.5 flex flex-wrap gap-1.5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="custom-profile-modal-title"
+          class="modal-panel w-full max-w-[460px] rounded-[8px] border border-[var(--ui-line)] bg-[var(--ui-paper)] p-4"
+          style="box-shadow: var(--ui-shadow-dialog);"
+        >
+          <div class="flex items-start justify-between gap-3 border-b border-[var(--ui-line-subtle)] pb-2.5">
+            <div class="min-w-0">
+              <h3 id="custom-profile-modal-title" class="text-[13px] font-medium text-[var(--ui-ink)]">
+                {{ editing ? `编辑 · ${editing.name}` : "添加自定义 AI 应用" }}
+              </h3>
+              <p class="mt-0.5 text-[11px] text-[var(--ui-muted)]">
+                配置 Bundle ID、快捷键或 Webhook 即可接入 AU05
+              </p>
+            </div>
             <button
-              v-for="starter in QUICK_STARTERS"
-              :key="starter.name"
               type="button"
-              :data-testid="`starter-${starter.name.toLowerCase().replace(/\s+/g, '-')}`"
-              class="studio-btn-secondary rounded-lg px-2.5 py-1 text-xs transition"
-              @click="applyStarter(starter)"
+              data-testid="custom-profile-close"
+              class="ui-btn-ghost shrink-0"
+              @click="emit('close')"
             >
-              + {{ starter.name }}
+              关闭
             </button>
           </div>
-        </div>
 
-        <form class="mt-4 space-y-3" @submit.prevent="submit">
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">应用名称 *</label>
-              <input
-                v-model="form.name"
-                data-testid="custom-app-name"
-                required
-                placeholder="例如: Qoder"
-                class="studio-input mt-1 w-full rounded-xl px-3 py-1.5 text-xs"
-              />
+          <div v-if="!editing" class="mt-3">
+            <div class="text-[11px] font-medium text-[var(--ui-muted)]">快速模板</div>
+            <div class="mt-1.5 flex flex-wrap gap-1.5">
+              <button
+                v-for="starter in QUICK_STARTERS"
+                :key="starter.name"
+                type="button"
+                :data-testid="`starter-${starter.name.toLowerCase().replace(/\s+/g, '-')}`"
+                class="ui-btn-compact"
+                @click="applyStarter(starter)"
+              >
+                + {{ starter.name }}
+              </button>
             </div>
-            <div>
-              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">主题色</label>
-              <div class="mt-1 flex items-center gap-2">
+          </div>
+
+          <form class="mt-3.5 space-y-3" @submit.prevent="submit">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label for="custom-app-name" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">应用名称 *</label>
                 <input
-                  v-model="form.accentColor"
-                  type="color"
-                  class="studio-input h-8 w-10 cursor-pointer rounded-lg p-0.5"
+                  id="custom-app-name"
+                  ref="nameInputRef"
+                  v-model="form.name"
+                  data-testid="custom-app-name"
+                  required
+                  placeholder="例如: Qoder"
+                  class="ui-input w-full"
                 />
+              </div>
+              <div>
+                <label for="custom-app-color" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">标识色</label>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model="form.accentColor"
+                    type="color"
+                    aria-label="选择标识色"
+                    class="h-7 w-9 shrink-0 cursor-pointer rounded-[6px] border border-[var(--ui-line)] bg-[var(--ui-paper)] p-0.5"
+                  />
+                  <input
+                    id="custom-app-color"
+                    v-model="form.accentColor"
+                    class="ui-input w-full font-mono text-[11.5px]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label for="custom-app-bundle-id" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">Bundle ID</label>
                 <input
-                  v-model="form.accentColor"
-                  class="studio-input w-full rounded-xl px-3 py-1.5 font-mono text-xs"
+                  id="custom-app-bundle-id"
+                  v-model="form.bundleId"
+                  data-testid="custom-app-bundle-id"
+                  placeholder="com.example.app"
+                  class="ui-input w-full font-mono text-[11.5px]"
+                />
+              </div>
+              <div>
+                <label for="custom-app-process" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">进程名</label>
+                <input
+                  id="custom-app-process"
+                  v-model="form.processName"
+                  data-testid="custom-app-process"
+                  placeholder="例如: Qoder"
+                  class="ui-input w-full font-mono text-[11.5px]"
                 />
               </div>
             </div>
-          </div>
 
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">Bundle ID</label>
-              <input
-                v-model="form.bundleId"
-                data-testid="custom-app-bundle-id"
-                placeholder="com.example.app"
-                class="studio-input mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
-              />
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div>
+                <label for="custom-shortcut-voice" class="mb-1 block text-[11px] text-[var(--ui-muted)]">语音快捷键</label>
+                <input id="custom-shortcut-voice" v-model="form.voiceShortcut" class="ui-input w-full font-mono text-[11px]" />
+              </div>
+              <div>
+                <label for="custom-shortcut-send" class="mb-1 block text-[11px] text-[var(--ui-muted)]">发送</label>
+                <input id="custom-shortcut-send" v-model="form.sendShortcut" class="ui-input w-full font-mono text-[11px]" />
+              </div>
+              <div>
+                <label for="custom-shortcut-stop" class="mb-1 block text-[11px] text-[var(--ui-muted)]">停止</label>
+                <input id="custom-shortcut-stop" v-model="form.stopShortcut" class="ui-input w-full font-mono text-[11px]" />
+              </div>
+              <div>
+                <label for="custom-shortcut-new" class="mb-1 block text-[11px] text-[var(--ui-muted)]">新建会话</label>
+                <input id="custom-shortcut-new" v-model="form.newChatShortcut" class="ui-input w-full font-mono text-[11px]" />
+              </div>
             </div>
-            <div>
-              <label class="block text-[11px] font-medium text-[var(--text-secondary)]">进程名</label>
-              <input
-                v-model="form.processName"
-                data-testid="custom-app-process"
-                placeholder="例如: Qoder"
-                class="studio-input mt-1 w-full rounded-xl px-3 py-1.5 font-mono text-xs"
-              />
-            </div>
-          </div>
 
-          <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div>
-              <label class="block text-[10px] text-[var(--text-muted)]">语音快捷键</label>
-              <input v-model="form.voiceShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
+            <div class="border-t border-[var(--ui-line-subtle)] pt-3">
+              <div class="mb-1.5 text-[11px] font-medium text-[var(--ui-muted)]">可选扩展动作</div>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <MacSelect
+                  aria-label="扩展动作类型"
+                  :model-value="form.customActionType"
+                  :options="customActionOptions"
+                  @update:model-value="form.customActionType = String($event) as ActionSpecType"
+                />
+                <input
+                  v-model="form.customActionValue"
+                  placeholder="URL / 脚本 / 命令"
+                  class="ui-input sm:col-span-2 font-mono text-[11.5px]"
+                />
+              </div>
             </div>
-            <div>
-              <label class="block text-[10px] text-[var(--text-muted)]">发送</label>
-              <input v-model="form.sendShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
-            </div>
-            <div>
-              <label class="block text-[10px] text-[var(--text-muted)]">停止</label>
-              <input v-model="form.stopShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
-            </div>
-            <div>
-              <label class="block text-[10px] text-[var(--text-muted)]">新建会话</label>
-              <input v-model="form.newChatShortcut" class="studio-input mt-1 w-full rounded-lg px-2 py-1 font-mono text-xs" />
-            </div>
-          </div>
 
-          <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
-            <div class="text-[11px] font-medium text-[var(--text-secondary)]">可选扩展动作</div>
-            <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <select v-model="form.customActionType" class="studio-input rounded-lg px-2.5 py-1.5 text-xs">
-                <option value="http">HTTP Webhook</option>
-                <option value="shortcut">快捷键</option>
-                <option value="applescript">AppleScript</option>
-                <option value="cli">CLI 命令</option>
-                <option value="url">URL Scheme</option>
-              </select>
-              <input
-                v-model="form.customActionValue"
-                placeholder="URL / 脚本 / 命令"
-                class="studio-input sm:col-span-2 rounded-lg px-2.5 py-1.5 font-mono text-xs"
-              />
-            </div>
-          </div>
-
-          <div class="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              class="studio-btn-secondary rounded-xl px-4 py-1.5 text-xs font-medium"
-              @click="emit('close')"
+            <p
+              v-if="errorMessage"
+              role="alert"
+              class="rounded-[6px] px-2.5 py-1.5 text-[11px]"
+              style="background: var(--ui-card-blocked); color: var(--ui-blocked);"
             >
-              取消
-            </button>
-            <button
-              type="submit"
-              data-testid="custom-app-submit"
-              class="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] transition"
-            >
-              {{ editing ? "保存修改" : "添加并启用" }}
-            </button>
-          </div>
-        </form>
+              {{ errorMessage }}
+            </p>
+
+            <div class="flex justify-end gap-2 border-t border-[var(--ui-line-subtle)] pt-3">
+              <button
+                type="button"
+                :disabled="saving"
+                class="ui-btn-secondary"
+                @click="emit('close')"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                :disabled="saving"
+                data-testid="custom-app-submit"
+                class="ui-btn-primary"
+              >
+                {{ saving ? "正在保存..." : editing ? "保存修改" : "添加并启用" }}
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
-    </div>
     </Transition>
   </Teleport>
 </template>

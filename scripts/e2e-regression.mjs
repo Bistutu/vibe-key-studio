@@ -4,19 +4,14 @@
  *
  * Pre-builds the real Go StudioService binary into an isolated temp directory, starts
  * `--headless-bridge` (`VIBE_KEY_MOCK_MACOS=1`, `VIBE_KEY_TRANSPORT=virtual`) + Vite
- * frontend with detached process groups for guaranteed zero-orphan teardown, and executes
- * full UX, animation, context-smart Hook, Push-to-Talk, Custom Profile CRUD, 1-Click
- * Self-Check, Hook Install, Config Export/Import, and Hardware Reconnect checks at both
- * 1120x740 and 940x640 viewports.
+ * frontend with detached process groups and SIGINT/SIGTERM cleanup handlers for guaranteed
+ * zero-orphan teardown, and executes full UX, animation, context-smart Hook, Push-to-Talk,
+ * Layer Reset mutation, Custom Profile CRUD, 1-Click Self-Check, Hook Install, Config
+ * Export/Import, and Hardware Reconnect checks at both 1120x740 and 940x640 viewports.
  *
  * Driver resolution:
  *   1. Playwright (`PLAYWRIGHT_MODULE`, `playwright`, or `playwright-core`) — primary (used in CI).
  *   2. Zero-dependency Node 22 native CDP WebSocket fallback against local Chrome/Chromium.
- *
- * Environment overrides:
- *   PLAYWRIGHT_MODULE              Path or module name for playwright/playwright-core
- *   PLAYWRIGHT_CHROMIUM_EXECUTABLE Optional Chromium/Chrome executable path
- *   E2E_SCREENSHOT_DIR             Optional directory to save verification screenshots
  */
 
 import assert from "node:assert/strict";
@@ -64,16 +59,30 @@ function findChromeExecutable() {
   return "";
 }
 
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      srv.close(() => resolve(addr.port));
-    });
-  });
+/**
+ * Reserves `count` distinct ephemeral loopback ports simultaneously before releasing
+ * them to avoid sequential port-reuse races.
+ */
+async function findFreePorts(count) {
+  const servers = [];
+  const ports = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      const srv = net.createServer();
+      srv.unref();
+      await new Promise((resolve, reject) => {
+        srv.once("error", reject);
+        srv.listen(0, "127.0.0.1", resolve);
+      });
+      servers.push(srv);
+      ports.push(srv.address().port);
+    }
+  } finally {
+    await Promise.all(
+      servers.map((srv) => new Promise((resolve) => srv.close(() => resolve())))
+    );
+  }
+  return ports;
 }
 
 async function waitForHttp(url, timeoutMs = 30000) {
@@ -128,7 +137,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       "Neither Playwright nor local Chrome/Chromium was found. Set PLAYWRIGHT_MODULE or PLAYWRIGHT_CHROMIUM_EXECUTABLE."
     );
   }
-  const cdpPort = await findFreePort();
+  const [cdpPort] = await findFreePorts(1);
   const profileDir = path.join(tmpDir, "chrome-profile");
   fs.mkdirSync(profileDir, { recursive: true });
 
@@ -166,7 +175,27 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
   });
 
   let nextId = 1;
+  let wsClosed = false;
   const pending = new Map();
+
+  function rejectAllPending(reason) {
+    wsClosed = true;
+    for (const [, { reject }] of pending) {
+      reject(reason);
+    }
+    pending.clear();
+  }
+
+  ws.addEventListener("close", () => {
+    rejectAllPending(new Error("CDP WebSocket closed unexpectedly"));
+  });
+  ws.addEventListener("error", () => {
+    rejectAllPending(new Error("CDP WebSocket encountered an error"));
+  });
+  chromeProc.once("exit", (code) => {
+    rejectAllPending(new Error(`Headless Chrome exited prematurely (code=${code})`));
+  });
+
   ws.addEventListener("message", (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.id && pending.has(msg.id)) {
@@ -186,6 +215,9 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
   });
 
   function send(method, params = {}) {
+    if (wsClosed) {
+      return Promise.reject(new Error(`CDP WebSocket closed before ${method}`));
+    }
     const id = nextId++;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
@@ -225,6 +257,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
 
   return {
     name: "cdp-native",
+    chromeProc,
     async goto(url) {
       await send("Page.navigate", { url });
       await waitFor(`return document.readyState === "complete"`, 20000, "document.readyState");
@@ -256,13 +289,30 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
     },
     async click(testId) {
       await this.waitVisible(testId);
-      await evalJS(`(() => {
-        const el = document.querySelector('[data-testid="${testId}"]');
-        if (!el) throw new Error("Missing ${testId}");
-        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 1 }));
-        el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 1 }));
-        el.click();
-      })()`);
+      const needsPointer = testId.startsWith("deck-key-") || testId.startsWith("deck-knob-");
+      if (needsPointer) {
+        await evalJS(`(() => {
+          const el = document.querySelector('[data-testid="${testId}"]');
+          if (!el) throw new Error("Missing ${testId}");
+          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerId: 1 }));
+          el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 1 }));
+        })()`);
+      } else {
+        await evalJS(`(() => {
+          const el = document.querySelector('[data-testid="${testId}"]');
+          if (!el) throw new Error("Missing ${testId}");
+          el.click();
+        })()`);
+      }
+    },
+    async selectMacOption(selectTestId, optionValue) {
+      await this.click(selectTestId);
+      await waitFor(
+        `return !!document.querySelector('[data-option-value="${optionValue}"]');`,
+        10000,
+        `option:${optionValue}`
+      );
+      await evalJS(`document.querySelector('[data-option-value="${optionValue}"]')?.click()`);
     },
     async pointerDown(testId) {
       await this.waitVisible(testId);
@@ -287,7 +337,8 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       await evalJS(`(() => {
         const el = document.querySelector('[data-testid="${testId}"]');
         if (!el) throw new Error("Missing ${testId}");
-        if (el.checked !== ${Boolean(checked)}) el.click();
+        const current = el.tagName === "INPUT" ? Boolean(el.checked) : el.getAttribute("aria-checked") === "true";
+        if (current !== ${Boolean(checked)}) el.click();
       })()`);
     },
     async inputValue(testId) {
@@ -312,6 +363,7 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       await new Promise((r) => setTimeout(r, ms));
     },
     async close() {
+      wsClosed = true;
       try {
         ws.close();
       } catch {
@@ -367,6 +419,10 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
     async click(testId) {
       await page.getByTestId(testId).click();
     },
+    async selectMacOption(selectTestId, optionValue) {
+      await page.getByTestId(selectTestId).click();
+      await page.locator(`[data-option-value="${optionValue}"]`).first().click();
+    },
     async pointerDown(testId) {
       await page.getByTestId(testId).dispatchEvent("pointerdown");
     },
@@ -377,8 +433,15 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
       await page.getByTestId(testId).fill(value);
     },
     async setChecked(testId, checked) {
-      if (checked) await page.getByTestId(testId).check();
-      else await page.getByTestId(testId).uncheck();
+      const loc = page.getByTestId(testId);
+      const tag = await loc.evaluate((el) => el.tagName);
+      if (tag === "INPUT") {
+        if (checked) await loc.check();
+        else await loc.uncheck();
+      } else {
+        const cur = (await loc.getAttribute("aria-checked")) === "true";
+        if (cur !== checked) await loc.click();
+      }
     },
     async inputValue(testId) {
       return await page.getByTestId(testId).inputValue();
@@ -406,9 +469,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
 
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-key-e2e-"));
-  const bridgePort = await findFreePort();
-  const hookPort = await findFreePort();
-  const vitePort = await findFreePort();
+  const [bridgePort, hookPort, vitePort] = await findFreePorts(3);
 
   const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
   const hookUrl = `http://127.0.0.1:${hookPort}`;
@@ -421,8 +482,28 @@ async function main() {
   let goProc;
   let viteProc;
   let driver;
+  let cleanedUp = false;
   const goLogs = [];
   const viteLogs = [];
+
+  async function cleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (driver) await driver.close().catch(() => {});
+    killProcessGroup(viteProc);
+    killProcessGroup(goProc);
+    await new Promise((r) => setTimeout(r, 250));
+    forceKillProcessGroup(viteProc);
+    forceKillProcessGroup(goProc);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const onSignal = (sig) => {
+    console.error(`[e2e] received ${sig}, cleaning up...`);
+    cleanup().finally(() => process.exit(130));
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
 
   try {
     // Pre-build Go binary into temp dir so killing goProc leaves zero orphaned `go run` child processes.
@@ -434,14 +515,17 @@ async function main() {
       stdio: "pipe",
     });
 
+    const isolatedHome = path.join(tmpDir, "home");
+    fs.mkdirSync(isolatedHome, { recursive: true });
     console.log(`[e2e] starting Go headless bridge on ${bridgeUrl} (hook=${hookUrl})...`);
     goProc = spawn(bridgeBin, ["--headless-bridge", `127.0.0.1:${bridgePort}`], {
       cwd: repoRoot,
       detached: true,
       env: {
         ...process.env,
+        HOME: isolatedHome,
         VIBE_KEY_CONFIG_DIR: path.join(tmpDir, "config"),
-        VIBE_KEY_HOOK_HOME: path.join(tmpDir, "home"),
+        VIBE_KEY_HOOK_HOME: isolatedHome,
         VIBE_KEY_HOOK_PORT: String(hookPort),
         VIBE_KEY_MOCK_MACOS: "1",
         VIBE_KEY_TRANSPORT: "virtual",
@@ -498,7 +582,15 @@ async function main() {
     if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "02-deck-dark.png"));
 
     // 3. Live dynamic key labels on real HTTP Hook PermissionRequest:
+    //    Lock active target onto antigravity so local services (e.g. T3 Code on :3773) cannot hijack auto_follow.
     //    VibeKeyDeck.vue uses 1-indexed keys: deck-key-1 (PTT), deck-key-2 (smart_confirm), deck-key-3 (smart_cancel).
+    const lockRes = await fetch(`${bridgeUrl}/api/active-target`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetId: "antigravity", lock: true }),
+    });
+    assert.equal(lockRes.status, 200, "lock antigravity must return 200");
+
     const key2Initial = await driver.innerText("deck-key-2");
     assert.match(key2Initial, /发送消息/, `expected Key 2 (deck-key-2) to show 发送消息 while idle, got: ${key2Initial}`);
 
@@ -527,14 +619,32 @@ async function main() {
     await driver.pointerUp("deck-key-1");
     await driver.waitHiddenOrDetached("topbar-ptt-badge");
 
-    // 5. Layer switching (layer-tab-0/1/2) & Reset Default Layer.
+    // 5. Layer switching (layer-tab-0/1/2) & real Key 2 mutation + Reset Default Layer assertion.
     await driver.click("layer-tab-1");
     await driver.waitExpr(
       '(document.querySelector(\'[data-testid="deck-key-1"]\')?.textContent || "").includes("Antigravity")'
     );
     await driver.click("layer-tab-2");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="deck-key-1"]\')?.textContent || "").includes("侧边栏")'
+    );
     await driver.click("layer-tab-0");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="deck-key-2"]\')?.textContent || "").includes("发送消息")'
+    );
+    // Select Key 2, wait for inspector to bind smart_confirm, mutate via MacSelect, then reset layer!
+    await driver.click("deck-key-2");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
+    );
+    await driver.selectMacOption("keymap-short-select", "command_palette");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "command_palette"'
+    );
     await driver.click("reset-layer-btn");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
+    );
 
     // 6. Targets tab: Custom profile CRUD.
     await driver.click("tab-targets");
@@ -604,17 +714,28 @@ async function main() {
     console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
+    try {
+      const stRes = await fetch(`${bridgeUrl}/api/state`);
+      if (stRes.ok) {
+        const st = await stRes.json();
+        console.error("[e2e] bridge state summary:", JSON.stringify({
+          revision: st.revision,
+          activeTargetId: st.activeTargetId,
+          activeLayer: st.activeLayer,
+          keyPreviews: st.keyPreviews,
+          antigravityStatus: (st.targets || []).find((t) => t.id === "antigravity")?.status,
+        }));
+      }
+    } catch {
+      // ignore
+    }
     if (goLogs.length) console.error("[e2e] go logs:\n" + goLogs.join(""));
     if (viteLogs.length) console.error("[e2e] vite logs:\n" + viteLogs.join(""));
     process.exitCode = 1;
   } finally {
-    if (driver) await driver.close().catch(() => {});
-    killProcessGroup(viteProc);
-    killProcessGroup(goProc);
-    await new Promise((r) => setTimeout(r, 250));
-    forceKillProcessGroup(viteProc);
-    forceKillProcessGroup(goProc);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    await cleanup();
   }
 }
 

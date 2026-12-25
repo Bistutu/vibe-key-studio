@@ -41,11 +41,12 @@ func BenchmarkTargetManagerPollOnce(b *testing.B) {
 		dbPath := filepath.Join(b.TempDir(), "statev2.sqlite")
 		_ = os.WriteFile(dbPath, []byte("bench"), 0o644)
 		cache := newT3CodeProbeCache(dbPath, "127.0.0.1:3773")
-		cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool) {
-			return StatusSnapshot{TargetID: "t3-code", Status: StatusIdle, Source: "sqlite", UpdatedAt: time.Now()}, true
+		cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool, bool) {
+			return StatusSnapshot{TargetID: "t3-code", Status: StatusIdle, Source: "sqlite", UpdatedAt: time.Now()}, true, false
 		}
 		cache.tcpProbeFn = func(_ context.Context, _ string, _ time.Duration) bool { return true }
 		t3.(*ProfileAdapter).WithStatusProbe(cache.probe)
+		t3.(*ProfileAdapter).WithRunningProbe(cache.isServerAlive)
 	}
 	// Avoid live OpenCode localhost dial during benchmark.
 	if oc, ok := mgr.Get("opencode"); ok {
@@ -102,8 +103,8 @@ func BenchmarkT3CodeProbeCacheHit(b *testing.B) {
 	}
 	cache := newT3CodeProbeCache(dbPath, "127.0.0.1:3773")
 	cache.tcpCooldown = time.Hour
-	cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool) {
-		return StatusSnapshot{TargetID: "t3-code", Status: StatusIdle, Source: "sqlite", UpdatedAt: time.Now()}, true
+	cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool, bool) {
+		return StatusSnapshot{TargetID: "t3-code", Status: StatusIdle, Source: "sqlite", UpdatedAt: time.Now()}, true, false
 	}
 	cache.tcpProbeFn = func(_ context.Context, _ string, _ time.Duration) bool { return true }
 
@@ -137,6 +138,7 @@ func TestTargetManagerAndHookServerConcurrentSoak5000(t *testing.T) {
 			}
 			return StatusSnapshot{TargetID: "t3-code", Status: StatusIdle, Source: "process", UpdatedAt: time.Now()}, true
 		})
+		t3.(*ProfileAdapter).WithRunningProbe(nil)
 	}
 	if oc, ok := mgr.Get("opencode"); ok {
 		oc.(*ProfileAdapter).httpAliveTTL = time.Hour

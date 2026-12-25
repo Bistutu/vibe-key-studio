@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -53,7 +55,7 @@ type darwinHIDAPI struct {
 
 	cfStringCreateWithCString func(alloc uintptr, cStr *byte, encoding uint32) uintptr
 	cfStringGetCString        func(theString uintptr, buffer *byte, bufferSize int64, encoding uint32) bool
-	cfNumberGetValue          func(number uintptr, theType int64, valuePtr uintptr) bool
+	cfNumberGetValue          func(number uintptr, theType int64, valuePtr *int32) bool
 	cfGetTypeID               func(cf uintptr) uintptr
 	cfStringGetTypeID         func() uintptr
 	cfNumberGetTypeID         func() uintptr
@@ -77,7 +79,7 @@ type darwinHIDAPI struct {
 	ioHIDDeviceUnscheduleFromRunLoop       func(dev, rl, mode uintptr)
 	ioHIDDeviceRegisterRemovalCallback     func(dev, cb, ctx uintptr)
 	ioHIDDeviceRegisterInputReportCallback func(dev, report uintptr, reportLen int64, cb, ctx uintptr)
-	ioHIDDeviceSetReport                   func(dev uintptr, reportType uint32, reportID int64, report uintptr, reportLen int64) int32
+	ioHIDDeviceSetReport                   func(dev uintptr, reportType uint32, reportID int64, report *byte, reportLen int64) int32
 
 	ioHIDCheckAccess   func(reqType uint32) uint32
 	ioHIDRequestAccess func(reqType uint32) bool
@@ -194,13 +196,16 @@ func cfString(api *darwinHIDAPI, s string) uintptr {
 
 func getDeviceInt32Prop(api *darwinHIDAPI, dev uintptr, keyName string) (int32, bool) {
 	k := cfString(api, keyName)
+	if k == 0 {
+		return 0, false
+	}
 	defer api.cfRelease(k)
 	val := api.ioHIDDeviceGetProperty(dev, k)
 	if val == 0 || api.cfGetTypeID(val) != api.cfNumberGetTypeID() {
 		return 0, false
 	}
 	var out int32
-	if !api.cfNumberGetValue(val, kCFNumberSInt32Type, uintptr(unsafe.Pointer(&out))) {
+	if !api.cfNumberGetValue(val, kCFNumberSInt32Type, &out) {
 		return 0, false
 	}
 	return out, true
@@ -208,6 +213,9 @@ func getDeviceInt32Prop(api *darwinHIDAPI, dev uintptr, keyName string) (int32, 
 
 func getDeviceStringProp(api *darwinHIDAPI, dev uintptr, keyName string) string {
 	k := cfString(api, keyName)
+	if k == 0 {
+		return ""
+	}
 	defer api.cfRelease(k)
 	val := api.ioHIDDeviceGetProperty(dev, k)
 	if val == 0 || api.cfGetTypeID(val) != api.cfStringGetTypeID() {
@@ -240,7 +248,13 @@ func ListMatchingHIDDevices(filterVID uint16) ([]HIDDeviceInfo, error) {
 	var iter uint32
 	ret := api.ioServiceGetMatchingServices(0, matching, &iter)
 	if ret != kIOReturnSuccess {
+		if iter != 0 {
+			api.ioObjectRelease(iter)
+		}
 		return nil, fmt.Errorf("IOServiceGetMatchingServices failed: 0x%08x", uint32(ret))
+	}
+	if iter == 0 {
+		return nil, nil
 	}
 	defer api.ioObjectRelease(iter)
 
@@ -313,22 +327,42 @@ func ensureHIDCallbacks() {
 	})
 }
 
+type hidEventKind uint8
+
+const (
+	hidEventReport hidEventKind = iota + 1
+	hidEventConn
+)
+
+type hidDispatchEvent struct {
+	kind      hidEventKind
+	report    []byte
+	connected bool
+	err       error
+}
+
 // IOKitTransport implements DeviceTransport on macOS using purego + IOKit.framework (CGO_ENABLED=0).
 // Per MrCroxx/olanzi's macOS findings, it avoids IOHIDManagerOpen (which fails the whole open if
 // Interface 2 keyboard lacks Input Monitoring) and instead enumerates IOHIDDevice services via
 // IOServiceGetMatchingServices, creating and opening ONLY AU05 Vendor Interface 3
 // (VID 0xFFF1, PID 0x00DD, PrimaryUsagePage 0xFFFC) with explicit IOHIDDeviceScheduleWithRunLoop.
 type IOKitTransport struct {
-	mu        sync.Mutex
-	api       *darwinHIDAPI
-	ctxID     uintptr
-	runLoop   uintptr
-	device    uintptr
-	reportBuf uintptr // libc-allocated raw buffer pinned outside Go GC
-	lastErr   string
-	closed    bool
-	started   bool
-	doneCh    chan struct{}
+	mu   sync.Mutex
+	ioMu sync.RWMutex // RLock in SendReport, Lock around IOHIDDeviceClose + CFRelease
+
+	api          *darwinHIDAPI
+	ctxID        uintptr
+	runLoop      uintptr
+	device       uintptr
+	reportBuf    uintptr // libc-allocated raw buffer pinned outside Go GC; freed only after <-doneCh
+	lastErr      string
+	closed       bool
+	started      bool
+	stopCh       chan struct{}
+	doneCh       chan struct{}
+	dispatchCh   chan hidDispatchEvent
+	dispatchDone chan struct{}
+	scanCount    atomic.Int64
 
 	onReport func([]byte)
 	onConn   func(bool, error)
@@ -353,26 +387,86 @@ func (t *IOKitTransport) Start(onReport func(report []byte), onConn func(connect
 		t.mu.Unlock()
 		return errors.New("au05 iokit transport already started")
 	}
+	buf := api.malloc(256)
+	if buf == 0 {
+		t.mu.Unlock()
+		return errors.New("au05 iokit: libc malloc(256) returned NULL")
+	}
+
 	t.api = api
 	t.onReport = onReport
 	t.onConn = onConn
 	t.closed = false
 	t.started = true
 	t.lastErr = ""
+	t.reportBuf = buf
+	t.stopCh = make(chan struct{})
 	t.doneCh = make(chan struct{})
-	t.reportBuf = api.malloc(256)
+	t.dispatchCh = make(chan hidDispatchEvent, 128)
+	t.dispatchDone = make(chan struct{})
+	t.scanCount.Store(0)
 
 	hidRegMu.Lock()
 	t.ctxID = hidRegNext
 	hidRegNext++
 	hidRegistry[t.ctxID] = t
 	hidRegMu.Unlock()
+	dispatchCh := t.dispatchCh
+	dispatchDone := t.dispatchDone
 	t.mu.Unlock()
+
+	go t.dispatchWorker(dispatchCh, dispatchDone)
 
 	readyCh := make(chan struct{}, 1)
 	go t.runLoopWorker(readyCh)
 	<-readyCh
 	return nil
+}
+
+// dispatchWorker delivers onReport and onConn callbacks strictly in FIFO order off
+// runLoopWorker, so re-entrant Close() calls from subscribers never self-deadlock.
+func (t *IOKitTransport) dispatchWorker(ch <-chan hidDispatchEvent, done chan struct{}) {
+	defer close(done)
+	for ev := range ch {
+		t.mu.Lock()
+		closed := t.closed
+		onReport := t.onReport
+		onConn := t.onConn
+		t.mu.Unlock()
+
+		// Suppress stale connected=true or reports after Close().
+		if closed {
+			continue
+		}
+		switch ev.kind {
+		case hidEventReport:
+			if onReport != nil {
+				onReport(ev.report)
+			}
+		case hidEventConn:
+			if onConn != nil {
+				onConn(ev.connected, ev.err)
+			}
+		}
+	}
+}
+
+func (t *IOKitTransport) enqueueEvent(ev hidDispatchEvent) {
+	t.mu.Lock()
+	if t.closed || t.dispatchCh == nil {
+		t.mu.Unlock()
+		return
+	}
+	ch := t.dispatchCh
+	stop := t.stopCh
+	t.mu.Unlock()
+
+	select {
+	case ch <- ev:
+	case <-stop:
+	default:
+		// Drop oldest report if consumer is stalled rather than blocking CFRunLoop.
+	}
 }
 
 func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
@@ -386,83 +480,99 @@ func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
 
 	t.mu.Lock()
 	t.runLoop = rl
+	stopCh := t.stopCh
 	t.mu.Unlock()
 
 	// Perform an immediate initial scan before signaling Start() ready.
 	t.scanAndOpenVendorDevice(rl)
 	readyCh <- struct{}{}
 
-	// Adaptive backoff when disconnected: 0.5s -> 1.0s -> 1.5s -> 2.0s (near-0% idle CPU).
-	// When connected, CFRunLoopRunInMode dispatches HID callbacks immediately (0ms latency).
+	// Adaptive backoff when disconnected: 500ms -> 1s -> 1.5s -> 2s via Go timer + stopCh.
+	// Never call CFRunLoopRunInMode on an empty background RunLoop (returns immediately & spins 100% CPU).
 	const (
-		minBackoffSec = 0.5
-		maxBackoffSec = 2.0
-		connectedSec  = 0.25
+		minBackoff   = 500 * time.Millisecond
+		maxBackoff   = 2 * time.Second
+		backoffStep  = 500 * time.Millisecond
+		connectedSec = 0.25
 	)
-	backoffSec := minBackoffSec
+	backoff := minBackoff
 	wasConnected := t.IsConnected()
 
 	for {
 		t.mu.Lock()
 		closed := t.closed
-		connected := t.device != 0
 		t.mu.Unlock()
 		if closed {
 			break
 		}
 
-		if connected {
+		if t.IsConnected() {
 			wasConnected = true
-			backoffSec = minBackoffSec
+			backoff = minBackoff
+			// Connected: RunLoop has the scheduled IOHIDDevice source, so CFRunLoopRunInMode
+			// genuinely blocks until HID report/removal callback or 250ms timeout.
 			api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, connectedSec, false)
 			continue
 		}
 
-		// If device just disconnected, reset backoff to 500ms for snappy cable reconnect.
 		if wasConnected {
 			wasConnected = false
-			backoffSec = minBackoffSec
+			backoff = minBackoff
 		}
 
-		// Sleep on CFRunLoop (wakes immediately on Close -> CFRunLoopStop) before next scan.
-		api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, backoffSec, false)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-stopCh:
+			timer.Stop()
+			goto teardown
+		case <-timer.C:
+		}
 
 		t.mu.Lock()
 		closed = t.closed
-		connected = t.device != 0
 		t.mu.Unlock()
 		if closed {
 			break
 		}
-		if !connected {
-			t.scanAndOpenVendorDevice(rl)
-			if !t.IsConnected() && backoffSec < maxBackoffSec {
-				backoffSec += 0.5
-				if backoffSec > maxBackoffSec {
-					backoffSec = maxBackoffSec
-				}
+
+		t.scanAndOpenVendorDevice(rl)
+		if !t.IsConnected() && backoff < maxBackoff {
+			backoff += backoffStep
+			if backoff > maxBackoff {
+				backoff = maxBackoff
 			}
 		}
 	}
 
-	// Tear down cleanly on the same CFRunLoop thread.
+teardown:
+	// Tear down any open device cleanly on the same CFRunLoop thread, serialized against SendReport.
+	t.closeDeviceLocked(rl)
+
 	t.mu.Lock()
+	t.runLoop = 0
+	t.mu.Unlock()
+}
+
+func (t *IOKitTransport) closeDeviceLocked(rl uintptr) {
+	t.ioMu.Lock()
 	dev := t.device
 	t.device = 0
-	t.runLoop = 0
+	api := t.api
 	buf := t.reportBuf
-	t.mu.Unlock()
-
-	if dev != 0 {
+	if dev != 0 && api != nil {
 		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, 0, 0, 0)
 		api.ioHIDDeviceRegisterRemovalCallback(dev, 0, 0)
-		api.ioHIDDeviceUnscheduleFromRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
+		if rl != 0 {
+			api.ioHIDDeviceUnscheduleFromRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
+		}
 		api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
 		api.cfRelease(dev)
 	}
+	t.ioMu.Unlock()
 }
 
 func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
+	t.scanCount.Add(1)
 	api := t.api
 	className := append([]byte("IOHIDDevice"), 0)
 	matching := api.ioServiceMatching(&className[0])
@@ -471,10 +581,17 @@ func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
 	}
 	var iter uint32
 	if api.ioServiceGetMatchingServices(0, matching, &iter) != kIOReturnSuccess {
+		if iter != 0 {
+			api.ioObjectRelease(iter)
+		}
+		return
+	}
+	if iter == 0 {
 		return
 	}
 	defer api.ioObjectRelease(iter)
 
+	var lastOpenErr error
 	for {
 		svc := api.ioIteratorNext(iter)
 		if svc == 0 {
@@ -497,64 +614,72 @@ func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
 		ret := api.ioHIDDeviceOpen(dev, kIOHIDOptionsTypeNone)
 		if ret != kIOReturnSuccess {
 			api.cfRelease(dev)
-			var err error
 			switch ret {
 			case kIOReturnNotPermitted:
-				err = fmt.Errorf("IOHIDDeviceOpen permission denied (0x%08x): grant Input Monitoring", uint32(ret))
+				lastOpenErr = fmt.Errorf("IOHIDDeviceOpen permission denied (0x%08x): grant Input Monitoring", uint32(ret))
 			case kIOReturnExclusiveAccess:
-				err = fmt.Errorf("IOHIDDeviceOpen exclusive access conflict (0x%08x): quit Ulanzi Studio or another AU05 driver", uint32(ret))
+				lastOpenErr = fmt.Errorf("IOHIDDeviceOpen exclusive access conflict (0x%08x): quit Ulanzi Studio or another AU05 driver", uint32(ret))
 			default:
-				err = fmt.Errorf("IOHIDDeviceOpen failed: 0x%08x", uint32(ret))
+				lastOpenErr = fmt.Errorf("IOHIDDeviceOpen failed: 0x%08x", uint32(ret))
 			}
-			t.mu.Lock()
-			changed := t.lastErr != err.Error()
-			t.lastErr = err.Error()
-			cb := t.onConn
-			t.mu.Unlock()
-			if changed && cb != nil {
-				cb(false, err)
-			}
-			return
+			// Continue scanning remaining HID interfaces instead of aborting on first open error.
+			continue
 		}
 
 		t.mu.Lock()
-		if t.closed {
-			t.mu.Unlock()
+		closed := t.closed
+		buf := t.reportBuf
+		ctxID := t.ctxID
+		if !closed {
+			t.lastErr = ""
+		}
+		t.mu.Unlock()
+
+		if closed {
 			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
 			api.cfRelease(dev)
 			return
 		}
-		t.device = dev
-		t.lastErr = ""
-		buf := t.reportBuf
-		ctxID := t.ctxID
-		cb := t.onConn
-		t.mu.Unlock()
 
+		t.ioMu.Lock()
+		t.device = dev
 		api.ioHIDDeviceScheduleWithRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
 		api.ioHIDDeviceRegisterRemovalCallback(dev, cbDeviceRemoved, ctxID)
 		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, ReportSize, cbInputReport, ctxID)
+		t.ioMu.Unlock()
 
-		if cb != nil {
-			cb(true, nil)
-		}
+		t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: true})
 		return
+	}
+
+	if lastOpenErr != nil {
+		t.mu.Lock()
+		changed := t.lastErr != lastOpenErr.Error()
+		t.lastErr = lastOpenErr.Error()
+		t.mu.Unlock()
+		if changed {
+			t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: false, err: lastOpenErr})
+		}
 	}
 }
 
 func (t *IOKitTransport) handleRemoved(device uintptr) {
+	if device == 0 {
+		return
+	}
+
 	t.mu.Lock()
-	if t.device != device || device == 0 {
-		t.mu.Unlock()
+	rl := t.runLoop
+	buf := t.reportBuf
+	t.mu.Unlock()
+
+	t.ioMu.Lock()
+	if t.device != device {
+		t.ioMu.Unlock()
 		return
 	}
 	api := t.api
-	buf := t.reportBuf
-	rl := t.runLoop
 	t.device = 0
-	cb := t.onConn
-	t.mu.Unlock()
-
 	api.ioHIDDeviceRegisterInputReportCallback(device, buf, 0, 0, 0)
 	api.ioHIDDeviceRegisterRemovalCallback(device, 0, 0)
 	if rl != 0 {
@@ -562,14 +687,17 @@ func (t *IOKitTransport) handleRemoved(device uintptr) {
 	}
 	api.ioHIDDeviceClose(device, kIOHIDOptionsTypeNone)
 	api.cfRelease(device)
+	t.ioMu.Unlock()
 
-	if cb != nil {
-		cb(false, nil)
-	}
+	t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: false})
 }
 
 func (t *IOKitTransport) handleInputReport(result int32, reportID uint32, reportPtr uintptr, reportLen int64) {
 	if result != kIOReturnSuccess || reportPtr == 0 || reportLen <= 0 {
+		return
+	}
+	// Filter out non-vendor report IDs (only 0x55 or unnumbered 0 allowed).
+	if reportID != 0 && reportID != uint32(VendorReportID) {
 		return
 	}
 	if reportLen > 256 {
@@ -588,33 +716,28 @@ func (t *IOKitTransport) handleInputReport(result int32, reportID uint32, report
 		cp = prefixed
 	}
 
-	t.mu.Lock()
-	cb := t.onReport
-	t.mu.Unlock()
-	if cb != nil {
-		cb(cp)
-	}
+	t.enqueueEvent(hidDispatchEvent{kind: hidEventReport, report: cp})
 }
 
 func (t *IOKitTransport) SendReport(report [ReportSize]byte) error {
-	t.mu.Lock()
+	t.ioMu.RLock()
 	dev := t.device
 	api := t.api
-	t.mu.Unlock()
-
 	if dev == 0 || api == nil {
+		t.ioMu.RUnlock()
 		return errors.New("au05 iokit device not connected")
 	}
 	// Per MrCroxx/olanzi (vibekey.py): pass Report ID 0x55 AND the 64-byte wire buffer
-	// starting with 0x55 ([0x55] + ciphertext[:63]).
+	// starting with 0x55 ([0x55] + ciphertext[:63]). Pass &report[0] as *byte (Rule 4 safe).
 	ret := api.ioHIDDeviceSetReport(
 		dev,
 		kIOHIDReportTypeOutput,
 		int64(VendorReportID),
-		uintptr(unsafe.Pointer(&report[0])),
+		&report[0],
 		int64(len(report)),
 	)
-	runtime.KeepAlive(&report)
+	t.ioMu.RUnlock()
+
 	if ret != kIOReturnSuccess {
 		if ret == kIOReturnNotPermitted {
 			return fmt.Errorf("IOHIDDeviceSetReport permission denied (0x%08x)", uint32(ret))
@@ -625,29 +748,36 @@ func (t *IOKitTransport) SendReport(report [ReportSize]byte) error {
 }
 
 func (t *IOKitTransport) IsConnected() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.device != 0
+	t.ioMu.RLock()
+	connected := t.device != 0
+	t.ioMu.RUnlock()
+	return connected
 }
 
 func (t *IOKitTransport) Close() error {
 	t.mu.Lock()
-	if t.closed {
+	if t.closed || !t.started {
+		t.closed = true
 		t.mu.Unlock()
 		return nil
 	}
 	t.closed = true
 	rl := t.runLoop
 	api := t.api
+	stopCh := t.stopCh
 	done := t.doneCh
+	dispatchCh := t.dispatchCh
+	t.dispatchCh = nil
 	ctxID := t.ctxID
-	buf := t.reportBuf
-	t.reportBuf = 0
 	t.mu.Unlock()
 
+	if stopCh != nil {
+		close(stopCh)
+	}
 	if rl != 0 && api != nil {
 		api.cfRunLoopStop(rl)
 	}
+	// Wait for runLoopWorker teardown FIRST while t.reportBuf is still valid.
 	if done != nil {
 		<-done
 	}
@@ -656,8 +786,19 @@ func (t *IOKitTransport) Close() error {
 	delete(hidRegistry, ctxID)
 	hidRegMu.Unlock()
 
+	// Free libc report buffer strictly AFTER runLoopWorker has stopped and unregistered callbacks.
+	t.mu.Lock()
+	buf := t.reportBuf
+	t.reportBuf = 0
+	t.started = false
+	t.mu.Unlock()
 	if buf != 0 && api != nil {
 		api.free(buf)
+	}
+
+	// Now that runLoopWorker has exited, no further sends to dispatchCh can occur.
+	if dispatchCh != nil {
+		close(dispatchCh)
 	}
 	return nil
 }

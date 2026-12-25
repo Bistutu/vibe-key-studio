@@ -7,7 +7,7 @@ import {
 } from "../mygo";
 import {
   ACTION_BY_ID,
-  STATUS_META,
+  getStatusMeta,
   type ActionID,
   type ActivityEntry,
   type AgentStatus,
@@ -49,6 +49,8 @@ export interface StudioBridge {
   saveCustomProfile(profile: CustomProfileInput): Promise<StudioState>;
   deleteCustomProfile(targetId: string): Promise<StudioState>;
   installHook(targetId: string): Promise<StudioState>;
+  uninstallHook(targetId: string): Promise<StudioState>;
+  clearActivities(): Promise<StudioState>;
   runSelfCheck(): Promise<SelfCheckReport>;
   exportConfig(): Promise<string>;
   importConfig(rawJson: string): Promise<StudioState>;
@@ -79,12 +81,51 @@ const GESTURE_LABELS: Record<GestureKind, string> = {
   rotate_ccw: "逆时针旋转",
 };
 
+const RESERVED_BUILTIN_IDS = new Set([
+  "antigravity",
+  "codex",
+  "claude-desktop",
+  "t3-code",
+  "claude-code",
+  "cursor",
+  "windsurf",
+  "zed",
+  "opencode",
+]);
+
 function cloneState(state: StudioState): StudioState {
   return JSON.parse(JSON.stringify(state)) as StudioState;
 }
 
 function makeActivityId(): string {
   return `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function normalizeProfileSlug(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  let out = "";
+  let prevDash = false;
+  for (const ch of s) {
+    if ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch === "_") {
+      out += ch;
+      prevDash = false;
+    } else if (ch === "-" || ch === " " || ch === "." || ch === "/") {
+      if (out.length > 0 && !prevDash) {
+        out += "-";
+        prevDash = true;
+      }
+    }
+  }
+  return out.replace(/^-+|-+$/g, "").slice(0, 64);
+}
+
+function deterministicSlugFallback(seed: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `custom-${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
 /**
@@ -182,6 +223,14 @@ class MyGoBridge implements StudioBridge {
     return (await StudioService.installHook(targetId)) as unknown as StudioState;
   }
 
+  async uninstallHook(targetId: string): Promise<StudioState> {
+    return (await StudioService.uninstallHook(targetId)) as unknown as StudioState;
+  }
+
+  async clearActivities(): Promise<StudioState> {
+    return (await StudioService.clearActivities()) as unknown as StudioState;
+  }
+
   async requestAccessibility(): Promise<StudioState> {
     return (await StudioService.requestAccessibility()) as unknown as StudioState;
   }
@@ -228,7 +277,21 @@ class HttpBridge implements StudioBridge {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
-      throw new Error(`HTTP bridge ${path} failed (${res.status})`);
+      let detail = "";
+      try {
+        const text = await res.text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: string; message?: string };
+            detail = parsed.error || parsed.message || text.trim();
+          } catch {
+            detail = text.trim();
+          }
+        }
+      } catch {
+        // ignore body read error
+      }
+      throw new Error(detail || `请求失败 (${res.status})`);
     }
     if (res.status === 204) {
       return undefined as T;
@@ -300,6 +363,12 @@ class HttpBridge implements StudioBridge {
   installHook(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/hooks/install", { targetId });
   }
+  uninstallHook(targetId: string): Promise<StudioState> {
+    return this.request<StudioState>("/api/hooks/uninstall", { targetId });
+  }
+  clearActivities(): Promise<StudioState> {
+    return this.request<StudioState>("/api/activities/clear", {});
+  }
   requestAccessibility(): Promise<StudioState> {
     return this.request<StudioState>("/api/permissions/accessibility", {});
   }
@@ -320,26 +389,82 @@ class HttpBridge implements StudioBridge {
   }
 
   onStateUpdated(handler: (state: StudioState) => void): () => void {
-    const es = new EventSource(`${this.baseUrl}/api/events`);
-    const listener = (ev: MessageEvent) => {
+    let closed = false;
+    let es: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 500;
+    let needsResync = false;
+
+    const handleEvent = (ev: MessageEvent) => {
       try {
         handler(JSON.parse(ev.data) as StudioState);
       } catch {
         // ignore malformed SSE event
       }
     };
-    es.addEventListener("stateUpdated", listener);
-    return () => {
-      es.removeEventListener("stateUpdated", listener);
+
+    const cleanupSource = () => {
+      if (!es) return;
+      es.removeEventListener("stateUpdated", handleEvent);
+      es.onopen = null;
+      es.onerror = null;
       es.close();
+      es = null;
+    };
+
+    const scheduleReconnect = () => {
+      if (closed || retryTimer !== null) return;
+      const delay = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 10000);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!closed) connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      cleanupSource();
+      if (closed) return;
+      const source = new EventSource(`${this.baseUrl}/api/events`);
+      es = source;
+      source.addEventListener("stateUpdated", handleEvent);
+      source.onopen = () => {
+        backoffMs = 500;
+        if (needsResync) {
+          needsResync = false;
+          this.getState()
+            .then((st) => {
+              if (!closed) handler(st);
+            })
+            .catch(() => {
+              // ignore transient resync error; SSE will deliver next snapshot
+            });
+        }
+      };
+      source.onerror = () => {
+        needsResync = true;
+        cleanupSource();
+        scheduleReconnect();
+      };
+    };
+
+    connect();
+
+    return () => {
+      closed = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      cleanupSource();
     };
   }
 }
 
 /**
- * Rich deterministic MockBridge for standalone Vite development and Playwright
- * visual + functional acceptance tests. Implements real context-smart action
- * resolution, layer cycling, target routing, custom profile CRUD, hook install,
+ * Rich deterministic MockBridge for standalone Vite development and unit testing.
+ * Mirrors Go StudioService ConfigBundle format, NormalizeProfileID, context-smart
+ * action resolution, layer cycling, target routing, custom profile CRUD, hook install,
  * and hardware settings mutation.
  */
 class MockBridge implements StudioBridge {
@@ -474,14 +599,34 @@ class MockBridge implements StudioBridge {
   }
 
   async exportConfig(): Promise<string> {
+    const customProfiles = this.state.targets
+      .filter((t) => t.kind === "custom")
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        accentColor: t.accentColor,
+        match: {
+          bundleIds: t.bundleIds,
+          processNames: t.processNames,
+        },
+        actions: t.actions,
+      }));
     return JSON.stringify(
       {
         version: 1,
-        theme: this.state.theme,
-        reducedMotion: this.state.reducedMotion,
-        showHud: this.state.showHud,
-        ptt: this.state.ptt,
-        layers: this.state.layers,
+        exportedAt: new Date().toISOString(),
+        config: {
+          version: 1,
+          theme: this.state.theme,
+          reducedMotion: this.state.reducedMotion,
+          showHud: this.state.showHud,
+          onboardingDismissed: this.state.onboardingDismissed,
+          routingMode: this.state.routingMode,
+          activeLayer: this.state.activeLayer,
+          ptt: this.state.ptt,
+          layers: this.state.layers,
+        },
+        profiles: customProfiles,
       },
       null,
       2
@@ -489,12 +634,50 @@ class MockBridge implements StudioBridge {
   }
 
   async importConfig(rawJson: string): Promise<StudioState> {
-    const parsed = JSON.parse(rawJson) as Partial<StudioState>;
-    if (parsed.theme) this.state.theme = parsed.theme;
-    if (typeof parsed.reducedMotion === "boolean") this.state.reducedMotion = parsed.reducedMotion;
-    if (typeof parsed.showHud === "boolean") this.state.showHud = parsed.showHud;
-    if (parsed.ptt) this.state.ptt = parsed.ptt;
-    if (Array.isArray(parsed.layers) && parsed.layers.length > 0) this.state.layers = parsed.layers;
+    const parsed = JSON.parse(rawJson) as {
+      config?: Partial<StudioState>;
+      profiles?: Array<{
+        id?: string;
+        name: string;
+        accentColor?: string;
+        match?: { bundleIds?: string[]; processNames?: string[] };
+        bundleIds?: string[];
+        processNames?: string[];
+        actions?: TargetSummary["actions"];
+      }>;
+      theme?: ThemeMode;
+      reducedMotion?: boolean;
+      showHud?: boolean;
+      onboardingDismissed?: boolean;
+      routingMode?: RoutingMode;
+      activeLayer?: number;
+      ptt?: PTTConfig;
+      layers?: LayerConfig[];
+    };
+    const cfg = parsed.config ?? parsed;
+    if (cfg.theme) this.state.theme = cfg.theme;
+    if (typeof cfg.reducedMotion === "boolean") this.state.reducedMotion = cfg.reducedMotion;
+    if (typeof cfg.showHud === "boolean") this.state.showHud = cfg.showHud;
+    if (typeof cfg.onboardingDismissed === "boolean") this.state.onboardingDismissed = cfg.onboardingDismissed;
+    if (cfg.routingMode) this.state.routingMode = cfg.routingMode;
+    if (typeof cfg.activeLayer === "number") this.state.activeLayer = cfg.activeLayer;
+    if (cfg.ptt) this.state.ptt = cfg.ptt;
+    if (Array.isArray(cfg.layers) && cfg.layers.length > 0) this.state.layers = cfg.layers;
+
+    if (Array.isArray(parsed.profiles)) {
+      this.state.targets = this.state.targets.filter((t) => t.kind === "builtin");
+      for (const p of parsed.profiles) {
+        if (!p.name) continue;
+        await this.saveCustomProfile({
+          id: p.id,
+          name: p.name,
+          accentColor: p.accentColor || "#324e78",
+          bundleIds: p.match?.bundleIds ?? p.bundleIds ?? [],
+          processNames: p.match?.processNames ?? p.processNames ?? [p.name],
+          actions: p.actions ?? {},
+        });
+      }
+    }
     return this.emit();
   }
 
@@ -607,6 +790,17 @@ class MockBridge implements StudioBridge {
       return this.setActiveTarget(nextTarget.id, this.state.routingMode === "locked");
     }
 
+    if (actionId === "prev_target") {
+      const currentIdx = this.state.targets.findIndex((t) => t.id === this.state.activeTargetId);
+      const prevIdx = (currentIdx - 1 + this.state.targets.length) % this.state.targets.length;
+      return this.setActiveTarget(this.state.targets[prevIdx].id, this.state.routingMode === "locked");
+    }
+
+    if (actionId === "lock_target") {
+      const target = this.getTarget(targetOverride ?? this.state.activeTargetId);
+      return this.setActiveTarget(target.id, true);
+    }
+
     const target = this.getTarget(targetOverride ?? this.state.activeTargetId);
     if (targetOverride) {
       this.state.activeTargetId = target.id;
@@ -676,10 +870,11 @@ class MockBridge implements StudioBridge {
 
   async simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState> {
     const target = this.getTarget(targetId);
+    const meta = getStatusMeta(status);
     target.status = status;
     target.running = status !== "offline";
     target.statusSource = "hook";
-    target.statusDetail = detail || `模拟状态: ${STATUS_META[status].label}`;
+    target.statusDetail = detail || `模拟状态: ${meta.label}`;
     target.updatedAt = new Date().toISOString();
 
     const hook = this.state.hooks.find((h) => h.targetId === target.id);
@@ -695,7 +890,7 @@ class MockBridge implements StudioBridge {
       targetId: target.id,
       targetName: target.name,
       actionId: "custom",
-      actionLabel: `状态变更 -> ${STATUS_META[status].label}`,
+      actionLabel: `状态变更 -> ${meta.label}`,
       ok: status !== "error",
       message: target.statusDetail,
     });
@@ -703,19 +898,21 @@ class MockBridge implements StudioBridge {
   }
 
   async saveCustomProfile(profile: CustomProfileInput): Promise<StudioState> {
+    const rawSlug = profile.id?.trim() || profile.name.trim();
     const slug =
-      profile.id?.trim() ||
-      `custom-${profile.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "") || Date.now()}`;
+      normalizeProfileSlug(rawSlug) ||
+      normalizeProfileSlug(profile.bundleIds[0] ?? "") ||
+      deterministicSlugFallback(profile.name.trim() || String(Date.now()));
+    if (RESERVED_BUILTIN_IDS.has(slug)) {
+      throw new Error(`不能覆盖内置应用 ID: ${slug}`);
+    }
     const existingIdx = this.state.targets.findIndex((t) => t.id === slug);
     const now = new Date().toISOString();
     const record: TargetSummary = {
       id: slug,
       name: profile.name.trim(),
       kind: "custom",
-      accentColor: profile.accentColor || "#8b5cf6",
+      accentColor: profile.accentColor || "#324e78",
       bundleIds: profile.bundleIds.filter(Boolean),
       processNames: profile.processNames.filter(Boolean),
       running: false,
@@ -723,7 +920,7 @@ class MockBridge implements StudioBridge {
       statusDetail: "自定义应用配置已就绪",
       statusSource: "custom",
       updatedAt: now,
-      capabilities: { hooks: true, localApi: false, builtinDictation: false, nativeApprove: false },
+      capabilities: { hooks: true, localApi: false, builtinDictation: false, nativeApprove: false, customEditable: true },
       actions: profile.actions,
     };
     if (existingIdx >= 0) {
@@ -775,6 +972,31 @@ class MockBridge implements StudioBridge {
     return this.emit();
   }
 
+  async uninstallHook(targetId: string): Promise<StudioState> {
+    const hook = this.state.hooks.find((h) => h.targetId === targetId);
+    if (hook) {
+      hook.installed = false;
+      this.pushActivity({
+        source: "ui",
+        control: "Hook 安装器",
+        gesture: "卸载",
+        layerIndex: this.state.activeLayer,
+        targetId: hook.targetId,
+        targetName: hook.name,
+        actionId: "custom",
+        actionLabel: `已卸载 ${hook.name} Hook`,
+        ok: true,
+        message: `已从 ${hook.configPath} 移除同步配置`,
+      });
+    }
+    return this.emit();
+  }
+
+  async clearActivities(): Promise<StudioState> {
+    this.state.activities = [];
+    return this.emit();
+  }
+
   async requestAccessibility(): Promise<StudioState> {
     this.state.permissions.accessibility = true;
     this.state.permissions.details = "辅助功能与输入监控权限均已就绪，全部按键、滚轮与窗口控制可用。";
@@ -794,7 +1016,10 @@ class MockBridge implements StudioBridge {
   }
 
   async updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
-    this.state.device.settings = { ...settings };
+    this.state.device.settings = {
+      ...settings,
+      micNoiseReduction: Math.max(0, Math.min(2, settings.micNoiseReduction)),
+    };
     return this.emit();
   }
 

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Common errors returned by Executor implementations.
@@ -16,7 +17,39 @@ var (
 	ErrUnsupportedPlatform   = errors.New("macOS automation is only supported on darwin")
 	ErrInvalidShortcut       = errors.New("invalid keyboard shortcut")
 	ErrInputSourceNotFound   = errors.New("macOS input source not found")
+	ErrActivateTimeout       = errors.New("timed out waiting for target app to become frontmost")
 )
+
+var (
+	headlessMode          atomic.Bool
+	mainThreadDispatchMu  sync.RWMutex
+	mainThreadDispatchFn  func(func())
+)
+
+// SetHeadlessMode disables AppKit NSWorkspace caching (which requires a running main NSRunLoop)
+// so headless CLI daemons (--headless-bridge, cmd/real-check) always observe fresh frontmost/running apps.
+func SetHeadlessMode(headless bool) {
+	headlessMode.Store(headless)
+}
+
+// IsHeadlessMode reports whether headless mode is enabled.
+func IsHeadlessMode() bool {
+	return headlessMode.Load()
+}
+
+// SetMainThreadDispatcher registers an optional synchronous main-thread marshal hook
+// (used in AppKit GUI mode to satisfy Carbon HIToolbox TIS main-thread requirements).
+func SetMainThreadDispatcher(fn func(func())) {
+	mainThreadDispatchMu.Lock()
+	mainThreadDispatchFn = fn
+	mainThreadDispatchMu.Unlock()
+}
+
+func getMainThreadDispatcher() func(func()) {
+	mainThreadDispatchMu.RLock()
+	defer mainThreadDispatchMu.RUnlock()
+	return mainThreadDispatchFn
+}
 
 // CoreGraphics CGEventFlags modifier masks and device-specific left/right masks (IOLLEvent.h).
 const (
@@ -106,11 +139,12 @@ type Executor interface {
 
 // Shortcut is a normalized macOS virtual keycode + modifier flag combination.
 type Shortcut struct {
-	KeyCode     uint16
-	Flags       uint64
-	IsDoubleTap bool
-	KeyName     string
-	Modifiers   []string
+	KeyCode        uint16
+	Flags          uint64
+	IsDoubleTap    bool
+	IsSoloModifier bool
+	KeyName        string
+	Modifiers      []string
 }
 
 // HoldSpec describes a holdable trigger key for Push-to-Talk (either a solo modifier key
@@ -219,14 +253,17 @@ var keyCodes = map[string]uint16{
 
 // Known terminal macOS bundle IDs where activating the window already focuses the CLI prompt.
 var terminalBundleIDs = map[string]bool{
-	"com.googlecode.iterm2":      true,
-	"com.apple.terminal":         true,
-	"com.mitchellh.ghostty":      true,
-	"dev.warp.warp-stable":       true,
-	"org.tabby":                  true,
-	"net.kovidgoyal.kitty":       true,
-	"com.github.wez.wezterm":     true,
-	"io.alacritty":               true,
+	"com.googlecode.iterm2":  true,
+	"com.apple.terminal":     true,
+	"com.mitchellh.ghostty":  true,
+	"dev.warp.warp-stable":   true,
+	"dev.warp.warp-preview":  true,
+	"org.tabby":              true,
+	"net.kovidgoyal.kitty":   true,
+	"com.github.wez.wezterm": true,
+	"org.alacritty":          true,
+	"io.alacritty":           true,
+	"co.zeit.hyper":          true,
 }
 
 // IsTerminalBundleID reports whether bundleID belongs to a known macOS terminal emulator.
@@ -236,7 +273,21 @@ func IsTerminalBundleID(bundleID string) bool {
 
 // NormalizeKeyName canonicalizes modifier and key aliases (e.g. "⌘" -> "cmd", "right_option" -> "right_opt").
 func NormalizeKeyName(raw string) string {
-	k := strings.ToLower(strings.TrimSpace(raw))
+	if raw == " " {
+		return "space"
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	// Preserve literal punctuation keys before replacing "-" with "_".
+	switch trimmed {
+	case "-":
+		return "-"
+	case "+":
+		return "="
+	}
+	k := strings.ToLower(trimmed)
 	k = strings.ReplaceAll(k, "-", "_")
 	k = strings.ReplaceAll(k, " ", "_")
 	switch k {
@@ -272,14 +323,8 @@ func NormalizeKeyName(raw string) string {
 		return "escape"
 	case "⇥":
 		return "tab"
-	case "spacebar", "":
-		if raw == " " {
-			return "space"
-		}
-		if k == "spacebar" {
-			return "space"
-		}
-		return ""
+	case "spacebar":
+		return "space"
 	case "delete", "del", "bksp", "⌫":
 		return "backspace"
 	case "fwddelete", "⌦":
@@ -308,11 +353,8 @@ func NormalizeKeyName(raw string) string {
 		return "\\"
 	case "backtick", "grave":
 		return "`"
-	case "minus", "dash", "_":
-		if raw == "-" || k == "minus" || k == "dash" {
-			return "-"
-		}
-		return k
+	case "minus", "dash":
+		return "-"
 	case "equal", "equals", "plus":
 		return "="
 	case "lbracket", "bracketleft":
@@ -328,27 +370,47 @@ func NormalizeKeyName(raw string) string {
 	}
 }
 
-// expandKeyTokens splits combined strings like "cmd+shift+p" while keeping literal "+".
+// expandKeyTokens splits combined strings like "cmd+shift+p", "cmd++", "cmd + -", and "cmd+ " cleanly.
 func expandKeyTokens(keys []string) []string {
 	var out []string
 	for _, token := range keys {
+		if token == " " {
+			out = append(out, "space")
+			continue
+		}
 		trimmed := strings.TrimSpace(token)
 		if trimmed == "" {
-			if token == " " {
-				out = append(out, "space")
-			}
 			continue
 		}
 		if trimmed == "+" {
 			out = append(out, "=")
 			continue
 		}
-		if strings.Contains(trimmed, "+") {
-			parts := strings.Split(trimmed, "+")
+		if strings.Contains(token, "+") {
+			// Handle trailing literal "+" (e.g. "cmd++" or "cmd + +").
+			hasTrailingPlus := strings.HasSuffix(trimmed, "++") || strings.HasSuffix(trimmed, "+ +")
+			hasTrailingSpace := strings.HasSuffix(token, "+ ") && !strings.HasSuffix(trimmed, "+")
+			work := token
+			if hasTrailingPlus {
+				if strings.HasSuffix(trimmed, "+ +") {
+					work = strings.TrimSuffix(trimmed, "+")
+				} else {
+					work = strings.TrimSuffix(trimmed, "+")
+				}
+			} else if hasTrailingSpace {
+				work = strings.TrimSuffix(token, " ")
+			}
+
+			parts := strings.Split(work, "+")
 			for _, p := range parts {
 				if np := NormalizeKeyName(p); np != "" {
 					out = append(out, np)
 				}
+			}
+			if hasTrailingPlus {
+				out = append(out, "=")
+			} else if hasTrailingSpace {
+				out = append(out, "space")
 			}
 			continue
 		}
@@ -360,7 +422,7 @@ func expandKeyTokens(keys []string) []string {
 }
 
 // ParseHoldKey parses a Push-to-Talk trigger key spec (solo modifier like ["right_opt"] or
-// a standard key/combo like ["ctrl", "opt", "space"] / ["f18"]).
+// a standard key/combo like ["ctrl", "opt", "space"] / ["f18"]). Double-tap specs are rejected.
 func ParseHoldKey(keys []string) (HoldSpec, error) {
 	tokens := expandKeyTokens(keys)
 	if len(tokens) == 0 {
@@ -376,14 +438,20 @@ func ParseHoldKey(keys []string) (HoldSpec, error) {
 			}, nil
 		}
 	}
+	if len(tokens) == 2 && tokens[0] == tokens[1] {
+		return HoldSpec{}, fmt.Errorf("%w: double-tap %v is not a holdable PTT key", ErrInvalidShortcut, keys)
+	}
 	sc, err := ParseShortcut(tokens)
 	if err != nil {
 		return HoldSpec{}, err
 	}
+	if sc.IsDoubleTap {
+		return HoldSpec{}, fmt.Errorf("%w: double-tap %v is not a holdable PTT key", ErrInvalidShortcut, keys)
+	}
 	return HoldSpec{
 		KeyCode:        sc.KeyCode,
 		Flags:          sc.Flags,
-		IsSoloModifier: false,
+		IsSoloModifier: sc.IsSoloModifier,
 		KeyName:        sc.KeyName,
 	}, nil
 }
@@ -398,18 +466,19 @@ func ParseShortcut(keys []string) (Shortcut, error) {
 	// Special double-tap detection (e.g. ["fn", "fn"], ["escape", "escape"], ["opt", "opt"]).
 	if len(tokens) == 2 && tokens[0] == tokens[1] {
 		tok := tokens[0]
+		if mod, ok := soloModifiers[tok]; ok {
+			return Shortcut{
+				KeyCode:        mod.keyCode,
+				Flags:          mod.flags,
+				IsDoubleTap:    true,
+				IsSoloModifier: true,
+				KeyName:        tok,
+			}, nil
+		}
 		if code, ok := keyCodes[tok]; ok {
 			return Shortcut{
 				KeyCode:     code,
 				Flags:       modifierFlags[tok],
-				IsDoubleTap: true,
-				KeyName:     tok,
-			}, nil
-		}
-		if mod, ok := soloModifiers[tok]; ok {
-			return Shortcut{
-				KeyCode:     mod.keyCode,
-				Flags:       mod.flags,
 				IsDoubleTap: true,
 				KeyName:     tok,
 			}, nil
@@ -426,9 +495,12 @@ func ParseShortcut(keys []string) (Shortcut, error) {
 		if mask, isMod := modifierFlags[tok]; isMod {
 			// Allow "fn" as the sole/final key if no other non-modifier key exists.
 			if isLast && mainKey == "" && tok == "fn" {
-				mainKey = "fn"
-				flags |= FlagSecondaryFn
-				continue
+				return Shortcut{
+					KeyCode:        soloModifiers["fn"].keyCode,
+					Flags:          FlagSecondaryFn,
+					IsSoloModifier: true,
+					KeyName:        "fn",
+				}, nil
 			}
 			if !seenMod[tok] {
 				seenMod[tok] = true
@@ -599,6 +671,13 @@ func (m *MockExecutor) RequestAccessibility() error {
 
 func (m *MockExecutor) OpenSystemSettings(pane string) error {
 	return m.record("OpenSystemSettings", pane)
+}
+
+// SetFrontmost updates MockExecutor.Frontmost safely under m.mu for concurrent/-race tests.
+func (m *MockExecutor) SetFrontmost(app FrontmostApp) {
+	m.mu.Lock()
+	m.Frontmost = app
+	m.mu.Unlock()
 }
 
 func (m *MockExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {

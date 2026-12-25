@@ -68,8 +68,12 @@ export interface ActionSpec {
   args?: string[];
   method?: string;
   url?: string;
+  headers?: Record<string, string>;
+  body?: string;
   deltaY?: number;
   targetId?: string;
+  delayMs?: number;
+  steps?: ActionSpec[];
 }
 
 export interface KeySlotConfig {
@@ -111,6 +115,7 @@ export interface AdapterCaps {
   localApi: boolean;
   builtinDictation: boolean;
   nativeApprove: boolean;
+  customEditable?: boolean;
 }
 
 export interface TargetSummary {
@@ -141,7 +146,7 @@ export interface CustomProfileInput {
 export interface PermissionStatus {
   accessibility: boolean;
   inputMonitoring: boolean;
-  details: string;
+  details?: string;
 }
 
 export interface HookStatus {
@@ -157,7 +162,7 @@ export interface HookStatus {
 export interface HardwareSettings {
   standbySec: number;
   sleepSec: number;
-  micNoiseReduction: number; // 0 = off, 1 = low, 2 = medium, 3 = high
+  micNoiseReduction: number; // 0 = off, 1 = low, 2 = standard
   ledMode: LEDMode;
   ledBrightness: number; // 0..100
 }
@@ -198,7 +203,7 @@ export type KeyTone = "neutral" | "accent" | "success" | "warning" | "danger";
 
 export interface KeyPreview {
   label: string;
-  sublabel: string;
+  sublabel?: string;
   actionId: ActionID;
   tone: KeyTone;
 }
@@ -300,38 +305,45 @@ export const STATUS_META: Record<
 > = {
   running: {
     label: "运行中",
-    dotClass: "bg-sky-500 animate-pulse",
-    badgeClass: "border-sky-500/35 bg-sky-500/12 text-sky-600 dark:text-sky-300",
-    glowColor: "#38bdf8",
+    dotClass: "status-dot-doing",
+    badgeClass: "status-pill status-pill-doing",
+    glowColor: "#1d63b8",
   },
   waiting_approval: {
     label: "等待审批",
-    dotClass: "bg-amber-500 animate-ping",
-    badgeClass: "border-amber-500/45 bg-amber-500/15 text-amber-700 dark:text-amber-300",
-    glowColor: "#fbbf24",
+    dotClass: "status-dot-waiting",
+    badgeClass: "status-pill status-pill-waiting",
+    glowColor: "#c88a22",
   },
   done: {
     label: "已完成",
-    dotClass: "bg-emerald-500",
-    badgeClass: "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
-    glowColor: "#34d399",
+    dotClass: "status-dot-done",
+    badgeClass: "status-pill status-pill-done",
+    glowColor: "#26744c",
   },
   idle: {
     label: "空闲待命",
-    dotClass: "bg-zinc-400",
-    badgeClass: "border-zinc-500/25 bg-zinc-500/10 text-[var(--text-secondary)]",
-    glowColor: "#71717a",
+    dotClass: "status-dot-todo",
+    badgeClass: "status-pill status-pill-todo",
+    glowColor: "#7c8894",
   },
   error: {
     label: "运行异常",
-    dotClass: "bg-rose-500",
-    badgeClass: "border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-300",
-    glowColor: "#fb7185",
+    dotClass: "status-dot-blocked",
+    badgeClass: "status-pill status-pill-blocked",
+    glowColor: "#b54333",
   },
   offline: {
     label: "未运行",
-    dotClass: "bg-zinc-400/70",
-    badgeClass: "border-zinc-500/20 bg-zinc-500/8 text-[var(--text-muted)]",
-    glowColor: "#52525b",
+    dotClass: "status-dot-todo opacity-60",
+    badgeClass: "status-pill status-pill-todo",
+    glowColor: "#7c8894",
   },
 };
+
+export function getStatusMeta(status?: string) {
+  if (status && status in STATUS_META) {
+    return STATUS_META[status as AgentStatus];
+  }
+  return STATUS_META.idle;
+}

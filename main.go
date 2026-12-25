@@ -13,11 +13,16 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/egoist/mygo"
 	"vibe-key-studio/internal/app"
 	"vibe-key-studio/internal/config"
+	"vibe-key-studio/internal/macos"
 )
 
 //go:embed all:frontend/dist
@@ -28,8 +33,9 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	flag.Parse()
 
+	displayVer := strings.TrimPrefix(app.Version, "v")
 	if *showVersion {
-		fmt.Printf("Vibe Key Studio %s (%s)\n", app.Version, app.Commit)
+		fmt.Printf("Vibe Key Studio %s (%s)\n", displayVer, app.Commit)
 		return
 	}
 
@@ -43,16 +49,23 @@ func main() {
 		return
 	}
 
+	// Acquire single-instance lock BEFORE allocating config/ports/HID handles in GUI mode
+	// so secondary launches exit cleanly without touching active resources.
+	if *headlessBridge == "" && !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+
 	svc, err := app.NewStudioService(app.ServiceOptions{
-		Version:        app.Version,
+		Version:        displayVer,
 		EmitMyGoEvents: *headlessBridge == "",
 	})
 	if err != nil {
 		log.Fatalf("init studio service: %v", err)
 	}
 
-	// Headless HTTP+SSE Bridge mode (used for live full-stack Playwright E2E tests or CLI daemon mode).
+	// Headless HTTP+SSE Bridge mode (used for live full-stack E2E tests or CLI daemon mode).
 	if *headlessBridge != "" {
+		macos.SetHeadlessMode(true)
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 
@@ -75,23 +88,19 @@ func main() {
 	}
 
 	mygo.Bind(svc)
-
-	// Skip single-instance lock during `mygo generate` codegen runs so an
-	// already-running instance does not block TypeScript client generation.
-	if !isCodegen && !mygo.App.RequestSingleInstanceLock() {
-		return
-	}
-
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.OnWindowAllClosed(func() {})
 
 	var (
 		mainWin            *mygo.Window
 		trayIcon           *mygo.Tray
-		quitting           bool
+		quitting           atomic.Bool
 		appCtx             context.Context
 		appCancel          context.CancelFunc
 		releaseKeepRunning func()
+		trayStopOnce       sync.Once
+		trayStopCh         = make(chan struct{})
+		trayCh             = make(chan app.StudioState, 1)
 	)
 
 	applyMyGoTheme := func(theme string) {
@@ -111,8 +120,33 @@ func main() {
 		if mainWin == nil {
 			return
 		}
+		if mainWin.IsMinimized() {
+			mainWin.Restore()
+		}
 		mainWin.Show()
 		mainWin.Focus()
+	}
+
+	traySignature := func(st app.StudioState) string {
+		var b strings.Builder
+		b.WriteString(st.ActiveTargetID)
+		b.WriteByte('|')
+		for _, t := range st.Targets {
+			if t.ID == st.ActiveTargetID {
+				b.WriteString(t.Name)
+				b.WriteByte('|')
+				b.WriteString(string(t.Status))
+				break
+			}
+		}
+		b.WriteByte('|')
+		b.WriteString(string(st.RoutingMode))
+		fmt.Fprintf(&b, "|%d", st.ActiveLayer)
+		for _, l := range st.Layers {
+			b.WriteByte('|')
+			b.WriteString(l.Name)
+		}
+		return b.String()
 	}
 
 	buildTrayMenu := func(st app.StudioState) *mygo.Menu {
@@ -152,7 +186,7 @@ func main() {
 				Type:    mygo.MenuItemRadio,
 				Checked: st.ActiveLayer == idx,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					_, _ = svc.SetLayer(idx)
+					go func() { _, _ = svc.SetLayer(idx) }()
 				},
 			})
 		}
@@ -170,14 +204,14 @@ func main() {
 					if !autoFollow {
 						next = string(config.RoutingAutoFollow)
 					}
-					_, _ = svc.SetRoutingMode(next)
+					go func() { _, _ = svc.SetRoutingMode(next) }()
 				},
 			},
 			&mygo.MenuItem{
 				ID:    "safe-disconnect",
 				Label: "安全断开 AU05（归还离线预设）",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					_, _ = svc.SafeDisconnectDevice()
+					go func() { _, _ = svc.SafeDisconnectDevice() }()
 				},
 			},
 			mygo.Separator(),
@@ -194,7 +228,14 @@ func main() {
 	}
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		quitting = true
+		// Unregister main-thread dispatchers & tray/HUD callbacks FIRST so worker goroutines
+		// can never deadlock waiting on mygo.onMain while OnBeforeQuit runs on the AppKit main thread.
+		quitting.Store(true)
+		macos.SetMainThreadDispatcher(nil)
+		app.SetTraySyncCallback(svc, nil)
+		app.SetHUDFeedbackCallback(svc, nil)
+		trayStopOnce.Do(func() { close(trayStopCh) })
+
 		if releaseKeepRunning != nil {
 			releaseKeepRunning()
 			releaseKeepRunning = nil
@@ -207,10 +248,10 @@ func main() {
 	})
 
 	mygo.Power.OnSuspend(func() {
-		app.HandleSystemSleep(svc)
+		go app.HandleSystemSleep(svc)
 	})
 	mygo.Power.OnResume(func() {
-		app.HandleSystemWake(svc)
+		go app.HandleSystemWake(svc)
 	})
 
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
@@ -225,10 +266,8 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		appCtx, appCancel = context.WithCancel(context.Background())
+		macos.SetMainThreadDispatcher(mygo.RunOnMain)
 		releaseKeepRunning = mygo.Power.KeepRunning("Vibe Key Studio AU05 HID & Hook Server")
-		if err := app.StartService(svc, appCtx); err != nil {
-			log.Printf("studio service start warning: %v", err)
-		}
 
 		mainWin = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Vibe Key Studio",
@@ -237,48 +276,97 @@ func main() {
 			MinWidth:        940,
 			MinHeight:       640,
 			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			BackgroundColor: "light-dark(#f5f6f8, #0a0c12)",
+			BackgroundColor: "light-dark(#ffffff, #111419)",
 			StateKey:        "main",
 			URL:             "/",
 		})
 
 		mainWin.OnClose(func(e *mygo.CloseEvent) {
-			if !quitting {
+			if !quitting.Load() {
 				e.PreventDefault()
 				mainWin.Hide()
 			}
 		})
+
+		initialSnap := svc.GetSnapshot()
+		lastSig := traySignature(initialSnap)
 
 		var err error
 		trayIcon, err = mygo.NewTray(mygo.TrayOptions{
 			ID:             "vibe-key-studio-tray",
 			Icon:           makeTemplateTrayIcon(),
 			IconIsTemplate: true,
-			ToolTip:        fmt.Sprintf("Vibe Key Studio v%s · AU05", app.Version),
-			Menu:           buildTrayMenu(svc.GetSnapshot()),
+			ToolTip:        fmt.Sprintf("Vibe Key Studio v%s · AU05", displayVer),
+			Menu:           buildTrayMenu(initialSnap),
 		})
 		if err != nil {
 			log.Printf("tray init warning: %v", err)
 		}
 
+		// Dedicated serialized tray menu coalescer: diffs ONLY tray-visible fields and
+		// never blocks broadcastState() on the AppKit main thread.
+		go func() {
+			for {
+				select {
+				case <-trayStopCh:
+					return
+				case st := <-trayCh:
+					if quitting.Load() || trayIcon == nil {
+						return
+					}
+					sig := traySignature(st)
+					if sig == lastSig {
+						continue
+					}
+					lastSig = sig
+					trayIcon.SetMenu(buildTrayMenu(st))
+				}
+			}
+		}()
+
 		app.SetTraySyncCallback(svc, func(st app.StudioState) {
-			if trayIcon != nil {
-				trayIcon.SetMenu(buildTrayMenu(st))
+			if quitting.Load() {
+				return
+			}
+			select {
+			case trayCh <- st:
+			default:
+				select {
+				case <-trayCh:
+				default:
+				}
+				select {
+				case trayCh <- st:
+				default:
+				}
 			}
 		})
 
 		app.SetHUDFeedbackCallback(svc, func(title, body string) {
-			if mainWin != nil && !mainWin.IsVisible() && mygo.NotificationsSupported() {
-				go func() {
-					_ = mygo.NewNotification(mygo.NotificationOptions{
-						ID:     "vibe-key-hud",
-						Title:  title,
-						Body:   body,
-						Silent: true,
-					}).Show()
-				}()
+			if quitting.Load() || mainWin == nil || !mygo.NotificationsSupported() {
+				return
 			}
+			if mainWin.IsVisible() && !mainWin.IsMinimized() {
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = mygo.NewNotification(mygo.NotificationOptions{
+					ID:     "vibe-key-hud",
+					Title:  title,
+					Body:   body,
+					Silent: true,
+				}).ShowContext(ctx)
+			}()
 		})
+
+		// Start service off the AppKit main thread so window paints immediately.
+		go func() {
+			if err := app.StartService(svc, appCtx); err != nil {
+				log.Printf("studio service start warning: %v", err)
+			}
+		}()
 	})
 
 	if err := mygo.App.Run(); err != nil {
@@ -286,30 +374,57 @@ func main() {
 	}
 }
 
-// makeTemplateTrayIcon renders a crisp 18x18 monochrome template PNG representing
-// the 3-key + knob Vibe Key silhouette for the macOS menu bar.
+// makeTemplateTrayIcon renders a crisp 36x36 (2x Retina) monochrome template PNG
+// representing the slim vertical CNC-aluminum Ulanzi AU05 Vibe Key (top mic grille,
+// upper circular rotary knob, and 3 vertically stacked square keycaps).
 func makeTemplateTrayIcon() []byte {
-	img := image.NewNRGBA(image.Rect(0, 0, 18, 18))
+	const size = 36
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	ink := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
-	for x := 2; x <= 15; x++ {
-		img.SetNRGBA(x, 3, ink)
-		img.SetNRGBA(x, 14, ink)
-	}
-	for y := 4; y <= 13; y++ {
-		img.SetNRGBA(1, y, ink)
-		img.SetNRGBA(16, y, ink)
-	}
-	for _, cx := range []int{4, 7, 10} {
-		img.SetNRGBA(cx, 8, ink)
-		img.SetNRGBA(cx+1, 8, ink)
-		img.SetNRGBA(cx, 9, ink)
-		img.SetNRGBA(cx+1, 9, ink)
-	}
-	for y := 7; y <= 10; y++ {
-		for x := 13; x <= 14; x++ {
-			img.SetNRGBA(x, y, ink)
+
+	fillRect := func(x0, y0, x1, y1 int) {
+		for y := y0; y <= y1; y++ {
+			for x := x0; x <= x1; x++ {
+				if x >= 0 && x < size && y >= 0 && y < size {
+					img.SetNRGBA(x, y, ink)
+				}
+			}
 		}
 	}
+
+	// Outer vertical chassis outline (x: 10..25, y: 2..33, 2px stroke with rounded corners).
+	fillRect(12, 2, 23, 3)
+	fillRect(12, 32, 23, 33)
+	fillRect(10, 4, 11, 31)
+	fillRect(24, 4, 25, 31)
+	// Corner pixels.
+	fillRect(11, 3, 11, 3)
+	fillRect(24, 3, 24, 3)
+	fillRect(11, 32, 11, 32)
+	fillRect(24, 32, 24, 32)
+
+	// Top mic grille ticks (3 crisp vertical slots at y: 6..8).
+	fillRect(14, 6, 14, 7)
+	fillRect(17, 6, 18, 7)
+	fillRect(21, 6, 21, 7)
+
+	// Upper-middle circular rotary knob (center 17.5, 13.5, radius ~4.2).
+	for y := 9; y <= 18; y++ {
+		for x := 13; x <= 22; x++ {
+			dx := float64(x) - 17.5
+			dy := float64(y) - 13.5
+			distSq := dx*dx + dy*dy
+			if distSq >= 6.0 && distSq <= 19.0 {
+				img.SetNRGBA(x, y, ink)
+			}
+		}
+	}
+
+	// 3 vertically stacked square low-profile keycaps (y: 20..22, 24..26, 28..30).
+	fillRect(14, 20, 21, 22)
+	fillRect(14, 24, 21, 26)
+	fillRect(14, 28, 21, 30)
+
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()

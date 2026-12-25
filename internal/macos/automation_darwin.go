@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"structs"
 	"sync"
 	"time"
 	"unsafe"
@@ -38,25 +40,31 @@ const (
 	kAXValueTypeCGSize        uint32  = 2
 	dictationSymbolicHotkeyKey        = "164"
 
-	activatePollInterval   = 25 * time.Millisecond
-	activatePollTimeout    = 650 * time.Millisecond
-	activateFallbackAfter  = 225 * time.Millisecond
-	activateSettleDelay    = 60 * time.Millisecond
+	activatePollInterval  = 25 * time.Millisecond
+	activatePollTimeout   = 650 * time.Millisecond
+	activateFallbackAfter = 225 * time.Millisecond
+	activateSettleDelay   = 60 * time.Millisecond
 
-	nsAppActivateIgnoringOtherApps uintptr = 1 << 1 // NSApplicationActivateIgnoringOtherApps
+	nsAppActivateAllWindows        uintptr = 1 << 0 // NSApplicationActivateAllWindows
+	nsAppActivateIgnoringOtherApps uintptr = 1 << 1 // NSApplicationActivateIgnoringOtherApps (legacy)
 
-	axWalkMaxDepth  = 14
-	axWalkMaxNodes  = 400
-	axWalkDeadline  = 80 * time.Millisecond
-	axMinInputWidth = 160.0
+	axIPCTimeoutSec  float32 = 0.06
+	axWalkMaxDepth           = 14
+	axWalkMaxNodes           = 400
+	axWalkDeadline           = 80 * time.Millisecond
+	axMinInputWidth          = 160.0
+	maxManualAXCache         = 64
+	dictationCacheTTL        = 30 * time.Second
 )
 
 type cgPoint struct {
+	_ structs.HostLayout
 	X float64
 	Y float64
 }
 
 type cgSize struct {
+	_ structs.HostLayout
 	W float64
 	H float64
 }
@@ -66,75 +74,85 @@ type darwinAPIs struct {
 	initErr  error
 
 	// ApplicationServices / AXUIElement
-	axIsProcessTrusted            func() uint8
-	axIsProcessTrustedWithOptions func(options uintptr) uint8
-	kAXTrustedCheckOptionPrompt   uintptr // CFStringRef
-	axUIElementCreateSystemWide   func() uintptr
-	axUIElementCreateApplication  func(pid int32) uintptr
-	axUIElementCopyAttributeValue func(element uintptr, attribute uintptr, value *uintptr) int32
-	axUIElementSetAttributeValue  func(element uintptr, attribute uintptr, value uintptr) int32
-	axValueGetValue               func(value uintptr, valueType uint32, valuePtr unsafe.Pointer) uint8
+	axIsProcessTrusted             func() uint8
+	axIsProcessTrustedWithOptions  func(options uintptr) uint8
+	kAXTrustedCheckOptionPrompt    uintptr // CFStringRef
+	axUIElementCreateSystemWide    func() uintptr
+	axUIElementCreateApplication   func(pid int32) uintptr
+	axUIElementCopyAttributeValue  func(element uintptr, attribute uintptr, value *uintptr) int32
+	axUIElementSetAttributeValue   func(element uintptr, attribute uintptr, value uintptr) int32
+	axUIElementIsAttributeSettable func(element uintptr, attribute uintptr, settable *uint8) int32
+	axUIElementSetMessagingTimeout func(element uintptr, timeoutInSeconds float32) int32
+	axValueGetValue                func(value uintptr, valueType uint32, valuePtr unsafe.Pointer) uint8
 
 	// CoreFoundation
-	cfRelease                     func(cf uintptr)
-	cfDictionaryCreate            func(allocator uintptr, keys *uintptr, values *uintptr, numValues int64, keyCallBacks uintptr, valueCallBacks uintptr) uintptr
-	cfStringCreateWithCString     func(alloc uintptr, cStr string, encoding uint32) uintptr
-	cfStringGetCString            func(theString uintptr, buffer *byte, bufferSize int64, encoding uint32) uint8
-	cfGetTypeID                   func(cf uintptr) uintptr
-	cfStringGetTypeID             func() uintptr
-	cfArrayGetTypeID              func() uintptr
-	cfBooleanGetTypeID            func() uintptr
-	cfBooleanGetValue             func(b uintptr) uint8
-	cfArrayGetCount               func(arr uintptr) int64
-	cfArrayGetValueAtIndex        func(arr uintptr, idx int64) uintptr
-	kCFBooleanTrue                uintptr // CFBooleanRef
-	kCFTypeDictionaryKeyCallbacks uintptr
-	kCFTypeDictionaryValCallbacks uintptr
+	cfRetain                        func(cf uintptr) uintptr
+	cfRelease                       func(cf uintptr)
+	cfDictionaryCreate              func(allocator uintptr, keys *uintptr, values *uintptr, numValues int64, keyCallBacks uintptr, valueCallBacks uintptr) uintptr
+	cfStringCreateWithCString       func(alloc uintptr, cStr string, encoding uint32) uintptr
+	cfStringGetCString              func(theString uintptr, buffer *byte, bufferSize int64, encoding uint32) uint8
+	cfStringGetLength               func(theString uintptr) int64
+	cfStringGetMaximumSizeForEnc    func(length int64, encoding uint32) int64
+	cfGetTypeID                     func(cf uintptr) uintptr
+	cfStringGetTypeID               func() uintptr
+	cfArrayGetTypeID                func() uintptr
+	cfBooleanGetTypeID              func() uintptr
+	cfBooleanGetValue               func(b uintptr) uint8
+	cfArrayGetCount                 func(arr uintptr) int64
+	cfArrayGetValueAtIndex          func(arr uintptr, idx int64) uintptr
+	kCFBooleanTrue                  uintptr // CFBooleanRef
+	kCFBooleanFalse                 uintptr // CFBooleanRef
+	kCFTypeDictionaryKeyCallbacks   uintptr
+	kCFTypeDictionaryValCallbacks   uintptr
 
 	// CoreGraphics
-	cgEventCreate                 func(source uintptr) uintptr
-	cgEventCreateKeyboardEvent    func(source uintptr, virtualKey uint16, keyDown uint8) uintptr
-	cgEventSetType                func(event uintptr, eventType uint32)
-	cgEventSetFlags               func(event uintptr, flags uint64)
-	cgEventSetIntegerValueField   func(event uintptr, field uint32, value int64)
-	cgEventPost                   func(tap uint32, event uintptr)
-	cgEventCreateScrollWheelEvent func(source uintptr, units uint32, wheelCount uint32, wheel1 int32, wheel2 int32, wheel3 int32) uintptr
-	cgEventCreateMouseEvent       func(source uintptr, mouseType uint32, x, y float64, mouseButton uint32) uintptr
-	cgEventGetLocation            func(event uintptr) cgPoint
-	cgWarpMouseCursorPosition     func(x, y float64) int32
+	cgEventCreate                          func(source uintptr) uintptr
+	cgEventCreateKeyboardEvent             func(source uintptr, virtualKey uint16, keyDown uint8) uintptr
+	cgEventSetType                         func(event uintptr, eventType uint32)
+	cgEventSetFlags                        func(event uintptr, flags uint64)
+	cgEventSetIntegerValueField            func(event uintptr, field uint32, value int64)
+	cgEventPost                            func(tap uint32, event uintptr)
+	cgEventCreateScrollWheelEvent          func(source uintptr, units uint32, wheelCount uint32, wheel1 int32, wheel2 int32, wheel3 int32) uintptr
+	cgEventCreateMouseEvent                func(source uintptr, mouseType uint32, pos cgPoint, mouseButton uint32) uintptr
+	cgEventGetLocation                     func(event uintptr) cgPoint
+	cgWarpMouseCursorPosition              func(pos cgPoint) int32
+	cgAssociateMouseAndMouseCursorPosition func(connected uint32) int32
 
 	// IOKit (optional on older macOS)
 	iohidCheckAccess func(requestType uint32) uint32
 
 	// Carbon / HIToolbox TIS (Input Source selection)
-	tisCreateInputSourceList  func(properties uintptr, includeAllInstalled uint8) uintptr
-	tisGetInputSourceProperty func(inputSource uintptr, propertyKey uintptr) uintptr
-	tisSelectInputSource      func(inputSource uintptr) int32
-	kTISPropertyInputSourceID uintptr // CFStringRef
+	tisCreateInputSourceList         func(properties uintptr, includeAllInstalled uint8) uintptr
+	tisGetInputSourceProperty        func(inputSource uintptr, propertyKey uintptr) uintptr
+	tisSelectInputSource             func(inputSource uintptr) int32
+	kTISPropertyInputSourceID        uintptr // CFStringRef
+	kTISPropertyInputSourceSelectCap uintptr // CFStringRef
 
 	// libobjc + AppKit (NSWorkspace / NSRunningApplication — zero-fork <50us queries)
-	objcReady                   bool
-	objcGetClass                func(name string) uintptr
-	selRegisterName             func(name string) uintptr
-	objcAutoreleasePoolPush     func() uintptr
-	objcAutoreleasePoolPop      func(pool uintptr)
-	objcMsgSend0                func(recv, sel uintptr) uintptr
-	objcMsgSendInt32            func(recv, sel uintptr) int32
-	objcMsgSendUInt             func(recv, sel uintptr) uint64
-	objcMsgSend1                func(recv, sel, arg1 uintptr) uintptr
-	objcMsgSendBool1            func(recv, sel, arg1 uintptr) uint8
-	clsNSWorkspace              uintptr
-	clsNSRunningApplication     uintptr
-	selSharedWorkspace          uintptr
-	selFrontmostApplication     uintptr
-	selRunningApplications      uintptr
-	selBundleIdentifier         uintptr
-	selLocalizedName            uintptr
-	selProcessIdentifier        uintptr
-	selCount                    uintptr
-	selObjectAtIndex            uintptr
-	selRunningAppsWithBundleID  uintptr
-	selActivateWithOptions      uintptr
+	objcReady                  bool
+	objcGetClass               func(name string) uintptr
+	selRegisterName            func(name string) uintptr
+	objcAutoreleasePoolPush    func() uintptr
+	objcAutoreleasePoolPop     func(pool uintptr)
+	objcMsgSend0               func(recv, sel uintptr) uintptr
+	objcMsgSendInt32           func(recv, sel uintptr) int32
+	objcMsgSendUInt            func(recv, sel uintptr) uint64
+	objcMsgSend1               func(recv, sel, arg1 uintptr) uintptr
+	objcMsgSendBool0           func(recv, sel uintptr) uint8
+	objcMsgSendBool1           func(recv, sel, arg1 uintptr) uint8
+	clsNSWorkspace             uintptr
+	clsNSRunningApplication    uintptr
+	selSharedWorkspace         uintptr
+	selFrontmostApplication    uintptr
+	selRunningApplications     uintptr
+	selBundleIdentifier        uintptr
+	selLocalizedName           uintptr
+	selProcessIdentifier       uintptr
+	selCount                   uintptr
+	selObjectAtIndex           uintptr
+	selRunningAppsWithBundleID uintptr
+	selActivateWithOptions     uintptr
+	selUnhide                  uintptr
 
 	// libSystem libproc (zero-fork CLI process enumeration)
 	procListAllPIDs func(buffer unsafe.Pointer, buffersize int32) int32
@@ -145,9 +163,16 @@ type darwinAPIs struct {
 }
 
 var (
-	darwinLib         darwinAPIs
+	darwinLib darwinAPIs
+	tisMu     sync.Mutex
+
 	manualAXEnabledMu sync.Mutex
 	manualAXEnabled   = map[int]bool{}
+
+	dictationCacheMu  sync.Mutex
+	dictationCacheVal SymbolicHotkeyDictation
+	dictationCacheOK  bool
+	dictationCacheAt  time.Time
 )
 
 func (d *darwinAPIs) readGlobalPtr(sym uintptr) uintptr {
@@ -191,10 +216,13 @@ func (d *darwinAPIs) load() error {
 		}
 
 		// CoreFoundation
+		purego.RegisterLibFunc(&d.cfRetain, cfLib, "CFRetain")
 		purego.RegisterLibFunc(&d.cfRelease, cfLib, "CFRelease")
 		purego.RegisterLibFunc(&d.cfDictionaryCreate, cfLib, "CFDictionaryCreate")
 		purego.RegisterLibFunc(&d.cfStringCreateWithCString, cfLib, "CFStringCreateWithCString")
 		purego.RegisterLibFunc(&d.cfStringGetCString, cfLib, "CFStringGetCString")
+		purego.RegisterLibFunc(&d.cfStringGetLength, cfLib, "CFStringGetLength")
+		purego.RegisterLibFunc(&d.cfStringGetMaximumSizeForEnc, cfLib, "CFStringGetMaximumSizeForEncoding")
 		purego.RegisterLibFunc(&d.cfGetTypeID, cfLib, "CFGetTypeID")
 		purego.RegisterLibFunc(&d.cfStringGetTypeID, cfLib, "CFStringGetTypeID")
 		purego.RegisterLibFunc(&d.cfArrayGetTypeID, cfLib, "CFArrayGetTypeID")
@@ -204,6 +232,9 @@ func (d *darwinAPIs) load() error {
 		purego.RegisterLibFunc(&d.cfArrayGetValueAtIndex, cfLib, "CFArrayGetValueAtIndex")
 		if sym, symErr := purego.Dlsym(cfLib, "kCFBooleanTrue"); symErr == nil && sym != 0 {
 			d.kCFBooleanTrue = d.readGlobalPtr(sym)
+		}
+		if sym, symErr := purego.Dlsym(cfLib, "kCFBooleanFalse"); symErr == nil && sym != 0 {
+			d.kCFBooleanFalse = d.readGlobalPtr(sym)
 		}
 		if sym, symErr := purego.Dlsym(cfLib, "kCFTypeDictionaryKeyCallBacks"); symErr == nil {
 			d.kCFTypeDictionaryKeyCallbacks = sym
@@ -219,6 +250,8 @@ func (d *darwinAPIs) load() error {
 		purego.RegisterLibFunc(&d.axUIElementCreateApplication, asLib, "AXUIElementCreateApplication")
 		purego.RegisterLibFunc(&d.axUIElementCopyAttributeValue, asLib, "AXUIElementCopyAttributeValue")
 		purego.RegisterLibFunc(&d.axUIElementSetAttributeValue, asLib, "AXUIElementSetAttributeValue")
+		purego.RegisterLibFunc(&d.axUIElementIsAttributeSettable, asLib, "AXUIElementIsAttributeSettable")
+		purego.RegisterLibFunc(&d.axUIElementSetMessagingTimeout, asLib, "AXUIElementSetMessagingTimeout")
 		purego.RegisterLibFunc(&d.axValueGetValue, asLib, "AXValueGetValue")
 		if sym, symErr := purego.Dlsym(asLib, "kAXTrustedCheckOptionPrompt"); symErr == nil && sym != 0 {
 			d.kAXTrustedCheckOptionPrompt = d.readGlobalPtr(sym)
@@ -234,6 +267,9 @@ func (d *darwinAPIs) load() error {
 		purego.RegisterLibFunc(&d.cgEventCreateMouseEvent, cgLib, "CGEventCreateMouseEvent")
 		purego.RegisterLibFunc(&d.cgEventGetLocation, cgLib, "CGEventGetLocation")
 		purego.RegisterLibFunc(&d.cgWarpMouseCursorPosition, cgLib, "CGWarpMouseCursorPosition")
+		if _, symErr := purego.Dlsym(cgLib, "CGAssociateMouseAndMouseCursorPosition"); symErr == nil {
+			purego.RegisterLibFunc(&d.cgAssociateMouseAndMouseCursorPosition, cgLib, "CGAssociateMouseAndMouseCursorPosition")
+		}
 		if _, symErr := purego.Dlsym(cgLib, "CGEventCreateScrollWheelEvent2"); symErr == nil {
 			purego.RegisterLibFunc(&d.cgEventCreateScrollWheelEvent, cgLib, "CGEventCreateScrollWheelEvent2")
 		}
@@ -245,7 +281,7 @@ func (d *darwinAPIs) load() error {
 			}
 		}
 
-		// Carbon / HIToolbox TIS (best-effort for SelectInputSource)
+		// Carbon / HIToolbox TIS (best-effort for SelectInputSource / ListInputSourceIDs)
 		if carbonLib, cErr := purego.Dlopen("/System/Library/Frameworks/Carbon.framework/Carbon", purego.RTLD_LAZY|purego.RTLD_GLOBAL); cErr == nil {
 			if _, symErr := purego.Dlsym(carbonLib, "TISCreateInputSourceList"); symErr == nil {
 				purego.RegisterLibFunc(&d.tisCreateInputSourceList, carbonLib, "TISCreateInputSourceList")
@@ -253,6 +289,9 @@ func (d *darwinAPIs) load() error {
 				purego.RegisterLibFunc(&d.tisSelectInputSource, carbonLib, "TISSelectInputSource")
 				if sym, kErr := purego.Dlsym(carbonLib, "kTISPropertyInputSourceID"); kErr == nil && sym != 0 {
 					d.kTISPropertyInputSourceID = d.readGlobalPtr(sym)
+				}
+				if sym, kErr := purego.Dlsym(carbonLib, "kTISPropertyInputSourceIsSelectCapable"); kErr == nil && sym != 0 {
+					d.kTISPropertyInputSourceSelectCap = d.readGlobalPtr(sym)
 				}
 			}
 		}
@@ -269,6 +308,7 @@ func (d *darwinAPIs) load() error {
 			purego.RegisterLibFunc(&d.objcMsgSendInt32, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSendUInt, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSend1, objcLib, "objc_msgSend")
+			purego.RegisterLibFunc(&d.objcMsgSendBool0, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSendBool1, objcLib, "objc_msgSend")
 
 			d.clsNSWorkspace = d.objcGetClass("NSWorkspace")
@@ -283,6 +323,7 @@ func (d *darwinAPIs) load() error {
 			d.selObjectAtIndex = d.selRegisterName("objectAtIndex:")
 			d.selRunningAppsWithBundleID = d.selRegisterName("runningApplicationsWithBundleIdentifier:")
 			d.selActivateWithOptions = d.selRegisterName("activateWithOptions:")
+			d.selUnhide = d.selRegisterName("unhide")
 
 			d.objcReady = d.clsNSWorkspace != 0 && d.clsNSRunningApplication != 0 &&
 				d.selSharedWorkspace != 0 && d.selFrontmostApplication != 0 &&
@@ -296,20 +337,39 @@ func (d *darwinAPIs) cfStr(s string) uintptr {
 	return d.cfStringCreateWithCString(kCFAllocatorDefault, s, kCFStringEncodingUTF8)
 }
 
+// goStr extracts a UTF-8 Go string from a CFStringRef/NSString, falling back to a dynamic buffer for >=512B strings.
 func (d *darwinAPIs) goStr(cf uintptr) (string, bool) {
 	if cf == 0 || d.cfGetTypeID(cf) != d.cfStringGetTypeID() {
 		return "", false
 	}
-	var buf [512]byte
-	if d.cfStringGetCString(cf, &buf[0], int64(len(buf)), kCFStringEncodingUTF8) == 0 {
+	var stackBuf [512]byte
+	if d.cfStringGetCString(cf, &stackBuf[0], int64(len(stackBuf)), kCFStringEncodingUTF8) != 0 {
+		for i, b := range stackBuf {
+			if b == 0 {
+				return string(stackBuf[:i]), true
+			}
+		}
+		return string(stackBuf[:]), true
+	}
+	// Fallback for strings >= 512 UTF-8 bytes.
+	charLen := d.cfStringGetLength(cf)
+	if charLen <= 0 {
+		return "", true
+	}
+	maxSize := d.cfStringGetMaximumSizeForEnc(charLen, kCFStringEncodingUTF8) + 1
+	if maxSize <= 0 || maxSize > 1<<20 {
 		return "", false
 	}
-	for i, b := range buf {
+	dynBuf := make([]byte, maxSize)
+	if d.cfStringGetCString(cf, &dynBuf[0], maxSize, kCFStringEncodingUTF8) == 0 {
+		return "", false
+	}
+	for i, b := range dynBuf {
 		if b == 0 {
-			return string(buf[:i]), true
+			return string(dynBuf[:i]), true
 		}
 	}
-	return string(buf[:]), true
+	return string(dynBuf), true
 }
 
 func (d *darwinAPIs) axCopyAttr(elem uintptr, attrName string) (uintptr, bool) {
@@ -350,6 +410,19 @@ func (d *darwinAPIs) axBoolAttr(elem uintptr, attrName string) (bool, bool) {
 	return d.cfBooleanGetValue(val) != 0, true
 }
 
+func (d *darwinAPIs) axIsAttrSettable(elem uintptr, attrName string) bool {
+	if elem == 0 || d.axUIElementIsAttributeSettable == nil {
+		return false
+	}
+	key := d.cfStr(attrName)
+	if key == 0 {
+		return false
+	}
+	defer d.cfRelease(key)
+	var settable uint8
+	return d.axUIElementIsAttributeSettable(elem, key, &settable) == kAXErrorSuccess && settable != 0
+}
+
 func (d *darwinAPIs) axRect(elem uintptr) (cgPoint, cgSize, bool) {
 	posVal, ok := d.axCopyAttr(elem, "AXPosition")
 	if !ok {
@@ -374,7 +447,14 @@ func (d *darwinAPIs) axRect(elem uintptr) (cgPoint, cgSize, bool) {
 }
 
 func (d *darwinAPIs) axSetBool(elem uintptr, attrName string, on bool) bool {
-	if elem == 0 || !on || d.kCFBooleanTrue == 0 {
+	if elem == 0 {
+		return false
+	}
+	cfVal := d.kCFBooleanFalse
+	if on {
+		cfVal = d.kCFBooleanTrue
+	}
+	if cfVal == 0 {
 		return false
 	}
 	key := d.cfStr(attrName)
@@ -382,19 +462,58 @@ func (d *darwinAPIs) axSetBool(elem uintptr, attrName string, on bool) bool {
 		return false
 	}
 	defer d.cfRelease(key)
-	return d.axUIElementSetAttributeValue(elem, key, d.kCFBooleanTrue) == kAXErrorSuccess
+	return d.axUIElementSetAttributeValue(elem, key, cfVal) == kAXErrorSuccess
 }
 
-func isEditableAXRole(role, subrole string) bool {
+func isEditableAXElement(elem uintptr) bool {
+	role := darwinLib.axStringAttr(elem, "AXRole")
+	subrole := darwinLib.axStringAttr(elem, "AXSubrole")
 	if subrole == "AXSearchField" {
 		return false
 	}
 	switch role {
 	case "AXTextArea", "AXTextField", "AXComboBox":
-		return true
 	default:
 		return false
 	}
+	if editable, has := darwinLib.axBoolAttr(elem, "AXEditable"); has && !editable {
+		return false
+	}
+	if !darwinLib.axIsAttrSettable(elem, "AXValue") {
+		return false
+	}
+	return true
+}
+
+// runWithTISLock runs fn synchronized under tisMu, marshaling onto the AppKit main thread
+// when a dispatcher is registered (GUI mode) or pinning the OS thread with an autorelease pool (CLI mode).
+func runWithTISLock(fn func()) {
+	tisMu.Lock()
+	defer tisMu.Unlock()
+
+	execWithPool := func() {
+		// Pin OS thread inside execWithPool (LockOSThread is re-entrant/counted in Go)
+		// so objc_autoreleasePoolPush/Pop ALWAYS execute on the same pthread TLS even with custom dispatchers.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if darwinLib.objcReady && darwinLib.objcAutoreleasePoolPush != nil && darwinLib.objcAutoreleasePoolPop != nil {
+			pool := darwinLib.objcAutoreleasePoolPush()
+			defer darwinLib.objcAutoreleasePoolPop(pool)
+		}
+		fn()
+	}
+
+	if dispatch := getMainThreadDispatcher(); dispatch != nil {
+		done := make(chan struct{})
+		dispatch(func() {
+			defer close(done)
+			execWithPool()
+		})
+		<-done
+		return
+	}
+
+	execWithPool()
 }
 
 // DarwinExecutor implements Executor on macOS using purego (CGO_ENABLED=0).
@@ -472,12 +591,12 @@ func (e *DarwinExecutor) OpenSystemSettings(pane string) error {
 	return exec.Command("/usr/bin/open", target).Run()
 }
 
-// frontmostAppObjC queries NSWorkspace.sharedWorkspace.frontmostApplication in <50us with zero subprocess forks.
+// frontmostAppObjC queries NSWorkspace.sharedWorkspace.frontmostApplication in <5us with zero subprocess forks.
+// Only valid when an AppKit main NSRunLoop is running; headless mode bypasses this cache.
 func (e *DarwinExecutor) frontmostAppObjC() (FrontmostApp, bool) {
 	if err := darwinLib.load(); err != nil || !darwinLib.objcReady {
 		return FrontmostApp{}, false
 	}
-	// Pin goroutine to one OS pthread while an ObjC autorelease pool is active (pools live in pthread TLS).
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	pool := darwinLib.objcAutoreleasePoolPush()
@@ -530,8 +649,10 @@ func (e *DarwinExecutor) FrontmostApp(ctx context.Context) (FrontmostApp, error)
 	if err := ctx.Err(); err != nil {
 		return FrontmostApp{}, err
 	}
-	if app, ok := e.frontmostAppObjC(); ok {
-		return app, nil
+	if !IsHeadlessMode() {
+		if app, ok := e.frontmostAppObjC(); ok {
+			return app, nil
+		}
 	}
 	return e.frontmostAppLSAppInfo(ctx)
 }
@@ -545,10 +666,18 @@ func (e *DarwinExecutor) fillCLIProcesses(names map[string]bool) bool {
 		return false
 	}
 	capPIDs := int(est) + 128
-	pids := make([]int32, capPIDs)
-	n := darwinLib.procListAllPIDs(unsafe.Pointer(&pids[0]), int32(len(pids)*4))
-	if n <= 0 {
-		return false
+	var pids []int32
+	var n int32
+	for attempt := 0; attempt < 3; attempt++ {
+		pids = make([]int32, capPIDs)
+		n = darwinLib.procListAllPIDs(unsafe.Pointer(&pids[0]), int32(len(pids)*4))
+		if n <= 0 {
+			return false
+		}
+		if int(n) < len(pids) {
+			break
+		}
+		capPIDs *= 2
 	}
 	if int(n) > len(pids) {
 		n = int32(len(pids))
@@ -566,7 +695,6 @@ func (e *DarwinExecutor) fillCLIProcesses(names map[string]bool) bool {
 		if int(length) > len(nameBuf) {
 			length = int32(len(nameBuf))
 		}
-		// Strip trailing NULs if present.
 		end := int(length)
 		for j := 0; j < end; j++ {
 			if nameBuf[j] == 0 {
@@ -590,7 +718,6 @@ func (e *DarwinExecutor) runningAppsObjCAndProc() (RunningSnapshot, bool) {
 		ProcessNames: make(map[string]bool, 256),
 	}
 
-	// Pin goroutine to one OS pthread while an ObjC autorelease pool is active (pools live in pthread TLS).
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	pool := darwinLib.objcAutoreleasePoolPush()
@@ -647,13 +774,15 @@ func (e *DarwinExecutor) runningAppsLSAppInfo(ctx context.Context) (RunningSnaps
 	return snap, nil
 }
 
-// RunningApps enumerates all running GUI apps and CLI processes in one zero-fork pass.
+// RunningApps enumerates all running GUI apps and CLI processes in one pass.
 func (e *DarwinExecutor) RunningApps(ctx context.Context) (RunningSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return RunningSnapshot{}, err
 	}
-	if snap, ok := e.runningAppsObjCAndProc(); ok {
-		return snap, nil
+	if !IsHeadlessMode() {
+		if snap, ok := e.runningAppsObjCAndProc(); ok {
+			return snap, nil
+		}
 	}
 	return e.runningAppsLSAppInfo(ctx)
 }
@@ -665,7 +794,6 @@ func (e *DarwinExecutor) IsAppRunning(ctx context.Context, bundleIDs []string, p
 	if snap, err := e.RunningApps(ctx); err == nil {
 		return snap.HasMatch(bundleIDs, processNames), nil
 	}
-	// Rare fallback if both ObjC and lsappinfo failed.
 	for _, proc := range processNames {
 		p := strings.TrimSpace(proc)
 		if p == "" {
@@ -679,7 +807,7 @@ func (e *DarwinExecutor) IsAppRunning(ctx context.Context, bundleIDs []string, p
 }
 
 func (e *DarwinExecutor) activateViaObjC(bundleID string) bool {
-	if bundleID == "" || darwinLib.load() != nil || !darwinLib.objcReady {
+	if bundleID == "" || IsHeadlessMode() || darwinLib.load() != nil || !darwinLib.objcReady {
 		return false
 	}
 	runtime.LockOSThread()
@@ -707,7 +835,10 @@ func (e *DarwinExecutor) activateViaObjC(bundleID string) bool {
 		if app == 0 {
 			continue
 		}
-		if darwinLib.objcMsgSendBool1(app, darwinLib.selActivateWithOptions, nsAppActivateIgnoringOtherApps) != 0 {
+		if darwinLib.selUnhide != 0 {
+			_ = darwinLib.objcMsgSendBool0(app, darwinLib.selUnhide)
+		}
+		if darwinLib.objcMsgSendBool1(app, darwinLib.selActivateWithOptions, nsAppActivateAllWindows|nsAppActivateIgnoringOtherApps) != 0 {
 			activated = true
 		}
 	}
@@ -724,6 +855,18 @@ func matchesTargetFrontmost(front FrontmostApp, bundleID string, appName string)
 	return false
 }
 
+func activateViaAppleScriptArgv(ctx context.Context, bundleID, appName string) error {
+	if bundleID != "" {
+		script := "on run argv\ntell application id (item 1 of argv) to activate\nend run"
+		return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, "--", bundleID).Run()
+	}
+	if appName != "" {
+		script := "on run argv\ntell application (item 1 of argv) to activate\nend run"
+		return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, "--", appName).Run()
+	}
+	return nil
+}
+
 func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appName string) error {
 	b := strings.TrimSpace(bundleID)
 	a := strings.TrimSpace(appName)
@@ -731,12 +874,12 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 		return errors.New("ActivateApp requires bundleID or appName")
 	}
 
-	// Fast path 1: target is already frontmost (<50us via NSWorkspace).
+	// Fast path 1: target is already frontmost.
 	if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
 		return nil
 	}
 
-	// Fast path 2: Activate already-running app directly via NSRunningApplication (<2ms, zero fork).
+	// Fast path 2: Activate already-running app via NSRunningApplication (unhide + AllWindows).
 	var openErr error
 	usedObjC := b != "" && e.activateViaObjC(b)
 	if !usedObjC {
@@ -750,13 +893,14 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 		}
 	}
 
-	// Actively poll FrontmostApp until the target genuinely becomes frontmost (up to 650ms).
-	// If NSRunningApplication/open hasn't raised a minimized/hidden window by 225ms, run open -b + AppleScript fallback.
 	start := time.Now()
 	deadline := start.Add(activatePollTimeout)
 	triedFallback := false
 
-	for time.Now().Before(deadline) {
+	ticker := time.NewTicker(activatePollInterval)
+	defer ticker.Stop()
+
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -773,26 +917,35 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 			if usedObjC && b != "" {
 				_ = exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run()
 			}
-			if b != "" {
-				_, _ = e.RunAppleScript(ctx, fmt.Sprintf(`tell application id %q to activate`, b))
-			} else if a != "" {
-				_, _ = e.RunAppleScript(ctx, fmt.Sprintf(`tell application %q to activate`, a))
+			_ = activateViaAppleScriptArgv(ctx, b, a)
+			// Re-check immediately after AppleScript returns (even if osascript ran past deadline).
+			if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(activateSettleDelay):
+				}
+				return nil
 			}
+		}
+		if time.Now().After(deadline) {
+			break
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(activatePollInterval):
+		case <-ticker.C:
 		}
 	}
 
-	if openErr != nil {
-		if b != "" {
-			return fmt.Errorf("activate %q: %w", b, openErr)
-		}
-		return fmt.Errorf("activate %q: %w", a, openErr)
+	target := b
+	if target == "" {
+		target = a
 	}
-	return nil
+	if openErr != nil {
+		return fmt.Errorf("activate %q: %w", target, openErr)
+	}
+	return fmt.Errorf("%w: %s", ErrActivateTimeout, target)
 }
 
 func (e *DarwinExecutor) postKeyEvent(keyCode uint16, flags uint64, down bool) error {
@@ -808,9 +961,8 @@ func (e *DarwinExecutor) postKeyEvent(keyCode uint16, flags uint64, down bool) e
 	if darwinLib.cgEventSetIntegerValueField != nil {
 		darwinLib.cgEventSetIntegerValueField(ev, kCGKeyboardEventKeycode, int64(keyCode))
 	}
-	if flags != 0 {
-		darwinLib.cgEventSetFlags(ev, flags|FlagNonCoalesced)
-	}
+	// Always explicitly set flags (even when flags == 0) so WindowServer never merges physically held user modifiers.
+	darwinLib.cgEventSetFlags(ev, flags|FlagNonCoalesced)
 	darwinLib.cgEventPost(kCGHIDEventTap, ev)
 	return nil
 }
@@ -838,7 +990,13 @@ func (e *DarwinExecutor) postFlagsChanged(keyCode uint16, flags uint64, down boo
 	return nil
 }
 
-func (e *DarwinExecutor) postKeyTap(keyCode uint16, flags uint64) error {
+func (e *DarwinExecutor) postKeyTap(keyCode uint16, flags uint64, soloModifier bool) error {
+	if soloModifier {
+		if err := e.postFlagsChanged(keyCode, flags, true); err != nil {
+			return err
+		}
+		return e.postFlagsChanged(keyCode, flags, false)
+	}
 	if err := e.postKeyEvent(keyCode, flags, true); err != nil {
 		return err
 	}
@@ -865,7 +1023,8 @@ func (e *DarwinExecutor) HoldKeyDown(ctx context.Context, keys []string) error {
 	return e.postKeyEvent(spec.KeyCode, spec.Flags, true)
 }
 
-func (e *DarwinExecutor) HoldKeyUp(ctx context.Context, keys []string) error {
+// HoldKeyUp NEVER aborts on ctx.Err() so a held modifier (e.g. Right Option) can never stay stuck on shutdown/cancel.
+func (e *DarwinExecutor) HoldKeyUp(_ context.Context, keys []string) error {
 	spec, err := ParseHoldKey(keys)
 	if err != nil {
 		return err
@@ -875,9 +1034,6 @@ func (e *DarwinExecutor) HoldKeyUp(ctx context.Context, keys []string) error {
 	}
 	if darwinLib.axIsProcessTrusted() == 0 {
 		return ErrAccessibilityRequired
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	if spec.IsSoloModifier {
 		return e.postFlagsChanged(spec.KeyCode, spec.Flags, false)
@@ -900,7 +1056,7 @@ func (e *DarwinExecutor) SendShortcut(ctx context.Context, keys []string) error 
 		return err
 	}
 
-	if err := e.postKeyTap(sc.KeyCode, sc.Flags); err != nil {
+	if err := e.postKeyTap(sc.KeyCode, sc.Flags, sc.IsSoloModifier); err != nil {
 		return err
 	}
 	if sc.IsDoubleTap {
@@ -909,7 +1065,7 @@ func (e *DarwinExecutor) SendShortcut(ctx context.Context, keys []string) error 
 			return ctx.Err()
 		case <-time.After(65 * time.Millisecond):
 		}
-		if err := e.postKeyTap(sc.KeyCode, sc.Flags); err != nil {
+		if err := e.postKeyTap(sc.KeyCode, sc.Flags, sc.IsSoloModifier); err != nil {
 			return err
 		}
 	}
@@ -946,9 +1102,7 @@ func (e *DarwinExecutor) isFocusedElementEditable(axApp uintptr) bool {
 	if axApp != 0 {
 		if focused, ok := darwinLib.axCopyAttr(axApp, "AXFocusedUIElement"); ok {
 			defer darwinLib.cfRelease(focused)
-			role := darwinLib.axStringAttr(focused, "AXRole")
-			subrole := darwinLib.axStringAttr(focused, "AXSubrole")
-			if isEditableAXRole(role, subrole) {
+			if isEditableAXElement(focused) {
 				return true
 			}
 		}
@@ -958,14 +1112,15 @@ func (e *DarwinExecutor) isFocusedElementEditable(axApp uintptr) bool {
 		return false
 	}
 	defer darwinLib.cfRelease(sysWide)
+	if darwinLib.axUIElementSetMessagingTimeout != nil {
+		_ = darwinLib.axUIElementSetMessagingTimeout(sysWide, axIPCTimeoutSec)
+	}
 	focused, ok := darwinLib.axCopyAttr(sysWide, "AXFocusedUIElement")
 	if !ok {
 		return false
 	}
 	defer darwinLib.cfRelease(focused)
-	role := darwinLib.axStringAttr(focused, "AXRole")
-	subrole := darwinLib.axStringAttr(focused, "AXSubrole")
-	return isEditableAXRole(role, subrole)
+	return isEditableAXElement(focused)
 }
 
 func (e *DarwinExecutor) clickAndRestore(x, y float64) {
@@ -977,28 +1132,41 @@ func (e *DarwinExecutor) clickAndRestore(x, y float64) {
 		hasOrig = true
 	}
 
-	if down := darwinLib.cgEventCreateMouseEvent(0, kCGEventLeftMouseDown, x, y, kCGMouseButtonLeft); down != 0 {
+	targetPt := cgPoint{X: x, Y: y}
+	if down := darwinLib.cgEventCreateMouseEvent(0, kCGEventLeftMouseDown, targetPt, kCGMouseButtonLeft); down != 0 {
 		darwinLib.cgEventPost(kCGHIDEventTap, down)
 		darwinLib.cfRelease(down)
 	}
-	if up := darwinLib.cgEventCreateMouseEvent(0, kCGEventLeftMouseUp, x, y, kCGMouseButtonLeft); up != 0 {
+	if up := darwinLib.cgEventCreateMouseEvent(0, kCGEventLeftMouseUp, targetPt, kCGMouseButtonLeft); up != 0 {
 		darwinLib.cgEventPost(kCGHIDEventTap, up)
 		darwinLib.cfRelease(up)
 	}
 
 	if hasOrig {
-		_ = darwinLib.cgWarpMouseCursorPosition(origPt.X, origPt.Y)
-		if mv := darwinLib.cgEventCreateMouseEvent(0, kCGEventMouseMoved, origPt.X, origPt.Y, kCGMouseButtonLeft); mv != 0 {
+		_ = darwinLib.cgWarpMouseCursorPosition(origPt)
+		if darwinLib.cgAssociateMouseAndMouseCursorPosition != nil {
+			_ = darwinLib.cgAssociateMouseAndMouseCursorPosition(1)
+		}
+		if mv := darwinLib.cgEventCreateMouseEvent(0, kCGEventMouseMoved, origPt, kCGMouseButtonLeft); mv != 0 {
 			darwinLib.cgEventPost(kCGHIDEventTap, mv)
 			darwinLib.cfRelease(mv)
 		}
 	}
 }
 
+func markManualAXEnabled(pid int) {
+	manualAXEnabledMu.Lock()
+	if len(manualAXEnabled) >= maxManualAXCache {
+		manualAXEnabled = make(map[int]bool, maxManualAXCache)
+	}
+	manualAXEnabled[pid] = true
+	manualAXEnabledMu.Unlock()
+}
+
 // FocusInputBox implements the 3-tier macOS chat composer focus pipeline:
 // Tier 0: Already focused editable AX element or terminal emulator (0ms)
 // Tier 1: Optional app-native focus shortcut + verify
-// Tier 2: AXManualAccessibility + bounded BFS for bottom-most wide AXTextArea -> AXFocused or click
+// Tier 2: AXManualAccessibility + bounded BFS for bottom-most wide visible AXTextArea -> AXFocused or click
 // Tier 3: Graceful non-failing fallback so PTT always proceeds
 func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fallbackShortcut []string) (FocusInputResult, error) {
 	if err := darwinLib.load(); err != nil {
@@ -1013,7 +1181,17 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 	}
 
 	front, _ := e.FrontmostApp(ctx)
-	if IsTerminalBundleID(bundleID) || IsTerminalBundleID(front.BundleID) {
+
+	// Verify frontmost app actually matches requested bundleID before sending shortcuts or clicking.
+	if b := strings.TrimSpace(bundleID); b != "" && !strings.EqualFold(strings.TrimSpace(front.BundleID), b) {
+		return FocusInputResult{
+			Focused: false,
+			Method:  "fallback",
+			Detail:  fmt.Sprintf("target %s not frontmost (front=%s)", b, front.BundleID),
+		}, nil
+	}
+
+	if IsTerminalBundleID(front.BundleID) {
 		return FocusInputResult{Focused: true, Method: "terminal", Detail: front.BundleID}, nil
 	}
 
@@ -1022,11 +1200,14 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 		axApp = darwinLib.axUIElementCreateApplication(int32(front.PID))
 		if axApp != 0 {
 			defer darwinLib.cfRelease(axApp)
+			if darwinLib.axUIElementSetMessagingTimeout != nil {
+				_ = darwinLib.axUIElementSetMessagingTimeout(axApp, axIPCTimeoutSec)
+			}
 		}
 	}
 
 	// Tier 0: Already focused on an editable text input -> zero latency.
-	if (bundleID == "" || strings.EqualFold(front.BundleID, bundleID)) && e.isFocusedElementEditable(axApp) {
+	if e.isFocusedElementEditable(axApp) {
 		return FocusInputResult{Focused: true, Method: "already_focused", Detail: front.BundleID}, nil
 	}
 
@@ -1048,7 +1229,7 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 		}
 	}
 
-	// Tier 2: Enable AXManualAccessibility for Electron apps (cached per PID), then bounded BFS.
+	// Tier 2: Enable AXManualAccessibility for Electron apps (bounded per-PID cache), then bounded BFS.
 	if axApp == 0 {
 		return FocusInputResult{Focused: false, Method: "fallback", Detail: "no frontmost PID"}, nil
 	}
@@ -1058,9 +1239,7 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 	manualAXEnabledMu.Unlock()
 	if !alreadyEnabled {
 		if darwinLib.axSetBool(axApp, "AXManualAccessibility", true) {
-			manualAXEnabledMu.Lock()
-			manualAXEnabled[front.PID] = true
-			manualAXEnabledMu.Unlock()
+			markManualAXEnabled(front.PID)
 			select {
 			case <-ctx.Done():
 				return FocusInputResult{Focused: false, Method: "fallback", Detail: "canceled"}, nil
@@ -1075,7 +1254,8 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 	}
 	defer darwinLib.cfRelease(win)
 
-	bestElem, bestPt, bestSz := findBottomMostComposer(win, time.Now().Add(axWalkDeadline))
+	winPt, winSz, hasWinRect := darwinLib.axRect(win)
+	bestElem, bestPt, bestSz := findBottomMostComposer(ctx, win, winPt, winSz, hasWinRect, time.Now().Add(axWalkDeadline))
 	if bestElem == 0 {
 		return FocusInputResult{Focused: false, Method: "fallback", Detail: "no editable composer found"}, nil
 	}
@@ -1091,10 +1271,14 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 		}
 	}
 
-	// Fallback click at composer center and restore cursor.
+	// Fallback click at composer center (strictly inside window bounds) and restore cursor.
 	cx := bestPt.X + bestSz.W/2
 	cy := bestPt.Y + bestSz.H/2
 	e.clickAndRestore(cx, cy)
+	select {
+	case <-ctx.Done():
+	case <-time.After(20 * time.Millisecond):
+	}
 	return FocusInputResult{
 		Focused: true,
 		Method:  "ax_click",
@@ -1105,22 +1289,30 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 type axQueueItem struct {
 	elem  uintptr
 	depth int
-	owned bool
+}
+
+func rectCenterInsideWindow(pt cgPoint, sz cgSize, winPt cgPoint, winSz cgSize) bool {
+	if winSz.W <= 0 || winSz.H <= 0 {
+		return true
+	}
+	cx := pt.X + sz.W/2
+	cy := pt.Y + sz.H/2
+	return cx >= winPt.X+4 && cx <= winPt.X+winSz.W-4 &&
+		cy >= winPt.Y+4 && cy <= winPt.Y+winSz.H-4
 }
 
 // findBottomMostComposer performs a bounded BFS over AXChildren (<=14 deep, <=400 nodes, <80ms)
-// to locate the bottom-most wide editable AXTextArea/AXTextField. Caller must CFRelease the returned elem.
-func findBottomMostComposer(root uintptr, deadline time.Time) (uintptr, cgPoint, cgSize) {
-	queue := []axQueueItem{{elem: root, depth: 0, owned: false}}
+// to locate the bottom-most wide, visible, editable AXTextArea/AXTextField inside window bounds.
+// Caller must CFRelease the returned elem.
+func findBottomMostComposer(ctx context.Context, root uintptr, winPt cgPoint, winSz cgSize, hasWinRect bool, deadline time.Time) (uintptr, cgPoint, cgSize) {
+	queue := []axQueueItem{{elem: root, depth: 0}}
 	visited := 0
 
 	var bestElem uintptr
 	var bestPt cgPoint
 	var bestSz cgSize
-	bestBottom := -1.0
+	bestBottom := math.Inf(-1)
 
-	// Retain a CF reference by reading it from a freshly copied array slot: since CFArrayGetValueAtIndex
-	// returns a borrowed ref owned by the array, we keep child arrays alive until BFS completes.
 	var childArrays []uintptr
 	defer func() {
 		for _, arr := range childArrays {
@@ -1128,29 +1320,30 @@ func findBottomMostComposer(root uintptr, deadline time.Time) (uintptr, cgPoint,
 		}
 	}()
 
-	var bestOwnedSource uintptr // we retain the specific array holding bestElem via copy-attr below
-	_ = bestOwnedSource
-
 	for len(queue) > 0 && visited < axWalkMaxNodes {
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil || time.Now().After(deadline) {
 			break
 		}
 		item := queue[0]
 		queue = queue[1:]
 		visited++
 
-		role := darwinLib.axStringAttr(item.elem, "AXRole")
-		subrole := darwinLib.axStringAttr(item.elem, "AXSubrole")
-		if isEditableAXRole(role, subrole) {
+		if hidden, hasHidden := darwinLib.axBoolAttr(item.elem, "AXHidden"); hasHidden && hidden {
+			continue
+		}
+
+		if isEditableAXElement(item.elem) {
 			enabled, hasEnabled := darwinLib.axBoolAttr(item.elem, "AXEnabled")
 			if !hasEnabled || enabled {
 				if pt, sz, hasRect := darwinLib.axRect(item.elem); hasRect && sz.W >= axMinInputWidth && sz.H >= 16 {
-					bottom := pt.Y + sz.H
-					if bottom > bestBottom {
-						bestBottom = bottom
-						bestElem = item.elem
-						bestPt = pt
-						bestSz = sz
+					if !hasWinRect || rectCenterInsideWindow(pt, sz, winPt, winSz) {
+						bottom := pt.Y + sz.H
+						if bottom > bestBottom {
+							bestBottom = bottom
+							bestElem = item.elem
+							bestPt = pt
+							bestSz = sz
+						}
 					}
 				}
 			}
@@ -1177,38 +1370,17 @@ func findBottomMostComposer(root uintptr, deadline time.Time) (uintptr, cgPoint,
 		}
 	}
 
-	if bestElem == 0 {
+	if bestElem == 0 || darwinLib.cfRetain == nil {
 		return 0, cgPoint{}, cgSize{}
 	}
-	// Promote bestElem with CFRetain via a dedicated copy or direct CFRetain before childArrays release.
-	// Since bestElem may belong to one of childArrays, retain it explicitly before returning!
-	if retained := retainCF(bestElem); retained != 0 {
-		return retained, bestPt, bestSz
+	retained := darwinLib.cfRetain(bestElem)
+	if retained == 0 {
+		return 0, cgPoint{}, cgSize{}
 	}
-	return 0, cgPoint{}, cgSize{}
+	return retained, bestPt, bestSz
 }
 
-var (
-	cfRetainOnce sync.Once
-	cfRetainFn   func(cf uintptr) uintptr
-)
-
-func retainCF(cf uintptr) uintptr {
-	if cf == 0 {
-		return 0
-	}
-	cfRetainOnce.Do(func() {
-		if cfLib, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL); err == nil {
-			purego.RegisterLibFunc(&cfRetainFn, cfLib, "CFRetain")
-		}
-	})
-	if cfRetainFn == nil {
-		return 0
-	}
-	return cfRetainFn(cf)
-}
-
-// ListInputSourceIDs returns all enabled macOS TIS input source IDs (read-only diagnostic).
+// ListInputSourceIDs returns all enabled macOS TIS input source IDs (thread-safe & autorelease-pooled).
 func ListInputSourceIDs() ([]string, error) {
 	if err := darwinLib.load(); err != nil {
 		return nil, err
@@ -1216,24 +1388,29 @@ func ListInputSourceIDs() ([]string, error) {
 	if darwinLib.tisCreateInputSourceList == nil || darwinLib.kTISPropertyInputSourceID == 0 {
 		return nil, errors.New("Carbon TIS APIs unavailable")
 	}
-	list := darwinLib.tisCreateInputSourceList(0, 1)
-	if list == 0 {
-		return nil, nil
-	}
-	defer darwinLib.cfRelease(list)
 
-	count := darwinLib.cfArrayGetCount(list)
-	out := make([]string, 0, count)
-	for i := int64(0); i < count; i++ {
-		src := darwinLib.cfArrayGetValueAtIndex(list, i)
-		if src == 0 {
-			continue
+	var out []string
+	runWithTISLock(func() {
+		// includeAllInstalled = 0 returns only enabled input sources (matches SelectInputSource).
+		list := darwinLib.tisCreateInputSourceList(0, 0)
+		if list == 0 {
+			return
 		}
-		idRef := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceID)
-		if idStr, ok := darwinLib.goStr(idRef); ok && idStr != "" {
-			out = append(out, idStr)
+		defer darwinLib.cfRelease(list)
+
+		count := darwinLib.cfArrayGetCount(list)
+		out = make([]string, 0, count)
+		for i := int64(0); i < count; i++ {
+			src := darwinLib.cfArrayGetValueAtIndex(list, i)
+			if src == 0 {
+				continue
+			}
+			idRef := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceID)
+			if idStr, ok := darwinLib.goStr(idRef); ok && idStr != "" {
+				out = append(out, idStr)
+			}
 		}
-	}
+	})
 	return out, nil
 }
 
@@ -1246,9 +1423,20 @@ func (e *DarwinExecutor) ListInputSourceIDs() []string {
 	return ids
 }
 
+func isTISSourceSelectCapable(src uintptr) bool {
+	if darwinLib.kTISPropertyInputSourceSelectCap == 0 {
+		return true
+	}
+	val := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceSelectCap)
+	if val == 0 || darwinLib.cfGetTypeID(val) != darwinLib.cfBooleanGetTypeID() {
+		return true
+	}
+	return darwinLib.cfBooleanGetValue(val) != 0
+}
+
 // SelectInputSource switches macOS active input source to sourceID (e.g. "com.bytedance.inputmethod.doubaoime").
-// For InputMethodKit bundles whose parent ID isn't directly selectable (e.g. Doubao's selectable mode
-// is "com.bytedance.inputmethod.doubaoime.pinyin"), falls back to matching child modes prefixed by sourceID+".".
+// Thread-safe (main-thread marshaled in GUI mode, locked+pooled in headless mode) and checks
+// kTISPropertyInputSourceIsSelectCapable across exact and ALL matching child modes (e.g. ".pinyin").
 func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string) error {
 	want := strings.TrimSpace(sourceID)
 	if want == "" {
@@ -1264,53 +1452,62 @@ func (e *DarwinExecutor) SelectInputSource(ctx context.Context, sourceID string)
 		return errors.New("Carbon TIS APIs unavailable")
 	}
 
-	list := darwinLib.tisCreateInputSourceList(0, 0)
-	if list == 0 {
-		return fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
-	}
-	defer darwinLib.cfRelease(list)
+	var selectErr error
+	runWithTISLock(func() {
+		list := darwinLib.tisCreateInputSourceList(0, 0)
+		if list == 0 {
+			selectErr = fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
+			return
+		}
+		defer darwinLib.cfRelease(list)
 
-	wantLower := strings.ToLower(want)
-	prefixLower := wantLower + "."
+		wantLower := strings.ToLower(want)
+		prefixLower := wantLower + "."
 
-	var exactMatch uintptr
-	var childMatch uintptr
-	var childID string
+		type candidate struct {
+			src uintptr
+			id  string
+		}
+		var exact []candidate
+		var children []candidate
 
-	count := darwinLib.cfArrayGetCount(list)
-	for i := int64(0); i < count; i++ {
-		src := darwinLib.cfArrayGetValueAtIndex(list, i)
-		if src == 0 {
-			continue
+		count := darwinLib.cfArrayGetCount(list)
+		for i := int64(0); i < count; i++ {
+			src := darwinLib.cfArrayGetValueAtIndex(list, i)
+			if src == 0 || !isTISSourceSelectCapable(src) {
+				continue
+			}
+			idRef := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceID)
+			idStr, ok := darwinLib.goStr(idRef)
+			if !ok || idStr == "" {
+				continue
+			}
+			lower := strings.ToLower(idStr)
+			if lower == wantLower {
+				exact = append(exact, candidate{src: src, id: idStr})
+			} else if strings.HasPrefix(lower, prefixLower) {
+				children = append(children, candidate{src: src, id: idStr})
+			}
 		}
-		idRef := darwinLib.tisGetInputSourceProperty(src, darwinLib.kTISPropertyInputSourceID)
-		idStr, ok := darwinLib.goStr(idRef)
-		if !ok || idStr == "" {
-			continue
-		}
-		lower := strings.ToLower(idStr)
-		if lower == wantLower {
-			exactMatch = src
-		} else if childMatch == 0 && strings.HasPrefix(lower, prefixLower) {
-			childMatch = src
-			childID = idStr
-		}
-	}
 
-	if exactMatch != 0 {
-		if status := darwinLib.tisSelectInputSource(exactMatch); status == 0 {
-			return nil
-		} else if childMatch == 0 {
-			return fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", want, status)
+		all := append(exact, children...)
+		if len(all) == 0 {
+			selectErr = fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
+			return
 		}
-	}
-	if childMatch != 0 {
-		if status := darwinLib.tisSelectInputSource(childMatch); status != 0 {
-			return fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", childID, status)
+		var lastStatus int32
+		var lastID string
+		for _, c := range all {
+			status := darwinLib.tisSelectInputSource(c.src)
+			if status == 0 {
+				return
+			}
+			lastStatus = status
+			lastID = c.id
 		}
-		return nil
-	}
-	return fmt.Errorf("%w: %s", ErrInputSourceNotFound, want)
+		selectErr = fmt.Errorf("TISSelectInputSource(%q) failed with OSStatus %d", lastID, lastStatus)
+	})
+	return selectErr
 }
 
 func (e *DarwinExecutor) RunAppleScript(ctx context.Context, script string) (string, error) {
@@ -1325,8 +1522,27 @@ func (e *DarwinExecutor) RunAppleScript(ctx context.Context, script string) (str
 	return trimmed, nil
 }
 
-// readDictationSymbolicHotkey inspects ~/Library/Preferences/com.apple.symbolichotkeys.plist (entry 164).
+// readDictationSymbolicHotkey inspects ~/Library/Preferences/com.apple.symbolichotkeys.plist (entry 164)
+// with a 30s in-memory cache to avoid spawning plutil on every dictation trigger.
 func readDictationSymbolicHotkey(ctx context.Context) (SymbolicHotkeyDictation, bool) {
+	dictationCacheMu.Lock()
+	if !dictationCacheAt.IsZero() && time.Since(dictationCacheAt) < dictationCacheTTL {
+		val, ok := dictationCacheVal, dictationCacheOK
+		dictationCacheMu.Unlock()
+		return val, ok
+	}
+	dictationCacheMu.Unlock()
+
+	val, ok := loadDictationSymbolicHotkeyUncached(ctx)
+	dictationCacheMu.Lock()
+	dictationCacheVal = val
+	dictationCacheOK = ok
+	dictationCacheAt = time.Now()
+	dictationCacheMu.Unlock()
+	return val, ok
+}
+
+func loadDictationSymbolicHotkeyUncached(ctx context.Context) (SymbolicHotkeyDictation, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return SymbolicHotkeyDictation{}, false
@@ -1352,7 +1568,6 @@ func readDictationSymbolicHotkey(ctx context.Context) (SymbolicHotkeyDictation, 
 	if !ok || !entry.Enabled || len(entry.Value.Parameters) < 3 {
 		return SymbolicHotkeyDictation{}, false
 	}
-	// parameters = [ascii, virtualKeyCode, modifierFlags]; 65535 means unassigned/Fn double-tap.
 	keyCode := entry.Value.Parameters[1]
 	modFlags := entry.Value.Parameters[2]
 	if keyCode < 0 || keyCode >= 0xFFFF {
@@ -1373,9 +1588,9 @@ func (e *DarwinExecutor) TriggerDictation(ctx context.Context) error {
 		return ErrAccessibilityRequired
 	}
 	if hk, ok := readDictationSymbolicHotkey(ctx); ok && hk.Enabled {
-		return e.postKeyTap(hk.KeyCode, hk.Modifiers)
+		return e.postKeyTap(hk.KeyCode, hk.Modifiers, false)
 	}
-	// macOS default dictation shortcut: double-tap Fn/Globe.
+	// macOS default dictation shortcut: double-tap Fn/Globe (dispatched as kCGEventFlagsChanged).
 	return e.SendShortcut(ctx, []string{"fn", "fn"})
 }
 

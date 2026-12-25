@@ -32,22 +32,30 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
-      - name: Compute version and tag
+      - name: Compute and validate version and tag
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            ver="${{ inputs.version }}"
-            ver="${ver#v}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ver="${INPUT_VERSION#v}"
             tag="v${ver}"
-            pre="${{ inputs.prerelease }}"
+            pre="$INPUT_PRERELEASE"
           else
-            tag="${GITHUB_REF_NAME}"
+            tag="$REF_NAME"
             ver="${tag#v}"
             if [[ "$ver" == *-* ]]; then
               pre="true"
             else
               pre="false"
             fi
+          fi
+          if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Invalid semantic version: $ver" >&2
+            exit 1
           fi
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
@@ -76,13 +84,20 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install & build frontend
+      - name: Install, test & build frontend
         run: |
           npm --prefix frontend ci
+          npm --prefix frontend run test:unit
           npm --prefix frontend run build
 
-      - name: Run Go tests
-        run: go test -count=1 ./...
+      - name: Verify MyGo bindings, vet & Go tests
+        run: |
+          go tool mygo generate
+          git diff --exit-code frontend/src/mygo.ts
+          go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+          GOOS=darwin GOARCH=amd64 go vet ./...
+          go test -count=1 ./...
 
       - name: Import Apple Developer ID certificate (optional)
         id: signing
@@ -109,15 +124,24 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build & package macOS arm64 and amd64 artifacts
+      - name: Build, sign, notarize & package macOS arm64 and amd64 artifacts
+        env:
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           chmod +x scripts/package-macos.sh
+          NOTARY_FLAG=()
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -n "${APPLE_NOTARY_APPLE_ID:-}" ]; then
+            NOTARY_FLAG=(--notarize)
+          fi
           bash scripts/package-macos.sh \
             --arch arm64 \
             --version "${{ needs.prepare.outputs.version }}" \
             --sign "${{ steps.signing.outputs.identity }}" \
             --skip-frontend \
             --require-dmg \
+            "${NOTARY_FLAG[@]}" \
             --out-dir "dist"
           bash scripts/package-macos.sh \
             --arch amd64 \
@@ -125,33 +149,20 @@ jobs:
             --sign "${{ steps.signing.outputs.identity }}" \
             --skip-frontend \
             --require-dmg \
+            "${NOTARY_FLAG[@]}" \
             --out-dir "dist"
 
-      - name: Notarize DMGs (optional, when Apple notary secrets configured)
-        if: steps.signing.outputs.signed == 'true'
-        env:
-          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
-          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Cleanup temporary signing keychain
+        if: always()
         run: |
-          if [ -n "$APPLE_NOTARY_APPLE_ID" ] && [ -n "$APPLE_NOTARY_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            for arch in arm64 amd64; do
-              DMG="dist/Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-${arch}.dmg"
-              xcrun notarytool submit "$DMG" \
-                --apple-id "$APPLE_NOTARY_APPLE_ID" \
-                --password "$APPLE_NOTARY_PASSWORD" \
-                --team-id "$APPLE_TEAM_ID" \
-                --wait
-              xcrun stapler staple "$DMG"
-            done
-          fi
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12"
 
-      - name: Refresh SHA256SUMS.txt
+      - name: Verify SHA256SUMS.txt
         run: |
           (
             cd dist
-            rm -f SHA256SUMS.txt
-            shasum -a 256 Vibe-Key-Studio-* au05-probe-* > SHA256SUMS.txt
+            shasum -a 256 -c SHA256SUMS.txt
           )
           ls -lh dist/
           cat dist/SHA256SUMS.txt
@@ -188,10 +199,10 @@ jobs:
           body: |
             ## Downloads (macOS)
 
-            | Architecture | Disk Image (`.dmg`) | Archive (`.zip`) |
-            | --- | --- | --- |
-            | **Apple Silicon (M1–M4)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.zip` |
-            | **Intel Mac (`x86_64`)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.zip` |
+            | Architecture | Disk Image (`.dmg`) | Archive (`.zip`) | HID Probe CLI |
+            | --- | --- | --- | --- |
+            | **Apple Silicon (M1–M4)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.zip` | `au05-probe-${{ needs.prepare.outputs.version }}-darwin-arm64` |
+            | **Intel Mac (`x86_64`)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.zip` | `au05-probe-${{ needs.prepare.outputs.version }}-darwin-amd64` |
 
             ### First-Launch Notes (macOS)
             - If this release is ad-hoc signed, clear the quarantine attribute after dragging to `/Applications`:

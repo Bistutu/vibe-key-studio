@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"vibe-key-studio/internal/config"
 	"vibe-key-studio/internal/macos"
@@ -669,13 +670,13 @@ func TestT3CodeProbeCacheSkipsSQLiteWhenUnchanged(t *testing.T) {
 
 	cache := newT3CodeProbeCache(dbPath, "127.0.0.1:3773")
 	cache.nowFn = func() time.Time { return now }
-	cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool) {
+	cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool, bool) {
 		queryCalls++
 		st := StatusIdle
 		if queryCalls > 1 {
 			st = StatusWaitingApproval
 		}
-		return StatusSnapshot{TargetID: "t3-code", Status: st, Source: "sqlite", UpdatedAt: now}, true
+		return StatusSnapshot{TargetID: "t3-code", Status: st, Source: "sqlite", UpdatedAt: now}, true, false
 	}
 	cache.tcpProbeFn = func(_ context.Context, _ string, _ time.Duration) bool {
 		tcpCalls++
@@ -755,5 +756,284 @@ func TestSafeTestTargetReporting(t *testing.T) {
 	}
 	if !strings.Contains(msg, "Cursor") {
 		t.Fatalf("expected human-readable message containing Cursor, got %q", msg)
+	}
+}
+
+func TestHookServerSecurityAndUTF8Hardening(t *testing.T) {
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	srv := NewHookServer(17865, mgr.UpdateStatus).WithTargetValidator(mgr.HasTarget)
+	handler := srv.Handler()
+
+	// 1. Cross-origin browser CSRF requests (Origin / Sec-Fetch-Site: cross-site) MUST be rejected with 403.
+	reqOrigin := httptest.NewRequest(http.MethodPost, "/v1/hook/cursor", bytes.NewBufferString(`{"status":"waiting_approval"}`))
+	reqOrigin.Header.Set("Origin", "https://evil.example.com")
+	recOrigin := httptest.NewRecorder()
+	handler.ServeHTTP(recOrigin, reqOrigin)
+	if recOrigin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Origin header, got %d", recOrigin.Code)
+	}
+
+	reqFetch := httptest.NewRequest(http.MethodPost, "/v1/hook/cursor", bytes.NewBufferString(`{"status":"waiting_approval"}`))
+	reqFetch.Header.Set("Sec-Fetch-Site", "cross-site")
+	recFetch := httptest.NewRecorder()
+	handler.ServeHTTP(recFetch, reqFetch)
+	if recFetch.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", recFetch.Code)
+	}
+
+	// 2. Unknown targetID rejected with 404 (prevents unbounded map growth).
+	reqUnknown := httptest.NewRequest(http.MethodPost, "/v1/hook/random-flood-id", bytes.NewBufferString(`{"status":"running"}`))
+	recUnknown := httptest.NewRecorder()
+	handler.ServeHTTP(recUnknown, reqUnknown)
+	if recUnknown.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown target id, got %d", recUnknown.Code)
+	}
+
+	// 3. Oversized body (>256KB) rejected with 413.
+	bigBody := bytes.Repeat([]byte("a"), maxHookBodyBytes+64)
+	reqBig := httptest.NewRequest(http.MethodPost, "/v1/hook/cursor", bytes.NewReader(bigBody))
+	recBig := httptest.NewRecorder()
+	handler.ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized hook body, got %d", recBig.Code)
+	}
+
+	// 4. Spoofed source is forced to "hook" and long Chinese detail is truncated by runes (valid UTF-8).
+	longCN := strings.Repeat("中文状态测试详情", 30) // 240 runes, 720 bytes
+	payload := `{"status":"running","source":"spoofed-api","detail":"` + longCN + `"}`
+	reqUTF8 := httptest.NewRequest(http.MethodPost, "/v1/hook/cursor", bytes.NewBufferString(payload))
+	recUTF8 := httptest.NewRecorder()
+	handler.ServeHTTP(recUTF8, reqUTF8)
+	if recUTF8.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", recUTF8.Code)
+	}
+	got := mgr.GetStatus("cursor")
+	if got.Source != "hook" {
+		t.Fatalf("expected forced source=hook, got %q", got.Source)
+	}
+	if !utf8.ValidString(got.Detail) || len([]rune(got.Detail)) != 120 {
+		t.Fatalf("expected valid UTF-8 truncated to 120 runes, valid=%v runes=%d", utf8.ValidString(got.Detail), len([]rune(got.Detail)))
+	}
+
+	// 5. Generic notification does NOT hijack to waiting_approval; permission notification DOES.
+	snapInfo := ParseHookPayload("claude-code", []byte(`{"hook_event_name":"Notification","message":"Build succeeded"}`))
+	if snapInfo.Status == StatusWaitingApproval {
+		t.Fatalf("generic info notification must not map to waiting_approval, got %+v", snapInfo)
+	}
+	snapPerm := ParseHookPayload("claude-code", []byte(`{"hook_event_name":"Notification","message":"Permission needed to run Bash"}`))
+	if snapPerm.Status != StatusWaitingApproval {
+		t.Fatalf("permission notification should map to waiting_approval, got %+v", snapPerm)
+	}
+}
+
+func TestHookInstallerHardeningSymlinkPermMatcherAndBackups(t *testing.T) {
+	home := t.TempDir()
+	port := "17865"
+	installer, err := NewHookInstaller(home, func() string { return "http://127.0.0.1:" + port })
+	if err != nil {
+		t.Fatalf("NewHookInstaller: %v", err)
+	}
+
+	// 1. Symlink preservation, 0600 permission preservation, >53-bit integer preservation,
+	//    and shared matcher preservation during UninstallHook.
+	realDir := filepath.Join(home, "dotfiles")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatalf("mkdir dotfiles: %v", err)
+	}
+	realSettings := filepath.Join(realDir, "claude-settings.json")
+	seed := `{
+  "bigId": 9007199254740993,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {"type": "command", "command": "echo sibling-user-hook"},
+          {"type": "http", "url": "http://127.0.0.1:17865/v1/hook/claude-code", "async": true}
+        ]
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(realSettings, []byte(seed), 0o600); err != nil {
+		t.Fatalf("write realSettings: %v", err)
+	}
+	claudePath := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(claudePath), 0o700); err != nil {
+		t.Fatalf("mkdir .claude: %v", err)
+	}
+	if err := os.Symlink(realSettings, claudePath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	// Run 7 rapid installs to test backup cap (<=5 retained) & symlink/perm preservation.
+	for i := 0; i < 7; i++ {
+		if _, err := installer.InstallHook("claude-code"); err != nil {
+			t.Fatalf("InstallHook #%d: %v", i, err)
+		}
+	}
+
+	// Symlink must still be a symlink!
+	linfo, err := os.Lstat(claudePath)
+	if err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink preserved at %s, got mode=%v err=%v", claudePath, linfo.Mode(), err)
+	}
+	// Target file must still be 0600 (never downgraded to 0644)!
+	rinfo, err := os.Stat(realSettings)
+	if err != nil || rinfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected target file perm 0600 preserved, got %v err=%v", rinfo.Mode().Perm(), err)
+	}
+	// >53-bit integer must remain exact!
+	rawReal, _ := os.ReadFile(realSettings)
+	if !strings.Contains(string(rawReal), "9007199254740993") {
+		t.Fatalf("64-bit integer precision lost in settings.json: %s", string(rawReal))
+	}
+	// Backup count must be capped at maxHookBackupsKept (5).
+	entries, _ := os.ReadDir(realDir)
+	bakCount := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".bak") {
+			bakCount++
+		}
+	}
+	if bakCount > maxHookBackupsKept {
+		t.Fatalf("expected at most %d backups retained, got %d", maxHookBackupsKept, bakCount)
+	}
+
+	// CheckHooks must reflect port changes (17865 installed -> change port to 17866 -> false!).
+	port = "17866"
+	for _, st := range installer.CheckHooks() {
+		if st.TargetID == "claude-code" && st.Installed {
+			t.Fatalf("expected CheckHooks=false when hook server port changed to 17866")
+		}
+	}
+	port = "17865"
+
+	// UninstallHook must keep sibling-user-hook inside the shared matcher!
+	if _, err := installer.UninstallHook("claude-code"); err != nil {
+		t.Fatalf("UninstallHook: %v", err)
+	}
+	rawAfter, _ := os.ReadFile(realSettings)
+	if !strings.Contains(string(rawAfter), "sibling-user-hook") {
+		t.Fatalf("UninstallHook deleted sibling user hook in shared matcher: %s", string(rawAfter))
+	}
+	if strings.Contains(string(rawAfter), "/v1/hook/claude-code") {
+		t.Fatalf("vibe-key hook still present after uninstall")
+	}
+
+	// Antigravity install includes PermissionRequest!
+	if _, err := installer.InstallHook("antigravity"); err != nil {
+		t.Fatalf("InstallHook(antigravity): %v", err)
+	}
+	agRaw, _ := os.ReadFile(filepath.Join(home, ".gemini", "config", "hooks.json"))
+	if !strings.Contains(string(agRaw), "PermissionRequest") {
+		t.Fatalf("expected Antigravity hooks to include PermissionRequest")
+	}
+
+	// Non-map root["hooks"] must be refused (not clobbered).
+	cursorPath := filepath.Join(home, ".cursor", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(cursorPath), 0o700); err != nil {
+		t.Fatalf("mkdir .cursor: %v", err)
+	}
+	if err := os.WriteFile(cursorPath, []byte(`{"hooks":["not-a-map"]}`), 0o600); err != nil {
+		t.Fatalf("write bad cursor hooks: %v", err)
+	}
+	if _, err := installer.InstallHook("cursor"); err == nil {
+		t.Fatalf("expected error refusing to clobber non-map hooks field")
+	}
+}
+
+func TestTargetManagerSyncCustomProfilesDecayAndStartStop(t *testing.T) {
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(store, mock)
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	mgr.nowFn = func() time.Time { return now }
+	mgr.errorDecay = 30 * time.Second
+	mgr.offlineGrace = 5 * time.Second
+	mgr.RegisterBuiltinPresets()
+
+	// Save two custom profiles, lock onto custom-a, then remove custom-a from disk and SyncCustomProfiles.
+	if _, err := mgr.SaveCustomProfile(config.ProfileSpec{ID: "custom-a", Name: "Custom A"}); err != nil {
+		t.Fatalf("SaveCustomProfile A: %v", err)
+	}
+	if _, err := mgr.SaveCustomProfile(config.ProfileSpec{ID: "custom-b", Name: "Custom B"}); err != nil {
+		t.Fatalf("SaveCustomProfile B: %v", err)
+	}
+	if err := mgr.SetLockedTarget("custom-a"); err != nil {
+		t.Fatalf("SetLockedTarget: %v", err)
+	}
+	if err := store.DeleteProfile("custom-a"); err != nil {
+		t.Fatalf("store.DeleteProfile: %v", err)
+	}
+	if err := mgr.SyncCustomProfiles(); err != nil {
+		t.Fatalf("SyncCustomProfiles: %v", err)
+	}
+	if mgr.HasTarget("custom-a") {
+		t.Fatalf("expected disk-deleted custom-a pruned by SyncCustomProfiles")
+	}
+	if !mgr.HasTarget("custom-b") {
+		t.Fatalf("expected custom-b preserved by SyncCustomProfiles")
+	}
+	if mgr.ActiveTargetID() == "custom-a" || mgr.ActiveTargetID() == "" {
+		t.Fatalf("expected active target cleanly reset via pickInitialTargetLocked, got %q", mgr.ActiveTargetID())
+	}
+
+	// StatusError decays after errorDecay.
+	mock.Running["com.todesktop.230313mzl4w4u92"] = true
+	mgr.UpdateStatus(StatusSnapshot{TargetID: "cursor", Status: StatusError, Source: "hook", UpdatedAt: now})
+	now = now.Add(35 * time.Second)
+	mgr.PollOnce(context.Background())
+	if got := mgr.GetStatus("cursor").Status; got != StatusIdle {
+		t.Fatalf("expected StatusError to decay to idle while running, got %q", got)
+	}
+
+	// !running transitions push StatusRunning to StatusOffline after offlineGrace.
+	delete(mock.Running, "com.todesktop.230313mzl4w4u92")
+	mgr.UpdateStatus(StatusSnapshot{TargetID: "cursor", Status: StatusRunning, Source: "hook", UpdatedAt: now})
+	now = now.Add(6 * time.Second)
+	mgr.PollOnce(context.Background())
+	if got := mgr.GetStatus("cursor").Status; got != StatusOffline {
+		t.Fatalf("expected StatusRunning to transition to offline promptly when app exits, got %q", got)
+	}
+
+	// Repeated Start/Stop cycles never panic.
+	for i := 0; i < 5; i++ {
+		mgr.Start(context.Background(), 50*time.Millisecond)
+		mgr.Stop()
+	}
+}
+
+func TestT3CodeProbeNoNegativeCacheOnSQLiteBusy(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "statev2.sqlite")
+	if err := os.WriteFile(dbPath, []byte("v1"), 0o644); err != nil {
+		t.Fatalf("write fake db: %v", err)
+	}
+	calls := 0
+	cache := newT3CodeProbeCache(dbPath, "127.0.0.1:3773")
+	cache.tcpProbeFn = func(_ context.Context, _ string, _ time.Duration) bool { return true }
+	cache.queryFn = func(_ context.Context, _ string) (StatusSnapshot, bool, bool) {
+		calls++
+		if calls == 1 {
+			return StatusSnapshot{}, false, true // transient SQLITE_BUSY
+		}
+		return StatusSnapshot{TargetID: "t3-code", Status: StatusRunning, Source: "sqlite", UpdatedAt: time.Now()}, true, false
+	}
+
+	// Poll 1 hits transient SQLITE_BUSY -> must NOT negative-cache!
+	snap1, _ := cache.probe(context.Background(), true)
+	if snap1.Status != StatusIdle {
+		t.Fatalf("expected fallback idle on transient busy, got %+v", snap1)
+	}
+	// Poll 2 on UNCHANGED file must retry and succeed!
+	snap2, _ := cache.probe(context.Background(), true)
+	if snap2.Status != StatusRunning || calls != 2 {
+		t.Fatalf("expected retry after transient busy to return running (calls=%d), got %+v", calls, snap2)
 	}
 }

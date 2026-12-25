@@ -137,6 +137,16 @@ func TestParseHoldKeySoloModifiersAndCombos(t *testing.T) {
 			wantSolo: false,
 		},
 		{
+			name:    "reject double-tap cmd",
+			keys:    []string{"cmd", "cmd"},
+			wantErr: true,
+		},
+		{
+			name:    "reject double-tap fn",
+			keys:    []string{"fn", "fn"},
+			wantErr: true,
+		},
+		{
 			name:    "empty",
 			keys:    nil,
 			wantErr: true,
@@ -219,6 +229,24 @@ func TestParseShortcut(t *testing.T) {
 			wantCode:      0x3F,
 			wantFlags:     FlagSecondaryFn,
 			wantDoubleTap: true,
+		},
+		{
+			name:      "zoom in cmd++",
+			keys:      []string{"cmd++"},
+			wantCode:  0x18,
+			wantFlags: FlagCommand,
+		},
+		{
+			name:      "zoom out cmd + -",
+			keys:      []string{"cmd + -"},
+			wantCode:  0x1B,
+			wantFlags: FlagCommand,
+		},
+		{
+			name:      "trailing space cmd+ ",
+			keys:      []string{"cmd+ "},
+			wantCode:  0x31,
+			wantFlags: FlagCommand,
 		},
 		{
 			name:          "double-tap escape",
@@ -384,4 +412,49 @@ func TestDarwinSmokeReadOnly(t *testing.T) {
 		t.Fatalf("FocusInputBox unexpected error: %v", err)
 	}
 	t.Logf("FocusInputBox: %+v", fres)
+}
+
+func TestRound2AMacOSRegressions(t *testing.T) {
+	// 1. Solo modifier double-taps must set IsSoloModifier=true so SendShortcut uses kCGEventFlagsChanged.
+	for _, tc := range [][]string{{"fn", "fn"}, {"opt", "opt"}, {"right_opt", "right_opt"}, {"fn"}} {
+		sc, err := ParseShortcut(tc)
+		if err != nil {
+			t.Fatalf("ParseShortcut(%v): %v", tc, err)
+		}
+		if !sc.IsSoloModifier {
+			t.Errorf("ParseShortcut(%v): expected IsSoloModifier=true, got %+v", tc, sc)
+		}
+	}
+
+	// 2. Expanded terminal bundle IDs.
+	for _, bid := range []string{"org.alacritty", "io.alacritty", "dev.warp.Warp-Preview", "co.zeit.hyper"} {
+		if !IsTerminalBundleID(bid) {
+			t.Errorf("expected IsTerminalBundleID(%q) == true", bid)
+		}
+	}
+
+	// 3. Headless mode toggle & main-thread dispatcher hook.
+	prev := IsHeadlessMode()
+	SetHeadlessMode(true)
+	if !IsHeadlessMode() {
+		t.Fatal("expected IsHeadlessMode() == true")
+	}
+	SetHeadlessMode(prev)
+
+	if runtime.GOOS == "darwin" {
+		dispatched := false
+		SetMainThreadDispatcher(func(fn func()) {
+			dispatched = true
+			fn()
+		})
+		defer SetMainThreadDispatcher(nil)
+		ids, err := ListInputSourceIDs()
+		if err != nil {
+			t.Fatalf("ListInputSourceIDs: %v", err)
+		}
+		if !dispatched {
+			t.Fatal("expected ListInputSourceIDs to invoke main-thread dispatcher when registered")
+		}
+		t.Logf("Enabled input sources: %d", len(ids))
+	}
 }

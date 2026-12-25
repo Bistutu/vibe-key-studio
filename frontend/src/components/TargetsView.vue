@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import {
-  STATUS_META,
+  getStatusMeta,
   type ActionID,
   type CustomProfileInput,
   type StudioState,
@@ -11,21 +11,25 @@ import CustomProfileModal from "./CustomProfileModal.vue";
 
 const props = defineProps<{
   state: StudioState;
+  onSaveProfile: (profile: CustomProfileInput) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
   lockTarget: [targetId: string];
   focusTarget: [targetId: string];
   testAction: [targetId: string, actionId: ActionID];
-  saveProfile: [profile: CustomProfileInput];
   deleteProfile: [targetId: string];
 }>();
 
 const search = ref("");
 const filterMode = ref<"all" | "running" | "custom">("all");
-const filterIndex = computed(() => (filterMode.value === "all" ? 0 : filterMode.value === "running" ? 1 : 2));
+const filterIndex = computed(() =>
+  filterMode.value === "all" ? 0 : filterMode.value === "running" ? 1 : 2
+);
 const modalOpen = ref(false);
 const editingTarget = ref<TargetSummary | null>(null);
+const modalSaving = ref(false);
+const modalError = ref("");
 
 const filteredTargets = computed(() => {
   const q = search.value.trim().toLowerCase();
@@ -43,60 +47,95 @@ const filteredTargets = computed(() => {
 
 function openCreateModal() {
   editingTarget.value = null;
+  modalError.value = "";
   modalOpen.value = true;
 }
 
 function openEditModal(target: TargetSummary) {
   editingTarget.value = target;
+  modalError.value = "";
   modalOpen.value = true;
 }
 
-function handleSave(profile: CustomProfileInput) {
-  emit("saveProfile", profile);
+function closeModal() {
+  if (modalSaving.value) return;
   modalOpen.value = false;
-  editingTarget.value = null;
+  modalError.value = "";
+}
+
+async function handleSave(profile: CustomProfileInput) {
+  modalSaving.value = true;
+  modalError.value = "";
+  try {
+    await props.onSaveProfile(profile);
+    modalOpen.value = false;
+    editingTarget.value = null;
+  } catch (err) {
+    modalError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    modalSaving.value = false;
+  }
 }
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Compact Toolbar -->
-    <section class="flex flex-wrap items-center justify-between gap-2.5">
+  <div class="flex min-h-full flex-col">
+    <!-- Compact Toolbar (Hairline Bottom Divider) -->
+    <section class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--ui-line)] px-5 py-2.5">
       <div class="flex flex-wrap items-center gap-2">
         <input
           v-model="search"
           type="search"
           placeholder="搜索应用或 Bundle ID..."
-          class="studio-input w-52 rounded-xl px-3 py-1.5 text-xs placeholder:text-[var(--text-muted)]"
+          class="ui-input w-48"
         />
-        <div class="seg-track grid-cols-3 rounded-xl text-xs">
+
+        <div class="seg-track h-7 grid-cols-3" role="tablist" aria-label="目标筛选">
           <span
-            class="seg-thumb rounded-lg"
+            class="seg-thumb"
             :style="{
-              width: 'calc(33.333% - 2px)',
+              width: 'calc(33.333% - 1.5px)',
               transform: `translateX(${filterIndex * 100}%)`,
             }"
           />
           <button
             type="button"
-            class="relative z-10 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors"
-            :class="filterMode === 'all' ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
+            role="tab"
+            :aria-selected="filterMode === 'all'"
+            class="relative z-10 flex items-center justify-center whitespace-nowrap rounded-[4px] px-2.5 text-[11.5px] tabular-nums transition-colors"
+            :class="
+              filterMode === 'all'
+                ? 'font-medium text-[var(--ui-ink)]'
+                : 'text-[var(--ui-muted)] hover:text-[var(--ui-ink)]'
+            "
             @click="filterMode = 'all'"
           >
             全部 {{ state.targets.length }}
           </button>
           <button
             type="button"
-            class="relative z-10 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors"
-            :class="filterMode === 'running' ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
+            role="tab"
+            :aria-selected="filterMode === 'running'"
+            class="relative z-10 flex items-center justify-center whitespace-nowrap rounded-[4px] px-2.5 text-[11.5px] tabular-nums transition-colors"
+            :class="
+              filterMode === 'running'
+                ? 'font-medium text-[var(--ui-ink)]'
+                : 'text-[var(--ui-muted)] hover:text-[var(--ui-ink)]'
+            "
             @click="filterMode = 'running'"
           >
             运行中 {{ state.targets.filter((t) => t.running).length }}
           </button>
           <button
             type="button"
-            class="relative z-10 whitespace-nowrap rounded-lg px-2.5 py-1 transition-colors"
-            :class="filterMode === 'custom' ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'"
+            role="tab"
+            :aria-selected="filterMode === 'custom'"
+            class="relative z-10 flex items-center justify-center whitespace-nowrap rounded-[4px] px-2.5 text-[11.5px] tabular-nums transition-colors"
+            :class="
+              filterMode === 'custom'
+                ? 'font-medium text-[var(--ui-ink)]'
+                : 'text-[var(--ui-muted)] hover:text-[var(--ui-ink)]'
+            "
             @click="filterMode = 'custom'"
           >
             自定义 {{ state.targets.filter((t) => t.kind === 'custom').length }}
@@ -107,74 +146,76 @@ function handleSave(profile: CustomProfileInput) {
       <button
         type="button"
         data-testid="add-custom-app-btn"
-        class="whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] transition"
+        class="ui-btn-primary"
         @click="openCreateModal"
       >
         + 添加自定义应用
       </button>
     </section>
 
-    <!-- Responsive Clean Grid -->
-    <section class="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3" data-testid="targets-grid">
+    <!-- Flat Hairline Target Tiles on Pure Paper Canvas -->
+    <section
+      class="grid grid-cols-1 gap-3 p-5 md:grid-cols-2 xl:grid-cols-3"
+      data-testid="targets-grid"
+    >
       <article
         v-for="target in filteredTargets"
         :key="target.id"
         :data-testid="`target-card-${target.id}`"
-        class="studio-card flex flex-col justify-between rounded-2xl p-4 transition-all"
+        class="flex flex-col justify-between rounded-[8px] border p-3.5 transition-colors"
         :class="
           state.activeTargetId === target.id
-            ? '!border-[var(--accent-border)] ring-1 ring-[var(--accent-border)]'
-            : ''
+            ? 'border-[var(--ui-brand)] bg-[var(--ui-surface-subtle)]'
+            : 'border-[var(--ui-line)] bg-[var(--ui-paper)] hover:border-[color-mix(in_srgb,var(--ui-focus)_45%,var(--ui-line))]'
         "
       >
         <div>
           <div class="flex items-start justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-2.5">
+            <div class="flex min-w-0 items-center gap-2">
               <span
-                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[10px] font-semibold text-white"
                 :style="{ backgroundColor: target.accentColor }"
               >
                 {{ target.name.slice(0, 2).toUpperCase() }}
               </span>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
-                  <h3 class="truncate text-sm font-semibold text-[var(--text-primary)]">{{ target.name }}</h3>
+                  <h3 class="truncate text-[12.5px] font-medium text-[var(--ui-ink)]">
+                    {{ target.name }}
+                  </h3>
                   <span
                     v-if="target.kind === 'custom'"
-                    class="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]"
+                    class="shrink-0 rounded-[4px] bg-[var(--ui-selection)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ui-brand)]"
                   >
                     自定义
                   </span>
                 </div>
-                <div class="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                <div class="truncate font-mono text-[10.5px] text-[var(--ui-muted)]">
                   {{ target.bundleIds[0] || target.processNames[0] || target.id }}
                 </div>
               </div>
             </div>
 
-            <span
-              class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
-              :class="STATUS_META[target.status].badgeClass"
-            >
-              <span class="h-1.5 w-1.5 rounded-full" :class="STATUS_META[target.status].dotClass" />
-              {{ STATUS_META[target.status].label }}
+            <span class="shrink-0" :class="getStatusMeta(target.status).badgeClass">
+              <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(target.status).dotClass" />
+              {{ getStatusMeta(target.status).label }}
             </span>
           </div>
 
-          <p class="mt-2.5 line-clamp-2 min-h-[2rem] text-xs text-[var(--text-secondary)]">
+          <p class="mt-2 line-clamp-2 min-h-[30px] text-[11px] leading-[1.45] text-[var(--ui-muted)]">
             {{ target.statusDetail || (target.running ? "运行中，等待按键触发" : "未运行") }}
           </p>
         </div>
 
-        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-3">
+        <div class="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--ui-line-subtle)] pt-2.5">
           <button
             type="button"
             :data-testid="`target-lock-${target.id}`"
-            class="rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
+            class="inline-flex h-6 items-center rounded-[6px] px-2 text-[11px] font-medium transition-colors"
             :class="
               state.activeTargetId === target.id && state.routingMode === 'locked'
-                ? 'bg-[var(--accent)] text-white'
-                : 'studio-btn-secondary'
+                ? 'bg-[var(--ui-brand)] text-[var(--ui-on-brand)]'
+                : 'ui-btn-compact'
             "
             @click="emit('lockTarget', target.id)"
           >
@@ -182,14 +223,14 @@ function handleSave(profile: CustomProfileInput) {
           </button>
           <button
             type="button"
-            class="studio-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
+            class="ui-btn-compact"
             @click="emit('focusTarget', target.id)"
           >
             聚焦
           </button>
           <button
             type="button"
-            class="studio-btn-secondary rounded-lg px-2.5 py-1 text-[11px] font-medium transition"
+            class="ui-btn-compact"
             @click="emit('testAction', target.id, 'voice_toggle')"
           >
             测试
@@ -198,7 +239,7 @@ function handleSave(profile: CustomProfileInput) {
           <div v-if="target.kind === 'custom'" class="ml-auto flex items-center gap-1">
             <button
               type="button"
-              class="rounded-lg px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              class="ui-btn-ghost"
               @click="openEditModal(target)"
             >
               编辑
@@ -206,7 +247,8 @@ function handleSave(profile: CustomProfileInput) {
             <button
               type="button"
               :data-testid="`target-delete-${target.id}`"
-              class="rounded-lg px-2 py-1 text-[11px] text-rose-500 hover:bg-rose-500/10"
+              class="ui-btn-ghost"
+              style="color: var(--ui-blocked);"
               @click="emit('deleteProfile', target.id)"
             >
               删除
@@ -219,7 +261,9 @@ function handleSave(profile: CustomProfileInput) {
     <CustomProfileModal
       :open="modalOpen"
       :editing="editingTarget"
-      @close="modalOpen = false"
+      :saving="modalSaving"
+      :error-message="modalError"
+      @close="closeModal"
       @save="handleSave"
     />
   </div>

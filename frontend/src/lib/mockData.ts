@@ -21,16 +21,16 @@ export function createDefaultLayers(): LayerConfig[] {
     {
       index: 1,
       name: "Layer 2: 应用与会话切换",
-      subtitle: "快速在 Antigravity、Codex、Claude 与 T3 Code 间穿梭",
+      subtitle: "快速切换或锁定 Antigravity / Codex 等 AI 目标，旋转切换目标或会话",
       keys: [
-        { label: "Key 1 · Antigravity", short: "focus", long: "cycle_target", targetOverride: "antigravity" },
-        { label: "Key 2 · Codex", short: "focus", long: "cycle_target", targetOverride: "codex" },
-        { label: "Key 3 · 会话", short: "quick_switcher", long: "toggle_follow_mode" },
+        { label: "Antigravity", mode: "tap_hold", short: "focus", long: "lock_target", targetOverride: "antigravity" },
+        { label: "Codex", mode: "tap_hold", short: "focus", long: "lock_target", targetOverride: "codex" },
+        { label: "快捷切换", mode: "tap_hold", short: "quick_switcher", long: "toggle_follow_mode" },
       ],
       knob: {
-        cw: "next_session",
-        ccw: "prev_session",
-        press: "approve",
+        cw: "cycle_target",
+        ccw: "prev_target",
+        press: "smart_confirm",
         longPress: "next_layer",
       },
     },
@@ -104,7 +104,7 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
       },
     },
     {
-      id: "t3code",
+      id: "t3-code",
       name: "T3 Code",
       kind: "builtin",
       accentColor: "#a855f7",
@@ -253,6 +253,7 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
 export function createInitialMockState(): StudioState {
   const now = new Date().toISOString();
   return {
+    revision: 1,
     appName: "Vibe Key Studio",
     appVersion: "0.1.0",
     goVersion: "go1.27.5 (standalone mock)",
@@ -301,7 +302,7 @@ export function createInitialMockState(): StudioState {
       settings: {
         standbySec: 300,
         sleepSec: 3600,
-        micNoiseReduction: 2,
+        micNoiseReduction: 1,
         ledMode: "working",
         ledBrightness: 75,
       },

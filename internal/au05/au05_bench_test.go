@@ -71,6 +71,170 @@ func TestGestureRecognizerMechanicalDebounce(t *testing.T) {
 	mu.Unlock()
 }
 
+func TestGestureRecognizerPressChatterDoesNotDropPTTAndOrdering(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	var (
+		mu     sync.Mutex
+		events []InputEvent
+	)
+	rec := NewGestureRecognizer(450*time.Millisecond, func(ev InputEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	rec.SetDebounceWindow(20 * time.Millisecond)
+	rec.nowFn = func() time.Time { return now }
+	// Use a no-op timer hook so we deterministically control release vs timer ordering.
+	rec.afterFunc = func(d time.Duration, fn func()) *time.Timer {
+		return time.NewTimer(time.Hour)
+	}
+
+	// 1. Brief 3ms press-chatter on initial PTT press must NOT suppress the settled Down 3ms later.
+	rec.HandleRaw(ControlKey1, true, 0x70, false)
+	now = now.Add(3 * time.Millisecond)
+	rec.HandleRaw(ControlKey1, false, 0x70, false) // brief chatter up (<20ms)
+	now = now.Add(3 * time.Millisecond)
+	rec.HandleRaw(ControlKey1, true, 0x70, false) // settled PTT down must be accepted!
+	if len(rec.PressedControls()) != 1 || rec.PressedControls()[0] != ControlKey1 {
+		t.Fatalf("settled PTT down was dropped by press-chatter; pressed=%v", rec.PressedControls())
+	}
+
+	// 2. Release at >= threshold before timer fires must emit LongPress BEFORE Up.
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+
+	now = now.Add(500 * time.Millisecond)
+	rec.HandleRaw(ControlKey1, false, 0x70, false)
+
+	mu.Lock()
+	if len(events) != 2 || events[0].Gesture != GestureLongPress || events[1].Gesture != GestureUp {
+		t.Fatalf("expected [LongPress, Up] ordering on threshold release, got %+v", events)
+	}
+	mu.Unlock()
+}
+
+type asyncReplyTransport struct {
+	*VirtualTransport
+	onReport func([]byte)
+}
+
+func (a *asyncReplyTransport) Start(onReport func([]byte), onConn func(bool, error)) error {
+	a.onReport = onReport
+	return a.VirtualTransport.Start(func(rep []byte) {
+		cp := append([]byte(nil), rep...)
+		go func() {
+			time.Sleep(2 * time.Millisecond)
+			onReport(cp)
+		}()
+	}, onConn)
+}
+
+func TestManagerSleepingClearedWriteAckIsolationAndBoundsValidation(t *testing.T) {
+	mgr := NewManager(ManagerOptions{
+		InitialMode: ModeVirtual,
+		VirtualFactory: func() *VirtualTransport {
+			return NewVirtualTransport()
+		},
+		HardwareFactory: func() DeviceTransport {
+			return &asyncReplyTransport{VirtualTransport: NewVirtualTransport()}
+		},
+		HeartbeatInterval: 30 * time.Millisecond,
+		TelemetryInterval: 40 * time.Millisecond,
+		RequestTimeout:    400 * time.Millisecond,
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	// Verify Sleep -> Reconnect clears sleeping hint cleanly.
+	mgr.HandleSystemSleep()
+	if got := mgr.State().ConnectionHint; got != "系统休眠中（已归还离线预设）" {
+		t.Fatalf("sleep hint = %q", got)
+	}
+	if err := mgr.Reconnect(); err != nil {
+		t.Fatalf("Reconnect error: %v", err)
+	}
+	if got := mgr.State().ConnectionHint; got == "系统休眠中（已归还离线预设）" {
+		t.Fatalf("Reconnect did not clear sleeping ConnectionHint: %q", got)
+	}
+
+	// Verify Sleep -> SetMode(ModeHardware with async transport) clears sleeping and isolates Write ACK vs Read-Back.
+	mgr.HandleSystemSleep()
+	if err := mgr.SetMode(ModeHardware); err != nil {
+		t.Fatalf("SetMode(hardware/async) error: %v", err)
+	}
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected && mgr.State().SoftwareOnline {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var setErr error
+	go func() {
+		defer wg.Done()
+		if err := mgr.SetStandbySeconds(ctx, 450); err != nil {
+			setErr = err
+			return
+		}
+		if err := mgr.SetSleepSeconds(ctx, 2400); err != nil {
+			setErr = err
+			return
+		}
+		if err := mgr.SetBrightness(ctx, 72); err != nil {
+			setErr = err
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5; i++ {
+			_ = mgr.RefreshTelemetry(ctx)
+		}
+	}()
+	wg.Wait()
+	if setErr != nil {
+		t.Fatalf("async read-before-write / write-ACK / read-back failed under concurrency: %v", setErr)
+	}
+
+	st := mgr.State()
+	if st.StandbySeconds != 450 || st.SleepSeconds != 2400 || st.Brightness != 72 {
+		t.Fatalf("unexpected async settings state: standby=%d sleep=%d brightness=%d", st.StandbySeconds, st.SleepSeconds, st.Brightness)
+	}
+
+	// Verify applyReplyState rejects non-CmdDevice frames and out-of-range brightness (>100).
+	badBright := ParsedFrame{
+		Cmd:     CmdDevice,
+		IsReply: true,
+		Group:   OpBrightness.Group,
+		Op:      OpBrightness.Op,
+		Access:  AccessRead + 0x10,
+	}
+	badBright.Raw[4] = 250
+	mgr.applyReplyState(badBright)
+	if mgr.State().Brightness != 72 {
+		t.Fatalf("out-of-range brightness (250) was not rejected: got %d", mgr.State().Brightness)
+	}
+
+	nonDevice := ParsedFrame{
+		Cmd:     CmdUSB,
+		IsReply: true,
+		Group:   OpBrightness.Group,
+		Op:      OpBrightness.Op,
+		Access:  AccessRead + 0x10,
+	}
+	nonDevice.Raw[4] = 10
+	mgr.applyReplyState(nonDevice)
+	if mgr.State().Brightness != 72 {
+		t.Fatalf("non-CmdDevice frame mutated brightness: got %d", mgr.State().Brightness)
+	}
+}
+
 func TestManagerSystemSleepAndWakeHandoff(t *testing.T) {
 	mgr := NewManager(ManagerOptions{
 		InitialMode:        ModeVirtual,

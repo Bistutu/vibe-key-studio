@@ -7,7 +7,7 @@ import type {
   PTTConfig,
   StudioState,
 } from "../types/studio";
-import { shouldShowReadinessStrip } from "../lib/studioHelpers";
+import { formatHumanActivity, shouldShowReadinessStrip } from "../lib/studioHelpers";
 import VibeKeyDeck from "./VibeKeyDeck.vue";
 
 const props = defineProps<{
@@ -21,6 +21,7 @@ const emit = defineEmits<{
   triggerControl: [control: ControlIndex, gesture: GestureKind];
   keyHold: [control: ControlIndex, down: boolean];
   updatePtt: [ptt: PTTConfig];
+  clearActivities: [];
   requestAccessibility: [];
   enableVirtualMode: [];
   dismissOnboarding: [];
@@ -43,42 +44,35 @@ const showReadiness = computed(() => shouldShowReadinessStrip(props.state));
 
 const shortLayerTitles = ["Layer 1 助手", "Layer 2 切换", "Layer 3 工作区"];
 
-const visibleActivities = computed(() =>
-  historyExpanded.value ? props.state.activities.slice(0, 15) : props.state.activities.slice(0, 2)
-);
-
-function formatTime(iso: string): string {
-  try {
-    return new Date(iso).toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    });
-  } catch {
-    return iso;
-  }
-}
+const visibleActivities = computed(() => {
+  const slice = historyExpanded.value
+    ? props.state.activities.slice(0, 15)
+    : props.state.activities.slice(0, 3);
+  return slice.map((entry) => ({
+    entry,
+    human: formatHumanActivity(entry),
+  }));
+});
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Calm 3-Step Readiness Strip (auto-hides once ready or dismissed) -->
+  <div class="flex min-h-full flex-col">
+    <!-- Optional Calm Readiness Bar (flat hairline strip, auto-hides when ready) -->
     <section
       v-if="showReadiness"
       data-testid="onboarding-card"
-      class="studio-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3"
+      class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-5 py-2"
     >
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <span class="font-semibold text-[var(--text-primary)]">快速就绪</span>
+      <div class="flex flex-wrap items-center gap-2 text-[11px]">
+        <span class="font-medium text-[var(--ui-ink)]">快速就绪</span>
 
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+          class="inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors"
           :class="
             state.permissions.accessibility
-              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-              : 'border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+              ? 'status-pill-done'
+              : 'status-pill-waiting hover:opacity-90 cursor-pointer'
           "
           @click="!state.permissions.accessibility && emit('requestAccessibility')"
         >
@@ -88,11 +82,11 @@ function formatTime(iso: string): string {
 
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition"
+          class="inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors"
           :class="
             state.device.connected || state.device.transportMode === 'virtual'
-              ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-              : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]'
+              ? 'status-pill-done'
+              : 'border border-[var(--ui-line)] bg-[var(--ui-paper)] text-[var(--ui-ink)] hover:bg-[var(--ui-hover)] cursor-pointer'
           "
           @click="!(state.device.connected || state.device.transportMode === 'virtual') && emit('enableVirtualMode')"
         >
@@ -100,7 +94,7 @@ function formatTime(iso: string): string {
           <span>连接 AU05 或开启模拟</span>
         </button>
 
-        <span class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+        <span class="inline-flex h-6 items-center gap-1 rounded-[4px] bg-[var(--ui-control)] px-2 text-[11px] text-[var(--ui-muted)]">
           <span>3.</span>
           <span>按住 Key 1 试说豆包语音</span>
         </span>
@@ -109,23 +103,25 @@ function formatTime(iso: string): string {
       <button
         type="button"
         data-testid="onboarding-dismiss-btn"
-        class="shrink-0 whitespace-nowrap text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+        class="ui-btn-ghost"
         @click="emit('dismissOnboarding')"
       >
         不再提示
       </button>
     </section>
 
-    <!-- Sliding Segmented Layer Switcher -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
+    <!-- Layer Switcher Bar (Hairline Bottom Divider) -->
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-line)] px-5 py-2.5">
       <div
-        class="seg-track grid-cols-3 rounded-xl"
+        class="seg-track h-7 grid-cols-3"
+        role="tablist"
+        aria-label="键位层"
         data-testid="layer-switcher"
       >
         <span
-          class="seg-thumb rounded-lg"
+          class="seg-thumb"
           :style="{
-            width: `calc(${100 / Math.max(1, state.layers.length)}% - 2px)`,
+            width: `calc(${100 / Math.max(1, state.layers.length)}% - 1.5px)`,
             transform: `translateX(${state.activeLayer * 100}%)`,
           }"
         />
@@ -133,12 +129,14 @@ function formatTime(iso: string): string {
           v-for="layer in state.layers"
           :key="layer.index"
           type="button"
+          role="tab"
+          :aria-selected="state.activeLayer === layer.index"
           :data-testid="`layer-tab-${layer.index}`"
-          class="relative z-10 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors"
+          class="relative z-10 flex items-center justify-center rounded-[4px] px-3 text-[12px] whitespace-nowrap transition-colors"
           :class="
             state.activeLayer === layer.index
-              ? 'text-[var(--text-primary)] font-semibold'
-              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              ? 'font-medium text-[var(--ui-ink)]'
+              : 'text-[var(--ui-muted)] hover:text-[var(--ui-ink)]'
           "
           @click="emit('selectLayer', layer.index)"
         >
@@ -146,86 +144,104 @@ function formatTime(iso: string): string {
         </button>
       </div>
 
-      <span class="truncate text-xs text-[var(--text-muted)]">
+      <span class="truncate text-[11px] text-[var(--ui-muted)]">
         {{ activeLayer.subtitle }}
       </span>
     </div>
 
-    <!-- Clean 2-Column Hardware Deck + Contextual Inspector -->
-    <VibeKeyDeck
-      :layer="activeLayer"
-      :device="state.device"
-      :ptt="state.ptt"
-      :ptt-active="state.pttActive"
-      :key-previews="state.keyPreviews"
-      :active-target="activeTarget"
-      :targets="state.targets"
-      @trigger="(c, g) => emit('triggerControl', c, g)"
-      @key-hold="(c, down) => emit('keyHold', c, down)"
-      @update-layer="(l) => emit('updateLayer', l)"
-      @reset-layer="(idx) => emit('resetLayer', idx)"
-      @update-ptt="(p) => emit('updatePtt', p)"
-    />
+    <!-- Edge-to-Edge 2-Column Hardware Deck + Contextual Inspector -->
+    <div class="flex flex-1 flex-col">
+      <VibeKeyDeck
+        class="flex-1"
+        :layer="activeLayer"
+        :device="state.device"
+        :ptt="state.ptt"
+        :ptt-active="state.pttActive"
+        :key-previews="state.keyPreviews"
+        :active-target="activeTarget"
+        :targets="state.targets"
+        @trigger="(c, g) => emit('triggerControl', c, g)"
+        @key-hold="(c, down) => emit('keyHold', c, down)"
+        @update-layer="(l) => emit('updateLayer', l)"
+        @reset-layer="(idx) => emit('resetLayer', idx)"
+        @update-ptt="(p) => emit('updatePtt', p)"
+      />
+    </div>
 
-    <!-- Compact Collapsible Recent Activity Footer Bar -->
+    <!-- Clean Human-Readable Activity Footer (Hairline Divided, Zero Nested Cards) -->
     <section
-      class="studio-card rounded-2xl px-4 py-3"
+      class="border-t border-[var(--ui-line)] bg-[var(--ui-surface-subtle)] px-5 py-3"
       data-testid="activity-feed"
     >
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2">
-          <span class="text-xs font-semibold text-[var(--text-primary)]">最近动作</span>
-          <span class="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+          <span class="text-[12px] font-medium text-[var(--ui-ink)]">最近活动</span>
+          <span class="rounded-[4px] bg-[var(--ui-control)] px-1.5 py-0.5 text-[10px] text-[var(--ui-muted)] tabular-nums">
             {{ state.activities.length }}
           </span>
         </div>
-        <button
-          v-if="state.activities.length > 2"
-          type="button"
-          data-testid="activity-expand-btn"
-          class="text-[11px] font-medium text-[var(--accent-text)] hover:underline"
-          @click="historyExpanded = !historyExpanded"
-        >
-          {{ historyExpanded ? "收起历史" : `展开全部 (${Math.min(state.activities.length, 15)})` }}
-        </button>
+        <div class="flex items-center gap-1">
+          <button
+            v-if="state.activities.length > 0"
+            type="button"
+            data-testid="activity-clear-btn"
+            class="ui-btn-ghost"
+            @click="emit('clearActivities')"
+          >
+            清空
+          </button>
+          <button
+            v-if="state.activities.length > 3"
+            type="button"
+            data-testid="activity-expand-btn"
+            class="ui-btn-ghost text-[var(--ui-brand)]"
+            @click="historyExpanded = !historyExpanded"
+          >
+            {{ historyExpanded ? "收起" : `查看全部 (${Math.min(state.activities.length, 15)})` }}
+          </button>
+        </div>
       </div>
 
-      <div v-if="state.activities.length === 0" class="py-2 text-xs text-[var(--text-muted)]">
-        点击或按住上方 AU05 按键即可测试动作分发。
+      <div v-if="state.activities.length === 0" class="pt-2 text-[11px] text-[var(--ui-muted)]">
+        点击或按住上方 AU05 按键，即可在此查看实时执行记录。
       </div>
 
       <TransitionGroup
         v-else
         name="activity-slide"
         tag="div"
-        class="mt-2 divide-y divide-[var(--border-subtle)]"
-        :class="historyExpanded ? 'max-h-56 overflow-y-auto pr-1' : ''"
+        class="mt-1.5 divide-y divide-[var(--ui-line-subtle)]"
+        :class="historyExpanded ? 'max-h-48 overflow-y-auto pr-1' : ''"
       >
         <div
-          v-for="item in visibleActivities"
-          :key="item.id"
-          class="flex items-center justify-between gap-2 py-1.5 text-xs"
+          v-for="{ entry, human } in visibleActivities"
+          :key="entry.id"
+          :title="human.rawDetail"
+          class="flex items-center justify-between gap-3 py-1.5 text-[11.5px]"
           data-testid="activity-item"
         >
           <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">{{ formatTime(item.timestamp) }}</span>
-            <span class="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-              {{ item.control }} · {{ item.gesture }}
-            </span>
-            <span class="shrink-0 font-medium text-[var(--accent-text)]">{{ item.targetName }}</span>
-            <span class="truncate text-[var(--text-primary)]">{{ item.actionLabel }}</span>
-            <span class="hidden truncate text-[var(--text-muted)] md:inline">— {{ item.message }}</span>
+            <span class="shrink-0 text-[11px] text-[var(--ui-muted)] tabular-nums">{{ human.time }}</span>
+            <span class="text-[var(--ui-line)]">·</span>
+            <span class="shrink-0 font-medium text-[var(--ui-brand)]">{{ human.target }}</span>
+            <span class="text-[var(--ui-line)]">·</span>
+            <span class="truncate text-[var(--ui-ink)]">{{ human.summary }}</span>
           </div>
-          <span
-            class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
-            :class="
-              item.ok
-                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                : 'bg-rose-500/12 text-rose-600 dark:text-rose-300'
-            "
-          >
-            {{ item.ok ? "成功" : "提示" }}
-          </span>
+
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span
+              v-if="human.controlTag"
+              class="rounded-[4px] bg-[var(--ui-control)] px-1.5 py-0.5 text-[10px] text-[var(--ui-muted)]"
+            >
+              {{ human.controlTag }}
+            </span>
+            <span
+              class="status-pill"
+              :class="entry.ok ? 'status-pill-done' : 'status-pill-blocked'"
+            >
+              {{ entry.ok ? "成功" : "提示" }}
+            </span>
+          </div>
         </div>
       </TransitionGroup>
     </section>

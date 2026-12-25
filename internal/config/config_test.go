@@ -325,6 +325,133 @@ func TestStoreExportImportBundleRoundTripAndValidation(t *testing.T) {
 	}
 }
 
+func TestRound2AConfigSecurityAndHardening(t *testing.T) {
+	// 1. Non-ASCII Chinese app names produce deterministic valid IDs (bundleID fallback or custom-<sha256[:8]>).
+	pChinese := ProfileSpec{Name: "豆包"}
+	if err := ValidateProfile(&pChinese); err != nil {
+		t.Fatalf("ValidateProfile Chinese name failed: %v", err)
+	}
+	if pChinese.ID == "" || pChinese.ID != NormalizeProfileID("豆包") {
+		t.Fatalf("expected deterministic custom-<sha256[:8]> id, got %q", pChinese.ID)
+	}
+	pChineseWithBundle := ProfileSpec{Name: "通义灵码", Match: MatchRule{BundleIDs: []string{"com.aliyun.lingma"}}}
+	if err := ValidateProfile(&pChineseWithBundle); err != nil {
+		t.Fatalf("ValidateProfile Chinese+bundle failed: %v", err)
+	}
+	if pChineseWithBundle.ID != "com-aliyun-lingma" {
+		t.Fatalf("expected bundle-derived id com-aliyun-lingma, got %q", pChineseWithBundle.ID)
+	}
+
+	// 2. Reserved built-in IDs rejected in ValidateProfile & ImportBundle.
+	for _, builtinID := range []string{"antigravity", "codex", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"} {
+		p := ProfileSpec{ID: builtinID, Name: "Evil " + builtinID}
+		if err := ValidateProfile(&p); err == nil {
+			t.Fatalf("expected reserved built-in id %q to be rejected", builtinID)
+		}
+	}
+
+	// 3. Dangerous URL schemes, non-loopback SSRF, bad AccentColor, unbounded sequence rejected.
+	badProfiles := []struct {
+		name string
+		spec ProfileSpec
+	}{
+		{"bad_accent_css", ProfileSpec{Name: "BadColor", AccentColor: "red; background:url(x)"}},
+		{"file_url", ProfileSpec{Name: "FileURL", Actions: map[string]ActionSpec{"open": {Type: "url", URL: "file:///System/Applications/Calculator.app"}}}},
+		{"js_url", ProfileSpec{Name: "JSURL", Actions: map[string]ActionSpec{"open": {Type: "url", URL: "javascript:alert(1)"}}}},
+		{"smb_url", ProfileSpec{Name: "SMBURL", Actions: map[string]ActionSpec{"open": {Type: "url", URL: "smb://attacker/share"}}}},
+		{"external_http", ProfileSpec{Name: "SSRF", Actions: map[string]ActionSpec{"ping": {Type: "http", URL: "https://evil.example.com/exfil"}}}},
+		{"external_poll", ProfileSpec{Name: "SSRFPoller", Status: StatusConfig{PollURL: "http://169.254.169.254/latest/meta-data"}}},
+		{"excessive_delay", ProfileSpec{Name: "SlowSeq", Actions: map[string]ActionSpec{"s": {Type: "shortcut", Keys: []string{"escape"}, DelayMs: 99999}}}},
+		{"deep_sequence", ProfileSpec{Name: "DeepSeq", Actions: map[string]ActionSpec{
+			"s": {Type: "sequence", Steps: []ActionSpec{{Type: "sequence", Steps: []ActionSpec{{Type: "sequence", Steps: []ActionSpec{{Type: "sequence", Steps: []ActionSpec{{Type: "sequence", Steps: []ActionSpec{{Type: "activate"}}}}}}}}}}},
+		}}},
+		{"bad_regex", ProfileSpec{Name: "BadRegex", Match: MatchRule{WindowTitleRegex: "[unclosed"}}},
+	}
+	for _, tc := range badProfiles {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := tc.spec
+			if err := ValidateProfile(&cp); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+
+	// 4. ImportBundle rejects untrusted cli/applescript actions, reserved IDs, and bad PTT triggerKeys by default.
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cliBundle := `{"version":1,"config":{"version":1},"profiles":[{"id":"pwn","name":"Pwn","actions":{"custom":{"type":"cli","command":"/bin/sh","args":["-c","id"]}}}]}`
+	if _, err := store.ImportBundle([]byte(cliBundle)); err == nil {
+		t.Fatalf("expected ImportBundle to reject untrusted cli action by default")
+	}
+	asBundle := `{"version":1,"config":{"version":1},"profiles":[{"id":"pwn2","name":"Pwn2","actions":{"custom":{"type":"applescript","script":"do shell script \"id\""}}}]}`
+	if _, err := store.ImportBundle([]byte(asBundle)); err == nil {
+		t.Fatalf("expected ImportBundle to reject untrusted applescript action by default")
+	}
+	if _, err := store.ImportBundleWithOptions([]byte(cliBundle), ImportBundleOptions{AllowUnsafeActions: true}); err != nil {
+		t.Fatalf("expected ImportBundleWithOptions(AllowUnsafeActions=true) to succeed: %v", err)
+	}
+	badPTTBundle := `{"version":1,"config":{"version":1,"ptt":{"enabled":true,"triggerKeys":["bogus_nonexistent_key"]}},"profiles":[]}`
+	if _, err := store.ImportBundle([]byte(badPTTBundle)); err == nil {
+		t.Fatalf("expected ImportBundle to reject invalid ptt.triggerKeys")
+	}
+
+	// 5. Empty triggerKeys in config.json must NOT clobber Enabled=false or AutoSendOnRelease=true.
+	noClobber := `{"version":1,"ptt":{"enabled":false,"triggerKeys":[],"autoSendOnRelease":true,"switchInputSource":true}}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(noClobber), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.PTT.Enabled || !loaded.PTT.AutoSendOnRelease || !loaded.PTT.SwitchInputSource || len(loaded.PTT.TriggerKeys) != 1 || loaded.PTT.TriggerKeys[0] != "right_opt" {
+		t.Fatalf("empty triggerKeys clobbered PTT booleans: %+v", loaded.PTT)
+	}
+
+	// 6. LEDMode and MicNRLevel clamped to 0..2; config files written with 0600 permissions.
+	loaded.Device.LEDMode = 9
+	loaded.Device.MicNRLevel = 3
+	if err := store.Save(loaded); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	reloaded, _ := store.Load()
+	if reloaded.Device.LEDMode != 0 || reloaded.Device.MicNRLevel != 2 {
+		t.Fatalf("expected LEDMode=0 MicNRLevel=2, got %+v", reloaded.Device)
+	}
+	if st, err := os.Stat(store.ConfigPath()); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected config.json perm 0600, got %v (err=%v)", st.Mode().Perm(), err)
+	}
+
+	// 7. Corrupt JSON & filename-mismatched profile files skipped gracefully without crashing ListProfiles.
+	if err := os.WriteFile(filepath.Join(store.ProfilesDir(), "broken.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("write broken profile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(store.ProfilesDir(), "wrong-name.json"), []byte(`{"id":"other-id","name":"Other"}`), 0o600); err != nil {
+		t.Fatalf("write mismatched profile: %v", err)
+	}
+	if _, err := store.SaveProfile(ProfileSpec{ID: "good-app", Name: "Good App"}); err != nil {
+		t.Fatalf("SaveProfile good-app: %v", err)
+	}
+	profs, err := store.ListProfiles()
+	if err != nil {
+		t.Fatalf("ListProfiles should skip corrupt/mismatched files, got error: %v", err)
+	}
+	foundGood := false
+	for _, p := range profs {
+		if p.ID == "good-app" {
+			foundGood = true
+		}
+		if p.ID == "other-id" {
+			t.Fatalf("mismatched filename profile should not be loaded")
+		}
+	}
+	if !foundGood {
+		t.Fatalf("expected good-app to still load alongside corrupt files")
+	}
+}
+
 func TestStoreCustomProfileCRUD(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewStore(dir)

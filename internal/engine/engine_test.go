@@ -189,7 +189,7 @@ func TestActionEnginePushToTalkHoldReleaseAndSuppression(t *testing.T) {
 		t.Fatalf("expected right_opt & focus tier in message, got %q", start.Message)
 	}
 
-	// 2. While held, GestureLongPress fired by au05.GestureRecognizer MUST be suppressed!
+	// 2. Long hold (>=450ms): GestureLongPress fired by au05.GestureRecognizer MUST be suppressed!
 	if suppressed := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureLongPress}); suppressed != nil {
 		t.Fatalf("expected long_press to be suppressed during PTT, got %+v", suppressed)
 	}
@@ -203,15 +203,17 @@ func TestActionEnginePushToTalkHoldReleaseAndSuppression(t *testing.T) {
 		t.Fatalf("expected PTTActive() == false after release")
 	}
 
-	// 4. Trailing GestureShortPress (when held <450ms) MUST also be suppressed!
+	// 4. Short hold (<450ms): Down -> Up -> trailing GestureShortPress MUST be suppressed!
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
 	if suppressed := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress}); suppressed != nil {
-		t.Fatalf("expected trailing short_press to be suppressed after PTT, got %+v", suppressed)
+		t.Fatalf("expected trailing short_press to be suppressed after short PTT hold, got %+v", suppressed)
 	}
 
 	// Verify call sequence: ActivateApp -> FocusInputBox -> HoldKeyDown -> HoldKeyUp.
 	assertMethodOrder(t, mock.RecordedCalls(), "ActivateApp", "FocusInputBox", "HoldKeyDown", "HoldKeyUp")
-	if len(pttStates) != 2 || !pttStates[0] || pttStates[1] {
-		t.Fatalf("expected PTT callbacks [true, false], got %v", pttStates)
+	if len(pttStates) != 4 || !pttStates[0] || pttStates[1] || !pttStates[2] || pttStates[3] {
+		t.Fatalf("expected PTT callbacks [true, false, true, false], got %v", pttStates)
 	}
 }
 
@@ -244,6 +246,21 @@ func TestActionEnginePTTAutoSendDoubaoSwitchAndSafetyRelease(t *testing.T) {
 	stop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp, Simulated: true})
 	if stop == nil || !stop.OK || !strings.Contains(stop.Message, "自动发送") {
 		t.Fatalf("expected auto-send message on PTT stop, got %+v", stop)
+	}
+	// Wait briefly for the cancellable 1ms AutoSend timer to fire.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		found := false
+		for _, c := range mock.RecordedCalls() {
+			if c.Method == "SendShortcut" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	assertMethodOrder(t, mock.RecordedCalls(), "FocusInputBox", "SelectInputSource", "HoldKeyDown", "HoldKeyUp", "SendShortcut")
 	assertLastShortcut(t, mock, []string{"return"})
@@ -488,5 +505,201 @@ func assertMethodOrder(t *testing.T, calls []macos.RecordedCall, want ...string)
 			got = append(got, c.Method)
 		}
 		t.Fatalf("expected method subsequence %v, got %v", want, got)
+	}
+}
+
+func TestRound2AConfigPersisterSingleOwner(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, _ := setupTestEngine(t)
+
+	// Authoritative config owned by caller (e.g. StudioService) with custom Theme & Device.
+	ownerCfg := config.DefaultConfig()
+	ownerCfg.Theme = config.ThemeLight
+	ownerCfg.Device.StandbySec = 900
+	mutateCount := 0
+	eng.SetConfigPersister(func(mutate func(*config.AppConfig)) error {
+		mutateCount++
+		if mutate != nil {
+			mutate(ownerCfg)
+		}
+		return nil
+	})
+
+	if err := eng.SetActiveLayer(1); err != nil {
+		t.Fatalf("SetActiveLayer: %v", err)
+	}
+	_ = eng.ExecuteAction(ctx, "hardware", "knob_cw", "rotate_cw", targets.ActionCycleTarget, "", nil)
+	if ownerCfg.Theme != config.ThemeLight || ownerCfg.Device.StandbySec != 900 {
+		t.Fatalf("ActionEngine clobbered owner Theme/Device: %+v", ownerCfg)
+	}
+	if ownerCfg.ActiveLayer != 1 || ownerCfg.RoutingMode != config.RoutingLocked || ownerCfg.LockedTarget != mgr.LockedTargetID() {
+		t.Fatalf("expected hardware mutations persisted to ownerCfg, got layer=%d mode=%s locked=%s",
+			ownerCfg.ActiveLayer, ownerCfg.RoutingMode, ownerCfg.LockedTarget)
+	}
+	if mutateCount < 2 {
+		t.Fatalf("expected persister called >=2 times, got %d", mutateCount)
+	}
+
+	// ClearActivities empties ring buffer atomically.
+	eng.ClearActivities()
+	if len(eng.Activities()) != 0 {
+		t.Fatalf("expected 0 activities after ClearActivities, got %d", len(eng.Activities()))
+	}
+}
+
+func TestRound2APTTLayerSwitchSuppressStaleAndCancelAutoSend(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	_ = mgr.SetLockedTarget("antigravity")
+
+	// (a) Hold Key 1 (PTT) -> switch to Layer 1 -> release Key 1 + trailing short_press MUST NOT fire Layer 1 Key 1!
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if err := eng.SetActiveLayer(1); err != nil {
+		t.Fatalf("SetActiveLayer: %v", err)
+	}
+	if eng.PTTActive() {
+		t.Fatal("expected PTT released on SetActiveLayer")
+	}
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if misfire := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress}); misfire != nil {
+		t.Fatalf("expected trailing short_press after layer switch to be suppressed, got %+v", misfire)
+	}
+
+	// (b) Long PTT hold (>450ms -> LongPress suppressed -> Up), then switch Key 1 to tap_hold ->
+	// next UI short_press MUST NOT be swallowed by stale suppressGesture!
+	_ = eng.SetActiveLayer(0)
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureLongPress})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	layers := eng.Layers()
+	layers[0].Keys[0].Mode = config.KeyModeTapHold
+	_ = eng.UpdateLayers(layers)
+	if entry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress}); entry == nil || !entry.OK || entry.ActionID != targets.ActionVoiceToggle {
+		t.Fatalf("expected Key 1 tap_hold short_press to work (no stale suppressGesture), got %+v", entry)
+	}
+
+	// (c) AutoSendOnRelease cancelled when user switches frontmost app before delay expires.
+	_ = eng.ResetLayer(0)
+	ptt := eng.PTTConfig()
+	ptt.AutoSendOnRelease = true
+	ptt.AutoSendDelayMs = 40
+	_ = eng.UpdatePTTConfig(ptt)
+	mock.ResetCalls()
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	// Switch frontmost app to Finder before 40ms elapses.
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"})
+	time.Sleep(70 * time.Millisecond)
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "SendShortcut" {
+			t.Fatalf("AutoSend should NOT fire Return after user switched to Finder; calls=%+v", mock.RecordedCalls())
+		}
+	}
+
+	// (d) Mid-flight release during startPTT activation prevents HoldKeyDown from ever firing.
+	eng.pttActivateWait = 80 * time.Millisecond
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"})
+	mock.ResetCalls()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	}()
+	time.Sleep(15 * time.Millisecond)
+	eng.ReleaseActivePTT(ctx)
+	<-done
+	if eng.PTTActive() {
+		t.Fatal("expected PTTActive() == false after mid-flight release")
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "HoldKeyDown" {
+			t.Fatalf("HoldKeyDown must NOT fire after mid-flight cancel; calls=%+v", mock.RecordedCalls())
+		}
+	}
+}
+
+func TestRound2AJSONLTornWriteTruncationNonLifecycleAndDeepCopy(t *testing.T) {
+	now := time.Now()
+
+	// 1. Torn write preservation + truncation-to-zero cache invalidation.
+	brainDir := t.TempDir()
+	logDir := filepath.Join(brainDir, "conv-torn", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	logPath := filepath.Join(logDir, "transcript.jsonl")
+	if err := os.WriteFile(logPath, []byte(`{"type":"PreToolUse","toolCall":{"name":"read_file"}}`+"\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	mock := macos.NewMockExecutor()
+	mock.Running["com.google.antigravity"] = true
+	agy := NewAntigravityAdapter(mock, &AntigravityOptions{BrainDir: brainDir, ActivationDelay: 0})
+
+	// Deep copy check on ProfileSpec.
+	ps := agy.ProfileSpec()
+	ps.Actions["focus"] = config.ActionSpec{Type: "url", URL: "evil://"}
+	if agy.ProfileSpec().Actions["focus"].Type != "activate" {
+		t.Fatal("AntigravityAdapter.ProfileSpec() leaked internal Actions map")
+	}
+
+	snap1, _ := agy.GetStatus(context.Background())
+	if snap1.Status != targets.StatusRunning {
+		t.Fatalf("expected running, got %+v", snap1)
+	}
+
+	// Write first half of a torn line (no newline yet).
+	f, _ := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	_, _ = f.WriteString(`{"type":"tool_call","toolCall":{"name":"ask_custom_permission"},`)
+	_ = f.Close()
+
+	// Poll during torn write must preserve previous cached running state (not lose offset).
+	snapTorn, _ := agy.GetStatus(context.Background())
+	if snapTorn.Status != targets.StatusRunning {
+		t.Fatalf("expected running preserved during torn write, got %+v", snapTorn)
+	}
+
+	// Finish writing the torn line + newline -> must parse waiting_approval!
+	f, _ = os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	_, _ = f.WriteString(`"waitingApproval":true}` + "\n")
+	_ = f.Close()
+
+	snapComplete, _ := agy.GetStatus(context.Background())
+	if snapComplete.Status != targets.StatusWaitingApproval {
+		t.Fatalf("expected waiting_approval after torn line completes, got %+v", snapComplete)
+	}
+
+	// Truncate file to 0 bytes -> cache clears back to process idle (NOT stale waiting_approval).
+	if err := os.Truncate(logPath, 0); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	snapTrunc, _ := agy.GetStatus(context.Background())
+	if snapTrunc.Status != targets.StatusIdle {
+		t.Fatalf("expected idle after truncate to 0, got %+v", snapTrunc)
+	}
+
+	// Quitting Antigravity (!running) reports offline promptly (no ghost status).
+	mock.Running["com.google.antigravity"] = false
+	snapOff, _ := agy.GetStatus(context.Background())
+	if snapOff.Status != targets.StatusOffline {
+		t.Fatalf("expected offline when app not running, got %+v", snapOff)
+	}
+
+	// 2. Codex rollout trailing non-lifecycle metadata lines (token_count/turn_context) do not flicker status.
+	codexTail := "{\"type\":\"event_msg\",\"payload\":{\"type\":\"exec_approval_request\",\"command\":\"ls\"}}\n" +
+		"{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"total\":4200}}\n" +
+		"{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/tmp\"}}\n"
+	csnap, ok := ParseCodexRolloutJSONL([]byte(codexTail), now.Add(-2*time.Second), now)
+	if !ok || csnap.Status != targets.StatusWaitingApproval {
+		t.Fatalf("expected Codex waiting_approval skipping trailing metadata, got (%+v, %v)", csnap, ok)
+	}
+
+	// 3. Codex ProfileSpec deep copy check.
+	codex := NewCodexAdapter(mock, &CodexOptions{SessionsDir: t.TempDir(), BridgeURL: "-", ActivationDelay: 0})
+	cps := codex.ProfileSpec()
+	cps.Actions["focus"] = config.ActionSpec{Type: "url", URL: "evil://"}
+	if codex.ProfileSpec().Actions["focus"].Type != "activate" {
+		t.Fatal("CodexAdapter.ProfileSpec() leaked internal Actions map")
 	}
 }

@@ -315,20 +315,29 @@ func TestStudioService_PushToTalkHoldReleaseAndHTTPBridge(t *testing.T) {
 		t.Fatalf("expected pttActive=false after Key 1 up")
 	}
 
+	// AutoSendOnRelease now runs on a cancellable async timer (autoSendDelayMs=10); wait briefly for it to fire.
 	var sawFocus, sawIME, sawDown, sawUp, sawSend bool
-	for _, c := range mockExec.RecordedCalls() {
-		switch c.Method {
-		case "FocusInputBox":
-			sawFocus = true
-		case "SelectInputSource":
-			sawIME = true
-		case "HoldKeyDown":
-			sawDown = true
-		case "HoldKeyUp":
-			sawUp = true
-		case "SendShortcut":
-			sawSend = true
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		sawFocus, sawIME, sawDown, sawUp, sawSend = false, false, false, false, false
+		for _, c := range mockExec.RecordedCalls() {
+			switch c.Method {
+			case "FocusInputBox":
+				sawFocus = true
+			case "SelectInputSource":
+				sawIME = true
+			case "HoldKeyDown":
+				sawDown = true
+			case "HoldKeyUp":
+				sawUp = true
+			case "SendShortcut":
+				sawSend = true
+			}
 		}
+		if sawFocus && sawIME && sawDown && sawUp && sawSend {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !sawFocus || !sawIME || !sawDown || !sawUp || !sawSend {
 		t.Fatalf("expected full PTT call sequence (focus=%v ime=%v down=%v up=%v send=%v), calls=%+v",
@@ -371,5 +380,73 @@ func TestStudioService_ThemePersistenceAndDisconnectedBattery(t *testing.T) {
 	}
 	if disc.Device.BatteryLevel != -1 {
 		t.Fatalf("expected disconnected BatteryLevel=-1, got %d", disc.Device.BatteryLevel)
+	}
+}
+
+func TestHTTPBridge_SecurityHardeningAndLoopbackGuard(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// 1. Reject non-localhost Origin with 403 Forbidden (prevents cross-origin browser CSRF).
+	recEvil := httptest.NewRecorder()
+	reqEvil := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
+	reqEvil.Header.Set("Origin", "https://evil.example.com")
+	reqEvil.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recEvil, reqEvil)
+	if recEvil.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin Origin header, got %d", recEvil.Code)
+	}
+
+	// 2. Reject Sec-Fetch-Site: cross-site without Origin with 403 Forbidden.
+	recCross := httptest.NewRecorder()
+	reqCross := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"dark"}`))
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqCross.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recCross, reqCross)
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", recCross.Code)
+	}
+
+	// 3. Allow localhost Origin and echo exact origin (never wildcard "*").
+	recLocal := httptest.NewRecorder()
+	reqLocal := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`{"theme":"light"}`))
+	reqLocal.Header.Set("Origin", "http://127.0.0.1:5173")
+	reqLocal.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recLocal, reqLocal)
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("expected 200 for localhost Origin, got %d", recLocal.Code)
+	}
+	if got := recLocal.Header().Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:5173" {
+		t.Fatalf("expected exact localhost ACAO header, got %q", got)
+	}
+
+	// 4. Reject GET on mutating route with 405 Method Not Allowed.
+	recMethod := httptest.NewRecorder()
+	handler.ServeHTTP(recMethod, httptest.NewRequest(http.MethodGet, "/api/theme", nil))
+	if recMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /api/theme, got %d", recMethod.Code)
+	}
+
+	// 5. Reject non-JSON Content-Type on mutating route with 415 Unsupported Media Type.
+	recCT := httptest.NewRecorder()
+	reqCT := httptest.NewRequest(http.MethodPost, "/api/theme", bytes.NewBufferString(`theme=dark`))
+	reqCT.Header.Set("Content-Type", "text/plain")
+	handler.ServeHTTP(recCT, reqCT)
+	if recCT.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain POST, got %d", recCT.Code)
+	}
+
+	// 6. Reject unknown targetID in SimulateStatus with 400 Bad Request.
+	recUnknown := httptest.NewRecorder()
+	reqUnknown := httptest.NewRequest(http.MethodPost, "/api/simulate-status", bytes.NewBufferString(`{"targetId":"nonexistent-bot","status":"running"}`))
+	reqUnknown.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(recUnknown, reqUnknown)
+	if recUnknown.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown targetId in SimulateStatus, got %d", recUnknown.Code)
+	}
+
+	// 7. ServeHTTPBridge must refuse non-loopback bind addresses.
+	if err := ServeHTTPBridge(context.Background(), "0.0.0.0:17866", svc); err == nil {
+		t.Fatalf("expected ServeHTTPBridge to refuse 0.0.0.0 bind address")
 	}
 }

@@ -153,9 +153,21 @@ func (a *AntigravityAdapter) Capabilities() targets.AdapterCaps {
 	}
 }
 
-// ProfileSpec implements targets.ProfileProvider so UI can inspect default action bindings.
+// ProfileSpec implements targets.ProfileProvider returning a deep copy so callers cannot mutate internal actions.
 func (a *AntigravityAdapter) ProfileSpec() *config.ProfileSpec {
-	cp := a.spec
+	return deepCopyProfileSpec(a.spec)
+}
+
+func deepCopyProfileSpec(spec config.ProfileSpec) *config.ProfileSpec {
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		cp := spec
+		return &cp
+	}
+	var cp config.ProfileSpec
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		cp = spec
+	}
 	return &cp
 }
 
@@ -212,21 +224,21 @@ func (a *AntigravityAdapter) GetStatus(ctx context.Context) (targets.StatusSnaps
 
 func (a *AntigravityAdapter) statusWithRunning(running bool) targets.StatusSnapshot {
 	now := a.nowFn()
-	if snap, ok := a.probeLatestTranscript(now); ok {
-		if !running && snap.Status == targets.StatusIdle {
-			snap.Status = targets.StatusOffline
-			snap.Source = "process"
+	// When the desktop app / CLI is not running, transition to offline promptly (no ghost running/approval).
+	if !running {
+		return targets.StatusSnapshot{
+			TargetID:  a.ID(),
+			Status:    targets.StatusOffline,
+			Source:    "process",
+			UpdatedAt: now,
 		}
-		return snap
 	}
-
-	status := targets.StatusOffline
-	if running {
-		status = targets.StatusIdle
+	if snap, ok := a.probeLatestTranscript(now); ok {
+		return snap
 	}
 	return targets.StatusSnapshot{
 		TargetID:  a.ID(),
-		Status:    status,
+		Status:    targets.StatusIdle,
 		Source:    "process",
 		UpdatedAt: now,
 	}
@@ -261,7 +273,17 @@ func (a *AntigravityAdapter) probeLatestTranscript(now time.Time) (targets.Statu
 	}, ParseAntigravityTranscript)
 }
 
+func isNonLifecycleJSONLEvent(eventType string) bool {
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "token_count", "turn_context", "session_meta", "rate_limits", "heartbeat", "metrics", "usage", "telemetry", "ping":
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseAntigravityTranscript infers live Antigravity status from transcript.jsonl tail bytes.
+// Scans backward over lines, skipping non-lifecycle metadata events (e.g. token_count/heartbeat).
 func ParseAntigravityTranscript(tail []byte, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool) {
 	lines := splitNonEmptyLines(tail)
 	if len(lines) == 0 {
@@ -280,10 +302,15 @@ func ParseAntigravityTranscript(tail []byte, modTime time.Time, now time.Time) (
 	var last map[string]any
 	for i := len(lines) - 1; i >= 0; i-- {
 		var obj map[string]any
-		if err := json.Unmarshal(lines[i], &obj); err == nil && len(obj) > 0 {
-			last = obj
-			break
+		if err := json.Unmarshal(lines[i], &obj); err != nil || len(obj) == 0 {
+			continue
 		}
+		et := strings.ToLower(firstString(obj, "type", "event", "hookEventName", "status", "runState", "role"))
+		if isNonLifecycleJSONLEvent(et) && !boolField(obj, "waitingApproval", "waiting_approval", "requiresApproval", "requires_approval", "pendingApproval") && firstString(obj, "error", "errorMessage", "terminationReason", "termination_reason") == "" {
+			continue
+		}
+		last = obj
+		break
 	}
 	if last == nil {
 		return targets.StatusSnapshot{}, false
@@ -400,9 +427,15 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 		return err
 
 	case targets.ActionScrollUp:
+		if err := a.ensureFocused(ctx); err != nil {
+			return err
+		}
 		return a.exec.SendScroll(ctx, 3)
 
 	case targets.ActionScrollDown:
+		if err := a.ensureFocused(ctx); err != nil {
+			return err
+		}
 		return a.exec.SendScroll(ctx, -3)
 
 	case targets.ActionNewChat:
@@ -447,6 +480,8 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 type jsonlTailCache struct {
 	mu          sync.Mutex
 	path        string
+	dev         uint64
+	ino         uint64
 	modTime     time.Time
 	size        int64
 	offset      int64
@@ -457,10 +492,11 @@ type jsonlTailCache struct {
 }
 
 // probe performs an incremental, zero-waste JSONL tail check:
-//   - If the tracked file is unchanged (same modTime & size), skips open/read/JSON-unmarshal (<10us os.Stat only)
+//   - If the tracked file is unchanged (same path, inode, modTime & size), skips open/read/JSON-unmarshal (<10us os.Stat only)
 //     and applies pure in-memory age decay to the cached snapshot.
-//   - If the file grew, seeks directly to the last offset and parses only newly appended bytes.
-//   - Periodically re-scans the directory (dirScanTTL) to pick up newly created conversation/session files.
+//   - If the file grew, seeks directly to the last complete-line offset, reads at most transcriptTailBytes via LimitReader,
+//     and advances offset ONLY to the byte after the last '\n' so torn/partial lines are never lost.
+//   - On truncation (size < c.size || size == 0) or inode change (log rotation), clears cache & resets offset.
 func (c *jsonlTailCache) probe(
 	now time.Time,
 	findLatest func() (string, os.FileInfo, bool),
@@ -485,6 +521,10 @@ func (c *jsonlTailCache) probe(
 		c.lastDirScan = now
 		if !ok || p == "" || st == nil {
 			c.path = ""
+			c.offset = 0
+			c.size = 0
+			c.dev = 0
+			c.ino = 0
 			c.hasCached = false
 			return targets.StatusSnapshot{}, false
 		}
@@ -494,9 +534,28 @@ func (c *jsonlTailCache) probe(
 
 	modTime := info.ModTime()
 	size := info.Size()
+	dev, ino := fileInode(info)
 
-	// Zero-read cache hit: file has not changed since last parse.
-	if targetPath == c.path && size == c.size && modTime.Equal(c.modTime) {
+	sameFile := targetPath == c.path && (ino == 0 || c.ino == 0 || (ino == c.ino && dev == c.dev))
+
+	// File truncated to 0 bytes or rotated/shrunk -> clear stale cache cleanly.
+	if size == 0 {
+		c.path = targetPath
+		c.dev = dev
+		c.ino = ino
+		c.modTime = modTime
+		c.size = 0
+		c.offset = 0
+		c.hasCached = false
+		return targets.StatusSnapshot{}, false
+	}
+	if !sameFile || size < c.size || size < c.offset {
+		c.offset = 0
+		c.hasCached = false
+	}
+
+	// Zero-read cache hit: same file/inode has not changed since last parse.
+	if sameFile && size == c.size && modTime.Equal(c.modTime) && c.offset >= size {
 		if !c.hasCached {
 			return targets.StatusSnapshot{}, false
 		}
@@ -504,30 +563,62 @@ func (c *jsonlTailCache) probe(
 	}
 
 	var chunk []byte
+	var startOffset int64
 	var err error
-	if targetPath == c.path && size > c.offset && c.offset > 0 && (size-c.offset) <= transcriptTailBytes {
-		chunk, err = readFileFromOffset(targetPath, c.offset)
+	if sameFile && c.offset > 0 && size > c.offset && (size-c.offset) <= transcriptTailBytes {
+		startOffset = c.offset
+		chunk, err = readFileFromOffset(targetPath, c.offset, transcriptTailBytes)
 	} else {
-		chunk, err = readFileTail(targetPath, transcriptTailBytes)
+		chunk, startOffset, err = readFileTailWithOffset(targetPath, transcriptTailBytes)
 	}
 	if err != nil {
 		return targets.StatusSnapshot{}, false
 	}
 
 	c.path = targetPath
+	c.dev = dev
+	c.ino = ino
 	c.modTime = modTime
 	c.size = size
-	c.offset = size
 
 	if len(chunk) == 0 {
-		if c.hasCached {
-			return decayCachedJSONLSnap(c.cachedSnap, modTime, now)
-		}
+		c.hasCached = false
 		return targets.StatusSnapshot{}, false
 	}
 
-	snap, ok := parse(chunk, modTime, now)
+	// Only consume up through the last '\n' so an incomplete torn write at EOF stays pending for the next poll.
+	lastNL := bytes.LastIndexByte(chunk, '\n')
+	var complete []byte
+	if lastNL >= 0 {
+		complete = chunk[:lastNL+1]
+		c.offset = startOffset + int64(lastNL+1)
+	} else {
+		// No newline in chunk yet: could be a single line without trailing newline or a torn write.
+		// Try parsing if it's valid complete JSON, but do NOT advance offset past an un-terminated line
+		// if JSON unmarshal fails!
+		trimmed := bytes.TrimSpace(chunk)
+		var probeObj map[string]any
+		if json.Unmarshal(trimmed, &probeObj) == nil && len(probeObj) > 0 {
+			complete = chunk
+			// Keep offset before this line only if it lacks '\n', or advance once valid JSON?
+			// Advancing to startOffset+len(chunk) for a valid complete single JSON object prevents re-parsing
+			// static single-line files, while torn/incomplete JSON leaves c.offset untouched!
+			c.offset = startOffset + int64(len(chunk))
+		} else {
+			// Torn write in progress: keep previous offset & previous cachedSnap intact!
+			if c.hasCached {
+				return decayCachedJSONLSnap(c.cachedSnap, modTime, now)
+			}
+			return targets.StatusSnapshot{}, false
+		}
+	}
+
+	snap, ok := parse(complete, modTime, now)
 	if !ok {
+		// Appended lines might be non-lifecycle metadata (e.g. token_count); preserve cachedSnap if valid.
+		if sameFile && c.hasCached {
+			return decayCachedJSONLSnap(c.cachedSnap, modTime, now)
+		}
 		c.hasCached = false
 		return targets.StatusSnapshot{}, false
 	}
@@ -555,7 +646,7 @@ func decayCachedJSONLSnap(snap targets.StatusSnapshot, modTime time.Time, now ti
 	return out, true
 }
 
-func readFileFromOffset(path string, offset int64) ([]byte, error) {
+func readFileFromOffset(path string, offset int64, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -564,30 +655,38 @@ func readFileFromOffset(path string, offset int64) ([]byte, error) {
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
-func readFileTail(path string, maxBytes int64) ([]byte, error) {
+func readFileTailWithOffset(path string, maxBytes int64) ([]byte, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	size := info.Size()
 	if size <= 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
+	var start int64
 	if size > maxBytes {
-		if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
-			return nil, err
+		start = size - maxBytes
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return nil, 0, err
 		}
 	}
-	return io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	return data, start, err
+}
+
+func readFileTail(path string, maxBytes int64) ([]byte, error) {
+	data, _, err := readFileTailWithOffset(path, maxBytes)
+	return data, err
 }
 
 func splitNonEmptyLines(data []byte) [][]byte {

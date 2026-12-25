@@ -2,21 +2,77 @@ package app
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"vibe-key-studio/internal/config"
 )
 
+const (
+	maxBridgeBodyBytes = 1 << 20 // 1 MiB
+	maxSSEClients      = 32
+	ssePingInterval    = 20 * time.Second
+)
+
 // NewHTTPBridgeHandler builds an HTTP JSON + SSE handler exposing StudioService
-// for `--headless-bridge` full-stack Playwright E2E testing and external tooling.
+// for `--headless-bridge` full-stack Playwright E2E testing and local tooling.
 func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
+	return newHTTPBridgeHandlerWithShutdown(svc, nil)
+}
+
+func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan struct{}) http.Handler {
 	mux := http.NewServeMux()
+	var sseCount atomic.Int32
+	bridgeToken := strings.TrimSpace(os.Getenv("VIBE_KEY_BRIDGE_TOKEN"))
+
+	decodeBody := func(w http.ResponseWriter, r *http.Request, dst any) bool {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed; use POST"})
+			return false
+		}
+		if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "application/json") {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+			return false
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBridgeBodyBytes)
+		dec := json.NewDecoder(r.Body)
+		if err := dec.Decode(dst); err != nil {
+			if errors.Is(err, io.EOF) {
+				return true
+			}
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body exceeds 1 MiB limit"})
+				return false
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return false
+		}
+		return true
+	}
+
+	requireMethod := func(w http.ResponseWriter, r *http.Request, method string) bool {
+		if r.Method != method {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": fmt.Sprintf("method not allowed; use %s", method)})
+			return false
+		}
+		return true
+	}
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodGet) {
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"service":     "vibe-key-studio-bridge",
@@ -26,8 +82,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 	})
 
 	handleState := func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
+		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
 		writeJSON(w, http.StatusOK, svc.GetSnapshot())
@@ -39,7 +94,9 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Message string `json:"message"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeBody(w, r, &req) {
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"reply": svc.Ping(req.Message)})
 	})
 
@@ -47,8 +104,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Theme string `json:"theme"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SetTheme(req.Theme)
@@ -59,8 +115,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Enabled bool `json:"enabled"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SetReducedMotion(req.Enabled)
@@ -71,8 +126,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Enabled bool `json:"enabled"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SetShowHUD(req.Enabled)
@@ -80,6 +134,9 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 	})
 
 	mux.HandleFunc("/api/onboarding/dismiss", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
 		st, err := svc.DismissOnboarding()
 		writeStateOrErr(w, st, err)
 	})
@@ -88,8 +145,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			LayerIndex int `json:"layerIndex"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.ResetLayer(req.LayerIndex)
@@ -97,10 +153,16 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 	})
 
 	mux.HandleFunc("/api/self-check", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
 		writeJSON(w, http.StatusOK, svc.RunSelfCheck())
 	})
 
 	mux.HandleFunc("/api/config/export", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodGet) {
+			return
+		}
 		raw, err := svc.ExportConfig()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -113,8 +175,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			JSON string `json:"json"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.ImportConfig(req.JSON)
@@ -125,8 +186,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Mode string `json:"mode"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SetRoutingMode(req.Mode)
@@ -138,8 +198,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			TargetID string `json:"targetId"`
 			Lock     bool   `json:"lock"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.FocusTarget(req.TargetID, req.Lock)
@@ -150,8 +209,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			LayerIndex int `json:"layerIndex"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SetLayer(req.LayerIndex)
@@ -160,8 +218,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 
 	mux.HandleFunc("/api/layer", func(w http.ResponseWriter, r *http.Request) {
 		var req LayerView
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.UpdateLayerKeymap(req)
@@ -173,8 +230,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			Control int    `json:"control"`
 			Gesture string `json:"gesture"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SimulateInput(req.Control, req.Gesture)
@@ -186,8 +242,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			Control int  `json:"control"`
 			Down    bool `json:"down"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SimulateKeyHold(req.Control, req.Down)
@@ -196,8 +251,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 
 	mux.HandleFunc("/api/ptt", func(w http.ResponseWriter, r *http.Request) {
 		var req config.PTTConfig
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.UpdatePTTConfig(req)
@@ -209,8 +263,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			TargetID string `json:"targetId"`
 			ActionID string `json:"actionId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.TriggerAction(req.TargetID, req.ActionID)
@@ -223,8 +276,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			Status   string `json:"status"`
 			Detail   string `json:"detail"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SimulateStatus(req.TargetID, req.Status, req.Detail)
@@ -233,8 +285,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 
 	mux.HandleFunc("/api/profiles", func(w http.ResponseWriter, r *http.Request) {
 		var req CustomProfileInput
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SaveCustomProfile(req)
@@ -245,8 +296,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			TargetID string `json:"targetId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.DeleteCustomProfile(req.TargetID)
@@ -257,8 +307,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			TargetID string `json:"targetId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.InstallHook(req.TargetID)
@@ -269,8 +318,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			TargetID string `json:"targetId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.UninstallHook(req.TargetID)
@@ -278,6 +326,9 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 	})
 
 	mux.HandleFunc("/api/permissions/accessibility", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
 		st, err := svc.RequestAccessibility()
 		writeStateOrErr(w, st, err)
 	})
@@ -286,9 +337,11 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Pane string `json:"pane"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeBody(w, r, &req) {
+			return
+		}
 		if err := svc.OpenSystemSettings(req.Pane); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -298,8 +351,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 		var req struct {
 			Mode string `json:"mode"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.SetTransportMode(req.Mode)
@@ -308,8 +360,7 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 
 	mux.HandleFunc("/api/device/settings", func(w http.ResponseWriter, r *http.Request) {
 		var req HardwareSettings
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeBody(w, r, &req) {
 			return
 		}
 		st, err := svc.UpdateDeviceSettings(req)
@@ -317,25 +368,48 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 	})
 
 	mux.HandleFunc("/api/device/reconnect", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
 		st, err := svc.ReconnectDevice()
 		writeStateOrErr(w, st, err)
 	})
 
 	mux.HandleFunc("/api/device/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
 		st, err := svc.SafeDisconnectDevice()
 		writeStateOrErr(w, st, err)
 	})
 
 	mux.HandleFunc("/api/activities/clear", func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
 		writeJSON(w, http.StatusOK, svc.ClearActivities())
 	})
 
 	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
-		flusher, ok := w.(http.Flusher)
-		if !ok {
-			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
+			return
+		}
+		if sseCount.Add(1) > maxSSEClients {
+			sseCount.Add(-1)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "too many SSE subscribers"})
+			return
+		}
+		defer sseCount.Add(-1)
+
+		// Disable write deadline for long-lived SSE connections.
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Time{})
+
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
@@ -345,23 +419,45 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 			select {
 			case ch <- st:
 			default:
+				// Coalesce: drop stale queued state and enqueue latest.
+				select {
+				case <-ch:
+				default:
+				}
+				select {
+				case ch <- st:
+				default:
+				}
 			}
 		})
 		defer unsub()
 
-		// Send initial snapshot immediately.
 		if data, err := json.Marshal(svc.GetSnapshot()); err == nil {
-			_, _ = fmt.Fprintf(w, "event: stateUpdated\ndata: %s\n\n", data)
+			if _, werr := fmt.Fprintf(w, "event: stateUpdated\ndata: %s\n\n", data); werr != nil {
+				return
+			}
 			flusher.Flush()
 		}
+
+		ping := time.NewTicker(ssePingInterval)
+		defer ping.Stop()
 
 		for {
 			select {
 			case <-r.Context().Done():
 				return
+			case <-shutdownCh:
+				return
+			case <-ping.C:
+				if _, werr := io.WriteString(w, ": ping\n\n"); werr != nil {
+					return
+				}
+				flusher.Flush()
 			case st := <-ch:
 				if data, err := json.Marshal(st); err == nil {
-					_, _ = fmt.Fprintf(w, "event: stateUpdated\ndata: %s\n\n", data)
+					if _, werr := fmt.Fprintf(w, "event: stateUpdated\ndata: %s\n\n", data); werr != nil {
+						return
+					}
 					flusher.Flush()
 				}
 			}
@@ -369,26 +465,99 @@ func NewHTTPBridgeHandler(svc *StudioService) http.Handler {
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		fetchSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+
+		if origin != "" {
+			if !isAllowedLocalOrigin(origin) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden cross-origin request"})
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		} else if fetchSite == "cross-site" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden cross-site request"})
+			return
+		}
+
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
+		if bridgeToken != "" && r.URL.Path != "/health" {
+			if !checkBearerToken(r, bridgeToken) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized bridge token"})
+				return
+			}
+		}
+
+		// Apply bounded write deadline for normal JSON routes (SSE clears it inside its handler).
+		if r.URL.Path != "/api/events" {
+			rc := http.NewResponseController(w)
+			_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		}
+
 		mux.ServeHTTP(w, r)
 	})
 }
 
-// ServeHTTPBridge binds addr (e.g. "127.0.0.1:17866") and serves the HTTP Bridge until ctx is canceled.
+func isAllowedLocalOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func checkBearerToken(r *http.Request, expected string) bool {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	var candidate string
+	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		candidate = strings.TrimSpace(auth[7:])
+	} else if r.URL.Path == "/api/events" {
+		candidate = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if len(candidate) != len(expected) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
+}
+
+// ServeHTTPBridge binds addr (loopback-only, e.g. "127.0.0.1:17866") and serves the HTTP Bridge until ctx is canceled.
 func ServeHTTPBridge(ctx context.Context, addr string, svc *StudioService) error {
+	if !isLoopbackAddr(addr) {
+		return fmt.Errorf("headless bridge must bind to loopback (127.0.0.1, ::1, or localhost), refusing %q", addr)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen headless bridge %s: %w", addr, err)
 	}
+	shutdownCh := make(chan struct{})
 	srv := &http.Server{
-		Handler:           NewHTTPBridgeHandler(svc),
+		Handler:           newHTTPBridgeHandlerWithShutdown(svc, shutdownCh),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	errCh := make(chan error, 1)
@@ -403,11 +572,13 @@ func ServeHTTPBridge(ctx context.Context, addr string, svc *StudioService) error
 
 	select {
 	case <-ctx.Done():
+		close(shutdownCh)
 		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 		return nil
 	case err := <-errCh:
+		close(shutdownCh)
 		return err
 	}
 }

@@ -19,6 +19,11 @@ import (
 	"vibe-key-studio/internal/targets"
 )
 
+const (
+	hookStatusCacheTTL = 30 * time.Second
+	inputQueueDepth    = 64
+)
+
 // HardwareSettings mirrors the safe device parameters edited from the UI.
 type HardwareSettings struct {
 	StandbySec        uint32 `json:"standbySec"`
@@ -180,7 +185,8 @@ type ServiceOptions struct {
 // StudioService wires config, macOS automation, TargetManager, HookServer, ActionEngine,
 // and AU05 Manager into a single thread-safe RPC service bound to MyGo and HTTP Bridge.
 type StudioService struct {
-	mu sync.RWMutex
+	mu          sync.RWMutex
+	broadcastMu sync.Mutex
 
 	version        string
 	emitMyGoEvents bool
@@ -198,9 +204,11 @@ type StudioService struct {
 	hookRunning       bool
 	started           bool
 	closed            bool
-	frontmost         macos.FrontmostApp
 	lastHookEventAt   map[string]time.Time
 	activitiesCleared time.Time
+
+	cachedHooks   []targets.HookTargetStatus
+	cachedHooksAt time.Time
 
 	unsubs            []func()
 	nextSubID         int
@@ -211,9 +219,19 @@ type StudioService struct {
 	revision          uint64
 	lastBroadcastHash [32]byte
 	hasBroadcast      bool
+
+	// Serialized background workers (prevent HID thread blocking, LED goroutine pileup, and broadcast revision races).
+	workerStopCh   chan struct{}
+	workerWG       sync.WaitGroup
+	broadcastSigCh chan struct{}
+	inputCh        chan au05.InputEvent
+	ledMu          sync.Mutex
+	pendingLED     au05.LEDMode
+	hasPendingLED  bool
+	ledSigCh       chan struct{}
 }
 
-// NewStudioService constructs a fully wired StudioService (call Start to activate servers/HID/polling).
+// NewStudioService constructs a fully wired StudioService (call StartService to activate servers/HID/polling).
 func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 	if opts.Version == "" {
 		opts.Version = Version
@@ -281,7 +299,7 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 	})
 
 	svc := &StudioService{
-		version:         opts.Version,
+		version:         strings.TrimPrefix(opts.Version, "v"),
 		emitMyGoEvents:  opts.EmitMyGoEvents,
 		disablePolling:  opts.DisablePolling,
 		store:           store,
@@ -292,16 +310,23 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 		au05Mgr:         au05Mgr,
 		lastHookEventAt: make(map[string]time.Time),
 		stateSubs:       make(map[int]func(StudioState)),
+		broadcastSigCh:  make(chan struct{}, 1),
+		inputCh:         make(chan au05.InputEvent, inputQueueDepth),
+		ledSigCh:        make(chan struct{}, 1),
 	}
 
 	svc.hookSrv = targets.NewHookServer(hookPort, func(snap targets.StatusSnapshot) {
 		svc.mu.Lock()
+		if svc.closed {
+			svc.mu.Unlock()
+			return
+		}
 		svc.lastHookEventAt[snap.TargetID] = time.Now().UTC()
 		svc.mu.Unlock()
 		svc.targetMgr.UpdateStatus(snap)
 		svc.actionEngine.RecordHookActivity(snap)
-		svc.broadcastState()
-	})
+		svc.requestBroadcast()
+	}).WithTargetValidator(svc.targetMgr.HasTarget)
 
 	hookHome := opts.HookHomeDir
 	if hookHome == "" {
@@ -313,56 +338,89 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 	}
 	svc.hookInstaller = installer
 
-	// Wire LED hint from ActionEngine to AU05 Manager when device is in "working" LED mode.
-	svc.actionEngine.SetLEDHintCallback(func(mode au05.LEDMode) {
-		devState := svc.au05Mgr.State()
-		if !devState.Connected {
-			return
+	// Sole config.json owner: all ActionEngine layer/PTT/routing mutations persist strictly through StudioService.
+	svc.actionEngine.SetConfigPersister(func(mutate func(*config.AppConfig)) error {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		if mutate != nil {
+			mutate(svc.cfg)
+			svc.cfg.Normalize()
 		}
-		svc.mu.RLock()
-		prefLED := svc.cfg.Device.LEDMode
-		svc.mu.RUnlock()
-		if prefLED != 0 {
-			return
-		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-			defer cancel()
-			_ = svc.au05Mgr.SetLEDMode(ctx, mode)
-		}()
+		return svc.saveConfigLocked()
 	})
 
-	// Wire PTT state changes -> live UI glow / status updates.
-	svc.actionEngine.SetPTTStateCallback(func(bool) {
-		svc.broadcastState()
+	svc.registerSubscriptions()
+	return svc, nil
+}
+
+func (s *StudioService) registerSubscriptions() {
+	// Coalesced LED hint callback: never spawns unbounded goroutines or collides on pending[OpIndicatorLED].
+	s.actionEngine.SetLEDHintCallback(func(mode au05.LEDMode) {
+		s.mu.RLock()
+		prefLED := s.cfg.Device.LEDMode
+		closed := s.closed
+		s.mu.RUnlock()
+		if closed || prefLED != 0 {
+			return
+		}
+		s.ledMu.Lock()
+		s.pendingLED = mode
+		s.hasPendingLED = true
+		s.ledMu.Unlock()
+		select {
+		case s.ledSigCh <- struct{}{}:
+		default:
+		}
 	})
 
-	// Subscribe to AU05 input events (raw edges + recognized gestures).
-	// Raw GestureDown/GestureUp must reach ActionEngine so Push-to-Talk keys
-	// start on press and release cleanly on key-up.
-	svc.unsubs = append(svc.unsubs, svc.au05Mgr.SubscribeInput(func(ev au05.InputEvent) {
-		if svc.emitMyGoEvents {
+	// PTT state changes -> coalesced UI state update.
+	s.actionEngine.SetPTTStateCallback(func(bool) {
+		s.requestBroadcast()
+	})
+
+	var unsubs []func()
+
+	// Non-blocking HID input queue: IOKit callback pushes into bounded FIFO and returns immediately.
+	unsubs = append(unsubs, s.au05Mgr.SubscribeInput(func(ev au05.InputEvent) {
+		if s.emitMyGoEvents {
 			DevicePressUpdated.Broadcast(ev)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		svc.actionEngine.HandleInputEvent(ctx, ev)
-		svc.broadcastState()
+		select {
+		case s.inputCh <- ev:
+		default:
+			// Always preserve key-up / PTT-release events under extreme burst load by dropping oldest non-up event.
+			if ev.Gesture == au05.GestureUp {
+				select {
+				case <-s.inputCh:
+				default:
+				}
+				select {
+				case s.inputCh <- ev:
+				default:
+				}
+			}
+		}
 	}))
 
-	svc.unsubs = append(svc.unsubs, svc.au05Mgr.SubscribeState(func(au05.DeviceState) {
-		svc.broadcastState()
+	// Disconnect safety: release any active PTT modifier immediately if AU05 disconnects or sleeps.
+	unsubs = append(unsubs, s.au05Mgr.SubscribeState(func(dev au05.DeviceState) {
+		if !dev.Connected || !dev.DeviceOnline {
+			s.actionEngine.ReleaseActivePTT(context.Background())
+		}
+		s.requestBroadcast()
 	}))
 
-	svc.unsubs = append(svc.unsubs, svc.targetMgr.Subscribe(func() {
-		svc.broadcastState()
+	unsubs = append(unsubs, s.targetMgr.Subscribe(func() {
+		s.requestBroadcast()
 	}))
 
-	svc.unsubs = append(svc.unsubs, svc.actionEngine.Subscribe(func(engine.ActivityEntry) {
-		svc.broadcastState()
+	unsubs = append(unsubs, s.actionEngine.Subscribe(func(engine.ActivityEntry) {
+		s.requestBroadcast()
 	}))
 
-	return svc, nil
+	s.mu.Lock()
+	s.unsubs = unsubs
+	s.mu.Unlock()
 }
 
 // SetTraySyncCallback registers a hook invoked whenever top-level state changes so the macOS menu bar stays fresh.
@@ -390,14 +448,14 @@ func SetHUDFeedbackCallback(s *StudioService, fn func(title, body string)) {
 func HandleSystemSleep(s *StudioService) {
 	s.actionEngine.ReleaseActivePTT(context.Background())
 	s.au05Mgr.HandleSystemSleep()
-	s.broadcastState()
+	s.requestBroadcast()
 }
 
 // HandleSystemWake resumes AU05 after macOS wakes from sleep and refreshes telemetry/state.
 func HandleSystemWake(s *StudioService) {
 	s.au05Mgr.HandleSystemWake()
 	s.syncPersistedPrefsToVirtualDevice()
-	s.broadcastState()
+	s.requestBroadcast()
 }
 
 // SubscribeState registers an in-process listener (used by HTTP SSE bridge).
@@ -428,16 +486,25 @@ func HookHandler(s *StudioService) *targets.HookServer {
 	return s.hookSrv
 }
 
-// StartService activates the loopback HookServer, AU05 Manager, and TargetManager background polling.
+// StartService activates the loopback HookServer, background workers, AU05 Manager, and TargetManager polling.
 func StartService(s *StudioService, ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
 		return nil
 	}
+	needResub := len(s.unsubs) == 0
 	s.started = true
 	s.closed = false
+	stopCh := make(chan struct{})
+	s.workerStopCh = stopCh
 	s.mu.Unlock()
+
+	if needResub {
+		s.registerSubscriptions()
+	}
+
+	s.startWorkers(stopCh)
 
 	if err := s.hookSrv.Start(); err == nil {
 		s.mu.Lock()
@@ -458,7 +525,65 @@ func StartService(s *StudioService, ctx context.Context) error {
 	return nil
 }
 
-// CloseService gracefully stops AU05 (sending Software Offline synchronously), TargetManager, and HookServer.
+func (s *StudioService) startWorkers(stopCh <-chan struct{}) {
+	// 1. Coalesced serialized state broadcast worker.
+	s.workerWG.Add(1)
+	go func() {
+		defer s.workerWG.Done()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-s.broadcastSigCh:
+				s.broadcastState()
+			}
+		}
+	}()
+
+	// 2. Ordered non-blocking HID input dispatch worker.
+	s.workerWG.Add(1)
+	go func() {
+		defer s.workerWG.Done()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case ev := <-s.inputCh:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				s.actionEngine.HandleInputEvent(ctx, ev)
+				cancel()
+				s.requestBroadcast()
+			}
+		}
+	}()
+
+	// 3. Coalesced latest-wins LED hint worker.
+	s.workerWG.Add(1)
+	go func() {
+		defer s.workerWG.Done()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-s.ledSigCh:
+				s.ledMu.Lock()
+				has := s.hasPendingLED
+				mode := s.pendingLED
+				s.hasPendingLED = false
+				s.ledMu.Unlock()
+				if !has || !s.au05Mgr.State().Connected {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+				_ = s.au05Mgr.SetLEDMode(ctx, mode)
+				cancel()
+			}
+		}
+	}()
+}
+
+// CloseService gracefully stops HookServer, TargetManager, PTT, AU05 (sending Software Offline synchronously),
+// and internal worker goroutines without risking main-thread tray deadlocks.
 func CloseService(s *StudioService) error {
 	s.mu.Lock()
 	if s.closed {
@@ -467,20 +592,21 @@ func CloseService(s *StudioService) error {
 	}
 	s.closed = true
 	s.started = false
+	s.onTraySync = nil
+	s.onHUDFeedback = nil
 	unsubs := s.unsubs
 	s.unsubs = nil
+	stopCh := s.workerStopCh
+	s.workerStopCh = nil
 	s.mu.Unlock()
 
+	s.actionEngine.SetLEDHintCallback(nil)
+	s.actionEngine.SetPTTStateCallback(nil)
 	for _, u := range unsubs {
 		u()
 	}
 
-	// Ensure any held Push-to-Talk modifier (e.g. Right Option) is released before exit.
-	s.actionEngine.ReleaseActivePTT(context.Background())
-
-	_ = s.au05Mgr.Close()
-	s.targetMgr.Stop()
-
+	// 1. Stop external ingress first so no new hooks or polls arrive during teardown.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = s.hookSrv.Stop(ctx)
@@ -488,10 +614,50 @@ func CloseService(s *StudioService) error {
 	s.mu.Lock()
 	s.hookRunning = false
 	s.mu.Unlock()
+
+	s.targetMgr.Stop()
+
+	// 2. Release any held Push-to-Talk modifier (e.g. Right Option) before closing AU05.
+	s.actionEngine.ReleaseActivePTT(context.Background())
+
+	// 3. Synchronously send Software Offline (01 01 10 00 00) and close AU05.
+	_ = s.au05Mgr.Close()
+
+	// 4. Stop internal workers and wait cleanly for zero goroutine leaks.
+	if stopCh != nil {
+		close(stopCh)
+	}
+	s.workerWG.Wait()
 	return nil
 }
 
+// requestBroadcast schedules an asynchronous coalesced state broadcast.
+func (s *StudioService) requestBroadcast() {
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return
+	}
+	select {
+	case s.broadcastSigCh <- struct{}{}:
+	default:
+	}
+}
+
+// broadcastState computes a structural dirty-check hash strictly serialized under broadcastMu.
+// Returns true iff state changed and was broadcast; unchanged polls emit 0 IPC/SSE frames.
 func (s *StudioService) broadcastState() bool {
+	s.broadcastMu.Lock()
+	defer s.broadcastMu.Unlock()
+
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return false
+	}
+	s.mu.RUnlock()
+
 	snap := s.buildSnapshot(0, time.Time{})
 	raw, err := json.Marshal(snap)
 	var hash [32]byte
@@ -500,6 +666,10 @@ func (s *StudioService) broadcastState() bool {
 	}
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
 	if err == nil && s.hasBroadcast && hash == s.lastBroadcastHash {
 		s.mu.Unlock()
 		return false
@@ -534,7 +704,7 @@ func (s *StudioService) broadcastState() bool {
 
 func (s *StudioService) notifyHUD(title, body string) {
 	s.mu.RLock()
-	show := s.cfg.ShowHUD
+	show := s.cfg.ShowHUD && !s.closed
 	fn := s.onHUDFeedback
 	s.mu.RUnlock()
 	if show && fn != nil {
@@ -542,9 +712,35 @@ func (s *StudioService) notifyHUD(title, body string) {
 	}
 }
 
-func (s *StudioService) saveConfigLocked() {
+func (s *StudioService) invalidateHookCache() {
+	s.mu.Lock()
+	s.cachedHooks = nil
+	s.cachedHooksAt = time.Time{}
+	s.mu.Unlock()
+}
+
+func (s *StudioService) getHookStatuses() []targets.HookTargetStatus {
+	s.mu.RLock()
+	if len(s.cachedHooks) > 0 && time.Since(s.cachedHooksAt) < hookStatusCacheTTL {
+		out := make([]targets.HookTargetStatus, len(s.cachedHooks))
+		copy(out, s.cachedHooks)
+		s.mu.RUnlock()
+		return out
+	}
+	s.mu.RUnlock()
+
+	fresh := s.hookInstaller.CheckHooks()
+	s.mu.Lock()
+	s.cachedHooks = make([]targets.HookTargetStatus, len(fresh))
+	copy(s.cachedHooks, fresh)
+	s.cachedHooksAt = time.Now()
+	s.mu.Unlock()
+	return fresh
+}
+
+func (s *StudioService) saveConfigLocked() error {
 	cp := s.cfg.Clone()
-	_ = s.store.Save(cp)
+	return s.store.Save(cp)
 }
 
 // ---- Bound RPC Methods (exposed via `mygo generate` & HTTP Bridge) ----
@@ -609,7 +805,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		}
 		accent := info.AccentColor
 		if accent == "" {
-			accent = "#6366f1"
+			accent = "#324e78"
 		}
 		targetViews = append(targetViews, TargetView{
 			ID:           info.ID,
@@ -673,7 +869,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		})
 	}
 
-	hookStatuses := s.hookInstaller.CheckHooks()
+	hookStatuses := s.getHookStatuses()
 	hookViews := make([]HookView, 0, len(hookStatuses))
 	for _, hs := range hookStatuses {
 		hv := HookView{
@@ -704,10 +900,14 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		pressed = append(pressed, int(c))
 	}
 
+	micNR := int(cfgCopy.Device.MicNRLevel)
+	if micNR > 2 {
+		micNR = 2
+	}
 	hwSettings := HardwareSettings{
 		StandbySec:        cfgCopy.Device.StandbySec,
 		SleepSec:          cfgCopy.Device.SleepSec,
-		MicNoiseReduction: int(cfgCopy.Device.MicNRLevel),
+		MicNoiseReduction: micNR,
 		LEDMode:           ledModeCodeToString(cfgCopy.Device.LEDMode),
 		LEDBrightness:     int(cfgCopy.Device.LEDBrightness),
 	}
@@ -719,7 +919,11 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 			hwSettings.SleepSec = dev.SleepSeconds
 		}
 		if dev.NoiseReductionLevel >= 0 {
-			hwSettings.MicNoiseReduction = dev.NoiseReductionLevel
+			nr := dev.NoiseReductionLevel
+			if nr > 2 {
+				nr = 2
+			}
+			hwSettings.MicNoiseReduction = nr
 		}
 		if dev.LEDMode != "" && dev.LEDMode != au05.LEDModeUnknown {
 			hwSettings.LEDMode = string(dev.LEDMode)
@@ -847,9 +1051,6 @@ func (s *StudioService) UpdatePTTConfig(ptt config.PTTConfig) (StudioState, erro
 	if err := s.actionEngine.UpdatePTTConfig(ptt); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.mu.Lock()
-	s.cfg.PTT = s.actionEngine.PTTConfig()
-	s.mu.Unlock()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -877,10 +1078,6 @@ func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
 	if err := s.actionEngine.SetActiveLayer(layerIndex); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.mu.Lock()
-	s.cfg.ActiveLayer = layerIndex
-	s.saveConfigLocked()
-	s.mu.Unlock()
 	s.broadcastState()
 	layers := s.actionEngine.Layers()
 	if layerIndex >= 0 && layerIndex < len(layers) {
@@ -894,10 +1091,6 @@ func (s *StudioService) ResetLayer(layerIndex int) (StudioState, error) {
 	if err := s.actionEngine.ResetLayer(layerIndex); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.mu.Lock()
-	s.cfg.Layers = s.actionEngine.Layers()
-	s.saveConfigLocked()
-	s.mu.Unlock()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -941,10 +1134,6 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 	if err := s.actionEngine.UpdateLayers(layers); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.mu.Lock()
-	s.cfg.Layers = layers
-	s.saveConfigLocked()
-	s.mu.Unlock()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -954,44 +1143,44 @@ func (s *StudioService) SetTheme(theme string) (StudioState, error) {
 	normalized := config.NormalizeTheme(theme)
 	s.mu.Lock()
 	s.cfg.Theme = normalized
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	themeFn := s.onThemeSync
 	s.mu.Unlock()
 	if themeFn != nil {
 		themeFn(normalized)
 	}
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // SetReducedMotion updates and persists the user's reduced-motion preference.
 func (s *StudioService) SetReducedMotion(enabled bool) (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.ReducedMotion = enabled
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // SetShowHUD updates and persists whether transient layer/target feedback notifications are shown.
 func (s *StudioService) SetShowHUD(enabled bool) (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.ShowHUD = enabled
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // DismissOnboarding permanently dismisses the first-run readiness checklist card.
 func (s *StudioService) DismissOnboarding() (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.OnboardingDismissed = true
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // RunSelfCheck executes live readiness diagnostics and latency measurements.
@@ -1159,8 +1348,11 @@ func (s *StudioService) RunSelfCheck() SelfCheckReport {
 // ExportConfig exports the complete persisted AppConfig and custom profiles as formatted JSON.
 func (s *StudioService) ExportConfig() (string, error) {
 	s.mu.Lock()
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
 
 	data, err := s.store.ExportBundle()
 	if err != nil {
@@ -1177,18 +1369,11 @@ func (s *StudioService) ImportConfig(rawJSON string) (StudioState, error) {
 	}
 	imported.Normalize()
 
-	if err := s.targetMgr.LoadCustomProfiles(); err != nil {
+	if err := s.targetMgr.SyncCustomProfiles(); err != nil {
 		return s.GetSnapshot(), fmt.Errorf("reload custom profiles: %w", err)
 	}
 	s.targetMgr.ApplyConfig(&imported)
-
-	if err := s.actionEngine.UpdateLayers(imported.Layers); err != nil {
-		return s.GetSnapshot(), err
-	}
-	_ = s.actionEngine.SetActiveLayer(imported.ActiveLayer)
-	if err := s.actionEngine.UpdatePTTConfig(imported.PTT); err != nil {
-		return s.GetSnapshot(), err
-	}
+	s.actionEngine.SyncConfig(imported)
 
 	s.mu.Lock()
 	s.cfg = imported.Clone()
@@ -1198,6 +1383,7 @@ func (s *StudioService) ImportConfig(rawJSON string) (StudioState, error) {
 	if themeFn != nil {
 		themeFn(imported.Theme)
 	}
+	s.invalidateHookCache()
 	s.syncPersistedPrefsToVirtualDevice()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
@@ -1213,10 +1399,10 @@ func (s *StudioService) SetRoutingMode(mode string) (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.RoutingMode = rm
 	s.cfg.LockedTarget = s.targetMgr.LockedTargetID()
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // SetLockedTarget pins the active target and switches routing mode to locked.
@@ -1227,13 +1413,13 @@ func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.RoutingMode = config.RoutingLocked
 	s.cfg.LockedTarget = targetID
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
 	if adapter, ok := s.targetMgr.Get(targetID); ok {
 		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
 	}
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // CycleTarget cycles forward/backward across registered AI targets.
@@ -1245,10 +1431,10 @@ func (s *StudioService) CycleTarget(delta int) (StudioState, error) {
 	s.mu.Lock()
 	s.cfg.RoutingMode = config.RoutingLocked
 	s.cfg.LockedTarget = nextID
-	s.saveConfigLocked()
+	saveErr := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), saveErr
 }
 
 // FocusTarget activates a target window (and optionally locks routing onto it).
@@ -1319,6 +1505,7 @@ func (s *StudioService) InstallHook(targetID string) (StudioState, error) {
 	if _, err := s.hookInstaller.InstallHook(targetID); err != nil {
 		return s.GetSnapshot(), err
 	}
+	s.invalidateHookCache()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
@@ -1328,12 +1515,17 @@ func (s *StudioService) UninstallHook(targetID string) (StudioState, error) {
 	if _, err := s.hookInstaller.UninstallHook(targetID); err != nil {
 		return s.GetSnapshot(), err
 	}
+	s.invalidateHookCache()
 	s.broadcastState()
 	return s.GetSnapshot(), nil
 }
 
 // SimulateStatus injects a simulated live AgentStatus update for testing UI & context-smart keys.
 func (s *StudioService) SimulateStatus(targetID string, status string, detail string) (StudioState, error) {
+	targetID = strings.TrimSpace(targetID)
+	if _, ok := s.targetMgr.Get(targetID); !ok {
+		return s.GetSnapshot(), fmt.Errorf("unknown target %q", targetID)
+	}
 	st := targets.AgentStatus(strings.ToLower(strings.TrimSpace(status)))
 	switch st {
 	case targets.StatusOffline, targets.StatusIdle, targets.StatusRunning,
@@ -1378,11 +1570,11 @@ func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
 	}
 	s.mu.Lock()
 	s.cfg.Device.TransportMode = string(tm)
-	s.saveConfigLocked()
+	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.syncPersistedPrefsToVirtualDevice()
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	return s.GetSnapshot(), err
 }
 
 // ReconnectDevice reconnects the active AU05 transport and refreshes telemetry.
@@ -1430,47 +1622,59 @@ func (s *StudioService) SafeDisconnectDevice() (StudioState, error) {
 
 // UpdateDeviceSettings persists device preferences and applies them safely to connected AU05 hardware/virtual device.
 func (s *StudioService) UpdateDeviceSettings(settings HardwareSettings) (StudioState, error) {
-	s.mu.Lock()
-	s.cfg.Device.StandbySec = settings.StandbySec
-	s.cfg.Device.SleepSec = settings.SleepSec
 	if settings.MicNoiseReduction < 0 {
 		settings.MicNoiseReduction = 0
 	}
-	if settings.MicNoiseReduction > 3 {
-		settings.MicNoiseReduction = 3
+	if settings.MicNoiseReduction > 2 {
+		settings.MicNoiseReduction = 2
 	}
-	s.cfg.Device.MicNRLevel = uint8(settings.MicNoiseReduction)
 	if settings.LEDBrightness < 0 {
 		settings.LEDBrightness = 0
 	}
 	if settings.LEDBrightness > 100 {
 		settings.LEDBrightness = 100
 	}
+
+	s.mu.Lock()
+	s.cfg.Device.StandbySec = settings.StandbySec
+	s.cfg.Device.SleepSec = settings.SleepSec
+	s.cfg.Device.MicNRLevel = uint8(settings.MicNoiseReduction)
 	s.cfg.Device.LEDBrightness = uint8(settings.LEDBrightness)
 	s.cfg.Device.LEDMode = ledModeStringToCode(settings.LEDMode)
-	s.saveConfigLocked()
+	saveErr := s.saveConfigLocked()
 	s.mu.Unlock()
 
+	var applyErr error
 	if s.au05Mgr.State().Connected {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = s.au05Mgr.SetStandbySeconds(ctx, settings.StandbySec)
-		_ = s.au05Mgr.SetSleepSeconds(ctx, settings.SleepSec)
-		_ = s.au05Mgr.SetBrightness(ctx, uint8(settings.LEDBrightness))
-		_ = s.au05Mgr.SetLEDMode(ctx, au05.LEDMode(settings.LEDMode))
-		nr := uint8(settings.MicNoiseReduction)
-		if nr > 2 {
-			nr = 2
+		if err := s.au05Mgr.SetStandbySeconds(ctx, settings.StandbySec); err != nil && applyErr == nil {
+			applyErr = err
 		}
-		_ = s.au05Mgr.SetNoiseReduction(ctx, nr)
+		if err := s.au05Mgr.SetSleepSeconds(ctx, settings.SleepSec); err != nil && applyErr == nil {
+			applyErr = err
+		}
+		if err := s.au05Mgr.SetBrightness(ctx, uint8(settings.LEDBrightness)); err != nil && applyErr == nil {
+			applyErr = err
+		}
+		if err := s.au05Mgr.SetLEDMode(ctx, au05.LEDMode(settings.LEDMode)); err != nil && applyErr == nil {
+			applyErr = err
+		}
+		if err := s.au05Mgr.SetNoiseReduction(ctx, uint8(settings.MicNoiseReduction)); err != nil && applyErr == nil {
+			applyErr = err
+		}
 	}
 
 	s.broadcastState()
-	return s.GetSnapshot(), nil
+	if saveErr != nil {
+		return s.GetSnapshot(), saveErr
+	}
+	return s.GetSnapshot(), applyErr
 }
 
-// ClearActivities hides older activity entries from the UI feed.
+// ClearActivities clears all activity entries from ActionEngine and UI feed.
 func (s *StudioService) ClearActivities() StudioState {
+	s.actionEngine.ClearActivities()
 	s.mu.Lock()
 	s.activitiesCleared = time.Now().UTC()
 	s.mu.Unlock()

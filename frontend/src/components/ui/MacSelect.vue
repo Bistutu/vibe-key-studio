@@ -1,0 +1,443 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+
+export interface MacSelectOption {
+  value: string | number;
+  label: string;
+  group?: string;
+  disabled?: boolean;
+}
+
+const props = withDefaults(
+  defineProps<{
+    id?: string;
+    modelValue: string | number;
+    options: MacSelectOption[];
+    placeholder?: string;
+    testId?: string;
+    disabled?: boolean;
+    size?: "sm" | "xs";
+    ariaLabel?: string;
+  }>(),
+  {
+    placeholder: "请选择",
+    disabled: false,
+    size: "sm",
+  }
+);
+
+const emit = defineEmits<{
+  "update:modelValue": [value: string | number];
+}>();
+
+const open = ref(false);
+const triggerRef = ref<HTMLButtonElement | null>(null);
+const menuRef = ref<HTMLDivElement | null>(null);
+const activeIndex = ref(-1);
+const menuStyle = ref<Record<string, string>>({});
+
+const selectedOption = computed(
+  () => props.options.find((opt) => opt.value === props.modelValue) ?? null
+);
+
+const displayLabel = computed(() => selectedOption.value?.label ?? props.placeholder);
+
+interface OptionGroup {
+  group: string | null;
+  items: { opt: MacSelectOption; flatIdx: number }[];
+}
+
+const groupedOptions = computed<OptionGroup[]>(() => {
+  const groups: OptionGroup[] = [];
+  const byName = new Map<string | null, OptionGroup>();
+  props.options.forEach((opt, flatIdx) => {
+    const key = opt.group ?? null;
+    let bucket = byName.get(key);
+    if (!bucket) {
+      bucket = { group: key, items: [] };
+      byName.set(key, bucket);
+      groups.push(bucket);
+    }
+    bucket.items.push({ opt, flatIdx });
+  });
+  return groups;
+});
+
+function updatePosition() {
+  const el = triggerRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  const menuMaxH = 240;
+  const spaceBelow = window.innerHeight - rect.bottom - 8;
+  const openAbove = spaceBelow < 160 && rect.top > spaceBelow;
+  const minWidth = Math.max(rect.width, 136);
+  const left = Math.min(rect.left, window.innerWidth - minWidth - 8);
+
+  if (openAbove) {
+    menuStyle.value = {
+      position: "fixed",
+      left: `${Math.max(8, left)}px`,
+      bottom: `${window.innerHeight - rect.top + 4}px`,
+      minWidth: `${minWidth}px`,
+      maxWidth: `${Math.max(minWidth, 280)}px`,
+      maxHeight: `${Math.min(menuMaxH, rect.top - 12)}px`,
+    };
+  } else {
+    menuStyle.value = {
+      position: "fixed",
+      left: `${Math.max(8, left)}px`,
+      top: `${rect.bottom + 4}px`,
+      minWidth: `${minWidth}px`,
+      maxWidth: `${Math.max(minWidth, 280)}px`,
+      maxHeight: `${Math.min(menuMaxH, Math.max(120, spaceBelow))}px`,
+    };
+  }
+}
+
+async function openMenu() {
+  if (props.disabled) return;
+  open.value = true;
+  const idx = props.options.findIndex((o) => o.value === props.modelValue);
+  activeIndex.value = idx >= 0 ? idx : 0;
+  updatePosition();
+  await nextTick();
+  scrollActiveIntoView();
+}
+
+function closeMenu(restoreFocus = false) {
+  if (!open.value) return;
+  open.value = false;
+  if (restoreFocus) {
+    triggerRef.value?.focus();
+  }
+}
+
+function toggleMenu() {
+  if (open.value) closeMenu(true);
+  else openMenu();
+}
+
+function selectOption(opt: MacSelectOption) {
+  if (opt.disabled) return;
+  emit("update:modelValue", opt.value);
+  closeMenu(true);
+}
+
+function scrollActiveIntoView() {
+  const menu = menuRef.value;
+  if (!menu || activeIndex.value < 0) return;
+  const item = menu.querySelector<HTMLElement>(`[data-flat-idx="${activeIndex.value}"]`);
+  item?.scrollIntoView({ block: "nearest" });
+}
+
+function moveActive(delta: number) {
+  const len = props.options.length;
+  if (len === 0) return;
+  let next = activeIndex.value;
+  for (let step = 0; step < len; step++) {
+    next = (next + delta + len) % len;
+    if (!props.options[next]?.disabled) {
+      activeIndex.value = next;
+      scrollActiveIntoView();
+      return;
+    }
+  }
+}
+
+function onTriggerKeydown(ev: KeyboardEvent) {
+  if (props.disabled) return;
+  if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    if (!open.value) openMenu();
+    else moveActive(1);
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    if (!open.value) openMenu();
+    else moveActive(-1);
+  } else if (ev.key === "Home" && open.value) {
+    ev.preventDefault();
+    activeIndex.value = 0;
+    scrollActiveIntoView();
+  } else if (ev.key === "End" && open.value) {
+    ev.preventDefault();
+    activeIndex.value = Math.max(0, props.options.length - 1);
+    scrollActiveIntoView();
+  } else if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    if (!open.value) {
+      openMenu();
+    } else if (activeIndex.value >= 0 && props.options[activeIndex.value]) {
+      selectOption(props.options[activeIndex.value]);
+    }
+  } else if (ev.key === "Escape" && open.value) {
+    ev.preventDefault();
+    closeMenu(true);
+  } else if (ev.key === "Tab" && open.value) {
+    closeMenu(false);
+  }
+}
+
+function onDocumentPointerDown(ev: PointerEvent) {
+  if (!open.value) return;
+  const target = ev.target as Node | null;
+  if (!target) return;
+  if (triggerRef.value?.contains(target) || menuRef.value?.contains(target)) return;
+  closeMenu(false);
+}
+
+function onWindowScrollOrResize(ev: Event) {
+  if (!open.value) return;
+  if (ev.target && menuRef.value?.contains(ev.target as Node)) return;
+  updatePosition();
+}
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
+  window.addEventListener("resize", onWindowScrollOrResize);
+  window.addEventListener("scroll", onWindowScrollOrResize, true);
+});
+
+onUnmounted(() => {
+  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+  window.removeEventListener("resize", onWindowScrollOrResize);
+  window.removeEventListener("scroll", onWindowScrollOrResize, true);
+});
+</script>
+
+<template>
+  <button
+    :id="id"
+    ref="triggerRef"
+    type="button"
+    role="combobox"
+    aria-haspopup="listbox"
+    :aria-expanded="open"
+    :aria-label="ariaLabel"
+    :disabled="disabled"
+    :data-testid="testId"
+    :data-value="String(modelValue)"
+    class="mac-select-trigger"
+    :class="[
+      size === 'xs' ? 'mac-select-xs' : 'mac-select-sm',
+      open ? 'is-open' : '',
+    ]"
+    @click.stop="toggleMenu"
+    @keydown="onTriggerKeydown"
+  >
+    <span class="mac-select-label">{{ displayLabel }}</span>
+    <svg
+      class="mac-select-chevron"
+      :class="open ? 'is-open' : ''"
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M3 4.5L6 7.5L9 4.5"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </button>
+
+  <Teleport to="body">
+    <Transition name="popover-fade">
+      <div
+        v-if="open"
+        ref="menuRef"
+        role="listbox"
+        class="mac-select-menu"
+        :style="menuStyle"
+        @click.stop
+      >
+        <template v-for="(grp, gIdx) in groupedOptions" :key="grp.group ?? `ungrouped-${gIdx}`">
+          <div v-if="grp.group" class="mac-select-group">{{ grp.group }}</div>
+          <button
+            v-for="{ opt, flatIdx } in grp.items"
+            :key="String(opt.value)"
+            type="button"
+            role="option"
+            :disabled="opt.disabled"
+            :aria-selected="opt.value === modelValue"
+            :data-option-value="String(opt.value)"
+            :data-flat-idx="flatIdx"
+            class="mac-select-option"
+            :class="[
+              opt.value === modelValue ? 'is-selected' : '',
+              flatIdx === activeIndex ? 'is-highlighted' : '',
+            ]"
+            @mouseenter="activeIndex = flatIdx"
+            @click="selectOption(opt)"
+          >
+            <span class="mac-select-check" aria-hidden="true">
+              <svg
+                v-if="opt.value === modelValue"
+                width="11"
+                height="11"
+                viewBox="0 0 12 12"
+                fill="none"
+              >
+                <path
+                  d="M2.5 6.3L4.9 8.7L9.5 3.6"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <span class="truncate">{{ opt.label }}</span>
+          </button>
+        </template>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
+
+<style scoped>
+.mac-select-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: var(--ui-paper);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-ink);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--panel-exit-time) var(--motion-ease),
+    border-color var(--panel-exit-time) var(--motion-ease);
+}
+
+.mac-select-sm {
+  height: 28px;
+  padding: 0 28px 0 10px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.mac-select-xs {
+  height: 24px;
+  padding: 0 24px 0 8px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.mac-select-trigger:hover:not(:disabled) {
+  background: var(--ui-control);
+  border-color: color-mix(in srgb, var(--ui-focus) 48%, var(--ui-line));
+}
+
+.mac-select-trigger.is-open {
+  border-color: var(--ui-focus);
+  background: var(--ui-paper);
+}
+
+.mac-select-trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mac-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mac-select-chevron {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ui-muted);
+  pointer-events: none;
+  transition: transform var(--panel-exit-time) var(--motion-ease),
+    color var(--panel-exit-time) var(--motion-ease);
+}
+
+.mac-select-xs .mac-select-chevron {
+  right: 7px;
+}
+
+.mac-select-chevron.is-open {
+  transform: translateY(-50%) rotate(180deg);
+  color: var(--ui-brand);
+}
+
+.mac-select-menu {
+  z-index: 80;
+  background: var(--ui-paper);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius-card);
+  box-shadow: var(--ui-shadow-menu);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mac-select-group {
+  padding: 5px 8px 3px 22px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ui-muted);
+  letter-spacing: 0.02em;
+}
+
+.mac-select-group:not(:first-child) {
+  margin-top: 3px;
+  border-top: 1px solid var(--ui-line-subtle);
+  padding-top: 6px;
+}
+
+.mac-select-option {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px 0 6px;
+  border: none;
+  border-radius: var(--ui-radius-xs);
+  background: transparent;
+  color: var(--ui-ink);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.1s var(--motion-ease);
+}
+
+.mac-select-option.is-highlighted {
+  background: var(--ui-hover);
+}
+
+.mac-select-option.is-selected {
+  color: var(--ui-brand);
+  font-weight: 500;
+}
+
+.mac-select-option.is-selected.is-highlighted {
+  background: var(--ui-selection);
+}
+
+.mac-select-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mac-select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--ui-brand);
+}
+</style>

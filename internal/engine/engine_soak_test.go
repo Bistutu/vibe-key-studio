@@ -17,6 +17,8 @@ import (
 func TestResolveKeyPreviewAndResetLayer(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	// Use an in-memory persister during the 10,000-event CPU/concurrency soak so we don't fsync SSD 2,500×.
+	eng.SetConfigPersister(func(func(*config.AppConfig)) error { return nil })
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 	_ = mgr.SetLockedTarget("antigravity")
 
@@ -134,6 +136,8 @@ func TestIncrementalJSONLTailerReadsOnlyAppendedBytes(t *testing.T) {
 func TestActionEngineSoak10000Events(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
+	// Use an in-memory persister during the 10,000-event CPU/concurrency soak so we don't fsync SSD 2,500×.
+	eng.SetConfigPersister(func(func(*config.AppConfig)) error { return nil })
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 	_ = mgr.SetLockedTarget("antigravity")
 

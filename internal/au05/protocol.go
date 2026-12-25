@@ -427,6 +427,7 @@ const (
 // Rotary controls (ControlKnobCW=4, ControlKnobCCW=5) only emit down pulses from hardware;
 // the recognizer turns each down pulse directly into RotateCW / RotateCCW with 0 allocs/op.
 type GestureRecognizer struct {
+	emitMu             sync.Mutex // serializes dispatch order (Down -> LongPress -> Up)
 	mu                 sync.Mutex
 	longPressThreshold time.Duration
 	debounceWindow     time.Duration
@@ -440,6 +441,7 @@ type GestureRecognizer struct {
 
 type pressState struct {
 	active        bool
+	gen           uint64
 	downAt        time.Time
 	logicalAction uint8
 	simulated     bool
@@ -494,6 +496,7 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 		if ctrl == ControlKnobCCW {
 			gesture = GestureRotateCCW
 		}
+		g.emitMu.Lock()
 		g.dispatch(InputEvent{
 			Control:       ctrl,
 			ControlName:   ctrl.String(),
@@ -502,10 +505,14 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 			Simulated:     simulated,
 			Timestamp:     now,
 		})
+		g.emitMu.Unlock()
 		return
 	}
 
 	idx := int(ctrl)
+	g.emitMu.Lock()
+	defer g.emitMu.Unlock()
+
 	if pressed {
 		g.mu.Lock()
 		st := &g.slots[idx]
@@ -514,7 +521,7 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 			g.mu.Unlock()
 			return
 		}
-		// Anti-chatter: suppress rapid up->down bounce glitches within debounceWindow
+		// Anti-chatter: suppress rapid up->down bounce glitches after a settled release
 		// while preserving 0ms latency on initial Key Down for PTT.
 		if g.debounceWindow > 0 && !g.lastUpAt[idx].IsZero() && now.Sub(g.lastUpAt[idx]) < g.debounceWindow {
 			g.suppressedBounces++
@@ -523,6 +530,7 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 		}
 
 		st.active = true
+		st.gen++
 		st.downAt = now
 		st.logicalAction = logicalAction
 		st.simulated = simulated
@@ -532,13 +540,14 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 				st.timer.Stop()
 			}
 			c := ctrl
+			gen := st.gen
 			st.timer = g.afterFunc(g.longPressThreshold, func() {
-				g.fireLongPress(c)
+				g.fireLongPress(c, gen)
 			})
 		} else if st.timer == nil {
 			c := ctrl
 			st.timer = time.AfterFunc(g.longPressThreshold, func() {
-				g.fireLongPress(c)
+				g.fireLongPress(c, 0)
 			})
 		} else {
 			// Reuse pre-allocated timer with 0 heap allocations.
@@ -573,12 +582,41 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 	if st.timer != nil {
 		st.timer.Stop()
 	}
-	g.lastUpAt[idx] = now
+	held := now.Sub(downAt)
+	// Only arm release-debounce after a settled press (>= debounceWindow) so brief
+	// press-chatter on initial contact never causes the settled PTT down edge to be dropped.
+	if g.debounceWindow == 0 || held >= g.debounceWindow {
+		g.lastUpAt[idx] = now
+	}
 	g.mu.Unlock()
 
-	durMs := now.Sub(downAt).Milliseconds()
+	durMs := held.Milliseconds()
 	if durMs < 0 {
 		durMs = 0
+	}
+
+	// Preserve strict ordering: if held >= threshold before the timer fired, emit
+	// GestureLongPress BEFORE GestureUp (matching timer-driven Down -> LongPress -> Up).
+	if !longFired && held >= g.longPressThreshold {
+		g.dispatch(InputEvent{
+			Control:       ctrl,
+			ControlName:   ctrl.String(),
+			Gesture:       GestureLongPress,
+			LogicalAction: downLogical,
+			DurationMs:    durMs,
+			Simulated:     downSim,
+			Timestamp:     now,
+		})
+		g.dispatch(InputEvent{
+			Control:       ctrl,
+			ControlName:   ctrl.String(),
+			Gesture:       GestureUp,
+			LogicalAction: logicalAction,
+			DurationMs:    durMs,
+			Simulated:     simulated,
+			Timestamp:     now,
+		})
+		return
 	}
 
 	g.dispatch(InputEvent{
@@ -592,14 +630,10 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 	})
 
 	if !longFired {
-		gesture := GestureShortPress
-		if now.Sub(downAt) >= g.longPressThreshold {
-			gesture = GestureLongPress
-		}
 		g.dispatch(InputEvent{
 			Control:       ctrl,
 			ControlName:   ctrl.String(),
-			Gesture:       gesture,
+			Gesture:       GestureShortPress,
 			LogicalAction: downLogical,
 			DurationMs:    durMs,
 			Simulated:     downSim,
@@ -608,13 +642,17 @@ func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalActio
 	}
 }
 
-func (g *GestureRecognizer) fireLongPress(ctrl ControlID) {
+func (g *GestureRecognizer) fireLongPress(ctrl ControlID, expectedGen uint64) {
 	idx := int(ctrl)
+	g.emitMu.Lock()
+	defer g.emitMu.Unlock()
+
 	g.mu.Lock()
 	st := &g.slots[idx]
 	now := g.nowFn()
-	// Guard against any stale timer callback racing with a brand-new press.
-	if !st.active || st.longFired || now.Sub(st.downAt) < g.longPressThreshold/2 {
+	// Guard against stale reused-timer callbacks: check per-press generation when provided,
+	// and require monotonic elapsed duration >= full longPressThreshold.
+	if !st.active || st.longFired || (expectedGen != 0 && st.gen != expectedGen) || now.Sub(st.downAt) < g.longPressThreshold {
 		g.mu.Unlock()
 		return
 	}

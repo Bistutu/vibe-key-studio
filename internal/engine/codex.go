@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -172,10 +173,9 @@ func (c *CodexAdapter) Capabilities() targets.AdapterCaps {
 	}
 }
 
-// ProfileSpec implements targets.ProfileProvider.
+// ProfileSpec implements targets.ProfileProvider returning a deep copy so callers cannot mutate internal actions.
 func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
-	cp := c.spec
-	return &cp
+	return deepCopyProfileSpec(c.spec)
 }
 
 // FocusInputShortcut implements targets.FocusInputHintProvider.
@@ -245,22 +245,24 @@ func (c *CodexAdapter) statusWithRunning(ctx context.Context, running bool) targ
 		return snap
 	}
 
+	// If Codex desktop/CLI is not running and no bridge is alive, report offline promptly (no ghost status).
+	if !running {
+		return targets.StatusSnapshot{
+			TargetID:  c.ID(),
+			Status:    targets.StatusOffline,
+			Source:    "process",
+			UpdatedAt: now,
+		}
+	}
+
 	// Tier 2 (zero-config): ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl incremental tail watcher.
 	if snap, ok := c.probeLatestSession(now); ok {
-		if !running && snap.Status == targets.StatusIdle {
-			snap.Status = targets.StatusOffline
-			snap.Source = "process"
-		}
 		return snap
 	}
 
-	status := targets.StatusOffline
-	if running {
-		status = targets.StatusIdle
-	}
 	return targets.StatusSnapshot{
 		TargetID:  c.ID(),
-		Status:    status,
+		Status:    targets.StatusIdle,
 		Source:    "process",
 		UpdatedAt: now,
 	}
@@ -409,27 +411,97 @@ func (c *CodexAdapter) probeLatestSession(now time.Time) (targets.StatusSnapshot
 		return targets.StatusSnapshot{}, false
 	}
 	return c.tailer.probe(now, func() (string, os.FileInfo, bool) {
-		var latestPath string
-		var latestInfo os.FileInfo
-		_ = filepath.WalkDir(c.sessionsDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
-				return nil
-			}
-			info, infoErr := d.Info()
-			if infoErr != nil {
-				return nil
-			}
-			if latestInfo == nil || info.ModTime().After(latestInfo.ModTime()) {
-				latestInfo = info
-				latestPath = path
-			}
-			return nil
-		})
-		return latestPath, latestInfo, latestPath != ""
+		return findLatestCodexSessionFile(c.sessionsDir)
 	}, ParseCodexRolloutJSONL)
 }
 
+// findLatestCodexSessionFile walks ~/.codex/sessions/YYYY/MM/DD newest-first with early exit,
+// avoiding an O(N) scan across months of historical session directories on every poll.
+func findLatestCodexSessionFile(root string) (string, os.FileInfo, bool) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", nil, false
+	}
+	var years []string
+	var flatPath string
+	var flatInfo os.FileInfo
+	for _, e := range entries {
+		if e.IsDir() {
+			years = append(years, e.Name())
+			continue
+		}
+		if strings.HasSuffix(e.Name(), ".jsonl") {
+			if info, iErr := e.Info(); iErr == nil && (flatInfo == nil || info.ModTime().After(flatInfo.ModTime())) {
+				flatInfo = info
+				flatPath = filepath.Join(root, e.Name())
+			}
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(years)))
+
+	for _, y := range years {
+		yDir := filepath.Join(root, y)
+		months := sortedSubdirsDesc(yDir)
+		for _, m := range months {
+			mDir := filepath.Join(yDir, m)
+			days := sortedSubdirsDesc(mDir)
+			for _, d := range days {
+				dDir := filepath.Join(mDir, d)
+				if p, info, ok := newestJSONLInDir(dDir); ok {
+					return p, info, true
+				}
+			}
+			if p, info, ok := newestJSONLInDir(mDir); ok {
+				return p, info, true
+			}
+		}
+		if p, info, ok := newestJSONLInDir(yDir); ok {
+			return p, info, true
+		}
+	}
+	return flatPath, flatInfo, flatPath != ""
+}
+
+func sortedSubdirsDesc(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(dirs)))
+	return dirs
+}
+
+func newestJSONLInDir(dir string) (string, os.FileInfo, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", nil, false
+	}
+	var bestPath string
+	var bestInfo os.FileInfo
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if bestInfo == nil || info.ModTime().After(bestInfo.ModTime()) {
+			bestInfo = info
+			bestPath = filepath.Join(dir, e.Name())
+		}
+	}
+	return bestPath, bestInfo, bestPath != ""
+}
+
 // ParseCodexRolloutJSONL infers live Codex status from a rollout-*.jsonl tail.
+// Scans backward past non-lifecycle metadata events (token_count, turn_context, session_meta).
 func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool) {
 	lines := splitNonEmptyLines(tail)
 	if len(lines) == 0 {
@@ -445,28 +517,36 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 	}
 
 	var last map[string]any
+	var outerType, innerType, detail string
 	for i := len(lines) - 1; i >= 0; i-- {
 		var obj map[string]any
-		if err := json.Unmarshal(lines[i], &obj); err == nil && len(obj) > 0 {
-			last = obj
-			break
+		if err := json.Unmarshal(lines[i], &obj); err != nil || len(obj) == 0 {
+			continue
 		}
+		ot := strings.ToLower(firstString(obj, "type", "event"))
+		it := ot
+		det := firstString(obj, "message", "error")
+		if payload, ok := obj["payload"].(map[string]any); ok {
+			if pt := strings.ToLower(firstString(payload, "type", "event", "status")); pt != "" {
+				it = pt
+			}
+			if d := firstString(payload, "name", "command", "message", "error"); d != "" && det == "" {
+				det = d
+			}
+		}
+		if (isNonLifecycleJSONLEvent(it) || isNonLifecycleJSONLEvent(ot)) &&
+			!boolField(obj, "requires_approval", "pending_approval") &&
+			firstString(obj, "error") == "" {
+			continue
+		}
+		last = obj
+		outerType = ot
+		innerType = it
+		detail = det
+		break
 	}
 	if last == nil {
 		return targets.StatusSnapshot{}, false
-	}
-
-	outerType := strings.ToLower(firstString(last, "type", "event"))
-	innerType := outerType
-	detail := firstString(last, "message", "error")
-
-	if payload, ok := last["payload"].(map[string]any); ok {
-		if pt := strings.ToLower(firstString(payload, "type", "event", "status")); pt != "" {
-			innerType = pt
-		}
-		if d := firstString(payload, "name", "command", "message", "error"); d != "" && detail == "" {
-			detail = d
-		}
 	}
 
 	snap := targets.StatusSnapshot{
@@ -566,9 +646,15 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 		return err
 
 	case targets.ActionScrollUp:
+		if err := c.ensureFocused(ctx); err != nil {
+			return err
+		}
 		return c.exec.SendScroll(ctx, 3)
 
 	case targets.ActionScrollDown:
+		if err := c.ensureFocused(ctx); err != nil {
+			return err
+		}
 		return c.exec.SendScroll(ctx, -3)
 
 	case targets.ActionSend:

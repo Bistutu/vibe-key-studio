@@ -1,5 +1,6 @@
 import {
   ACTION_BY_ID,
+  type ActivityEntry,
   type AgentStatus,
   type DeviceInfo,
   type KeyPreview,
@@ -138,4 +139,125 @@ export function shouldShowReadinessStrip(state: {
   const needsPerm = !state.permissions.accessibility;
   const needsDevice = !state.device.connected && state.device.transportMode !== "virtual";
   return needsPerm || needsDevice;
+}
+
+/**
+ * Prevents older in-flight RPC or initial getState() responses from clobbering
+ * newer SSE/Event state snapshots backwards.
+ */
+export function shouldApplyRevision(
+  currentRevision?: number,
+  nextRevision?: number
+): boolean {
+  if (typeof currentRevision !== "number" || typeof nextRevision !== "number") {
+    return true;
+  }
+  return nextRevision >= currentRevision;
+}
+
+export interface HumanActivity {
+  time: string;
+  target: string;
+  summary: string;
+  controlTag: string;
+  rawDetail: string;
+}
+
+const CONTROL_HUMAN: Record<string, string> = {
+  key1: "K1",
+  key2: "K2",
+  key3: "K3",
+  "Key 1": "K1",
+  "Key 2": "K2",
+  "Key 3": "K3",
+  knob: "旋钮",
+  knob_press: "旋钮",
+  knob_cw: "旋钮",
+  knob_ccw: "旋钮",
+  "Knob Press": "旋钮",
+  "Knob CW": "旋钮",
+  "Knob CCW": "旋钮",
+  Hook: "同步",
+  hook: "同步",
+};
+
+function formatActivityTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return iso;
+  }
+}
+
+/**
+ * Formats an ActivityEntry into calm human-readable copy (hiding raw internal
+ * tokens like `key1 · ptt_stop`, `right_opt`, `ax_focused`) while keeping
+ * raw technical details in `rawDetail` for hover tooltips.
+ */
+export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
+  const time = formatActivityTime(entry.timestamp);
+  const controlTag = CONTROL_HUMAN[entry.control] ?? "";
+  const rawDetail = [
+    entry.control && entry.gesture ? `${entry.control} · ${entry.gesture}` : entry.control || entry.gesture,
+    entry.actionLabel,
+    entry.message,
+  ]
+    .filter(Boolean)
+    .join(" — ");
+
+  const gesture = (entry.gesture || "").toLowerCase();
+  const msg = entry.message || "";
+
+  // PTT start / stop human formatting
+  if (gesture === "ptt_stop" || entry.actionLabel.includes("按住说话结束")) {
+    const msMatch = msg.match(/(\d+)\s*ms/i);
+    const dur = msMatch ? ` (${(Number(msMatch[1]) / 1000).toFixed(1)}s)` : "";
+    const autoSent = msg.includes("自动回车") || msg.includes("自动发送") ? " · 已发送" : "";
+    return {
+      time,
+      target: entry.targetName,
+      summary: `按住说话${dur}${autoSent}`,
+      controlTag: controlTag || "K1",
+      rawDetail,
+    };
+  }
+
+  if (gesture === "ptt_start" || entry.actionLabel.includes("按住说话开始")) {
+    const focused = msg.includes("ax_focused") || msg.includes("聚焦") ? " · 已定位输入框" : "";
+    return {
+      time,
+      target: entry.targetName,
+      summary: `开始按住说话${focused}`,
+      controlTag: controlTag || "K1",
+      rawDetail,
+    };
+  }
+
+  // Clean up technical parentheticals or verbose prefixes from actionLabel / message
+  const cleanLabel = (entry.actionLabel || ACTION_BY_ID[entry.actionId]?.label || entry.actionId)
+    .replace(/\s*\([^)]*(?:PTT|macOS|豆包)[^)]*\)/gi, "")
+    .trim();
+
+  // If failure or warning, preserve concise human reason
+  if (!entry.ok && msg) {
+    return {
+      time,
+      target: entry.targetName,
+      summary: `${cleanLabel} · ${msg}`,
+      controlTag,
+      rawDetail,
+    };
+  }
+
+  return {
+    time,
+    target: entry.targetName,
+    summary: cleanLabel,
+    controlTag,
+    rawDetail,
+  };
 }

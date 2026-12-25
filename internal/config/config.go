@@ -1,9 +1,13 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +25,11 @@ const (
 	DefaultPTTDelayMs     = 260
 	DefaultPTTMaxHoldSec  = 60
 	DefaultDoubaoSourceID = "com.bytedance.inputmethod.doubaoime"
+
+	MaxSequenceDepth  = 4
+	MaxSequenceSteps  = 16
+	MaxActionDelayMs  = 5000
+	MaxTriggerKeyLen  = 4
 )
 
 // KeySlotMode constants define how a physical key triggers actions.
@@ -43,6 +52,25 @@ const (
 	RoutingAutoFollow RoutingMode = "auto_follow"
 	RoutingLocked     RoutingMode = "locked"
 )
+
+// reservedBuiltinIDs enumerates built-in target IDs that custom profiles/imports may never overwrite.
+var reservedBuiltinIDs = map[string]struct{}{
+	"antigravity":    {},
+	"codex":          {},
+	"claude-desktop": {},
+	"t3-code":        {},
+	"claude-code":    {},
+	"cursor":         {},
+	"windsurf":       {},
+	"zed":            {},
+	"opencode":       {},
+}
+
+// IsReservedBuiltinID reports whether id belongs to a built-in target adapter.
+func IsReservedBuiltinID(id string) bool {
+	_, ok := reservedBuiltinIDs[strings.ToLower(strings.TrimSpace(id))]
+	return ok
+}
 
 // ActionSpec describes how a declarative action (in built-in or user-created profiles) executes.
 type ActionSpec struct {
@@ -135,7 +163,7 @@ type DevicePrefs struct {
 	SleepSec      uint32 `json:"sleepSec"`
 	LEDMode       uint8  `json:"ledMode"`       // 0=working, 1=always_on, 2=always_off
 	LEDBrightness uint8  `json:"ledBrightness"` // 0..100
-	MicNRLevel    uint8  `json:"micNrLevel"`    // 0..3
+	MicNRLevel    uint8  `json:"micNrLevel"`    // 0..2
 }
 
 // PTTConfig configures Push-to-Talk (按住说话) voice input (e.g. Doubao Voice Input via Right Option).
@@ -164,7 +192,7 @@ func DefaultPTTConfig() PTTConfig {
 	}
 }
 
-// Normalize fills in missing or out-of-range PTT fields.
+// Normalize fills in missing or out-of-range PTT fields without clobbering user boolean flags.
 func (p *PTTConfig) Normalize() {
 	cleanKeys := make([]string, 0, len(p.TriggerKeys))
 	for _, k := range p.TriggerKeys {
@@ -195,6 +223,106 @@ func (p *PTTConfig) Normalize() {
 	}
 }
 
+// ValidateTriggerKeys validates that PTT.TriggerKeys is a valid solo modifier or key combo.
+func ValidateTriggerKeys(keys []string) error {
+	if len(keys) == 0 {
+		return nil // Normalize backfills default right_opt
+	}
+	tokens := expandShortcutTokens(keys)
+	if len(tokens) == 0 {
+		return errors.New("ptt triggerKeys cannot be empty")
+	}
+	if len(tokens) > MaxTriggerKeyLen {
+		return fmt.Errorf("ptt triggerKeys has too many keys (%d > %d)", len(tokens), MaxTriggerKeyLen)
+	}
+	if len(tokens) == 1 {
+		if _, ok := validHoldKeys[tokens[0]]; !ok {
+			return fmt.Errorf("unsupported ptt trigger key %q", tokens[0])
+		}
+		return nil
+	}
+	// Multi-key combo: reject double-tap (same modifier repeated) and ensure exactly one non-modifier key.
+	nonModCount := 0
+	seen := make(map[string]bool, len(tokens))
+	for _, tok := range tokens {
+		if _, ok := validHoldKeys[tok]; !ok {
+			return fmt.Errorf("unsupported ptt trigger key %q", tok)
+		}
+		if seen[tok] {
+			return fmt.Errorf("duplicate key %q in ptt triggerKeys (double-tap is not supported for hold)", tok)
+		}
+		seen[tok] = true
+		if !validModifierKeys[tok] {
+			nonModCount++
+		}
+	}
+	if nonModCount != 1 {
+		return fmt.Errorf("ptt combo triggerKeys must contain exactly 1 main key with modifiers, got %v", keys)
+	}
+	return nil
+}
+
+func expandShortcutTokens(keys []string) []string {
+	out := make([]string, 0, len(keys))
+	for _, raw := range keys {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == "+" {
+			out = append(out, "+")
+			continue
+		}
+		if strings.Contains(trimmed, "+") && len(trimmed) > 1 {
+			parts := strings.Split(trimmed, "+")
+			for _, part := range parts {
+				if p := strings.ToLower(strings.TrimSpace(part)); p != "" {
+					out = append(out, p)
+				}
+			}
+			continue
+		}
+		out = append(out, strings.ToLower(trimmed))
+	}
+	return out
+}
+
+var validModifierKeys = map[string]bool{
+	"cmd": true, "command": true, "meta": true, "super": true, "left_cmd": true, "right_cmd": true, "left_command": true, "right_command": true,
+	"ctrl": true, "control": true, "ctl": true, "left_ctrl": true, "right_ctrl": true, "left_control": true, "right_control": true,
+	"opt": true, "option": true, "alt": true, "left_opt": true, "right_opt": true, "left_option": true, "right_option": true,
+	"shift": true, "left_shift": true, "right_shift": true,
+	"fn": true, "globe": true,
+}
+
+var validHoldKeys = func() map[string]bool {
+	m := make(map[string]bool, 128)
+	for k := range validModifierKeys {
+		m[k] = true
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		m[string(c)] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		m[string(c)] = true
+	}
+	for i := 1; i <= 20; i++ {
+		m[fmt.Sprintf("f%d", i)] = true
+	}
+	for _, k := range []string{
+		"return", "enter", "cr", "tab", "space", "spacebar", "backspace", "delete", "del", "bksp",
+		"forwarddelete", "fwddelete", "escape", "esc", "capslock", "caps", "caps_lock", "caps-lock",
+		"home", "end", "pageup", "page_up", "pgup", "pagedown", "page_down", "pgdn",
+		"left", "right", "up", "down", "arrowleft", "arrowright", "arrowup", "arrowdown",
+		"=", "-", "]", "[", "'", ";", "\\", ",", "/", ".", "`", "+",
+		"period", "dot", "comma", "slash", "backslash", "backtick", "grave", "minus", "dash",
+		"equal", "equals", "plus", "lbracket", "rbracket", "bracketleft", "bracketright", "semicolon", "quote", "apostrophe",
+	} {
+		m[k] = true
+	}
+	return m
+}()
+
 // AppConfig is the top-level persisted configuration in config.json.
 type AppConfig struct {
 	Version             int           `json:"version"`
@@ -218,6 +346,18 @@ type ConfigBundle struct {
 	ExportedAt string        `json:"exportedAt,omitempty"`
 	Config     AppConfig     `json:"config"`
 	Profiles   []ProfileSpec `json:"profiles"`
+}
+
+// ImportBundleOptions controls security policy when importing a portable ConfigBundle.
+type ImportBundleOptions struct {
+	AllowUnsafeActions bool // false by default: rejects untrusted cli/applescript actions in imported bundles
+	AllowExternalHTTP  bool // false by default: restricts http actions & pollUrl to loopback hosts
+}
+
+// ProfileValidationOptions controls profile validation strictness.
+type ProfileValidationOptions struct {
+	AllowUnsafeActions bool
+	AllowExternalHTTP  bool
 }
 
 // DefaultLayers returns the 3 canonical Vibe Key layers from the architecture spec.
@@ -283,10 +423,10 @@ func DefaultConfig() *AppConfig {
 		ShowHUD:             true,
 		OnboardingDismissed: false,
 		RoutingMode:         RoutingAutoFollow,
-		LockedTarget:  "antigravity",
-		ActiveLayer:   0,
-		HookPort:      DefaultHookPort,
-		LaunchAtLogin: false,
+		LockedTarget:        "antigravity",
+		ActiveLayer:         0,
+		HookPort:            DefaultHookPort,
+		LaunchAtLogin:       false,
 		Device: DevicePrefs{
 			TransportMode: "auto",
 			LongPressMs:   DefaultLongPressMs,
@@ -319,8 +459,14 @@ func (c *AppConfig) Normalize() {
 	if c.Device.LongPressMs < 150 || c.Device.LongPressMs > 3000 {
 		c.Device.LongPressMs = DefaultLongPressMs
 	}
+	if c.Device.LEDMode > 2 {
+		c.Device.LEDMode = 0
+	}
 	if c.Device.LEDBrightness > 100 {
 		c.Device.LEDBrightness = 100
+	}
+	if c.Device.MicNRLevel > 2 {
+		c.Device.MicNRLevel = 2
 	}
 	c.PTT.Normalize()
 	if len(c.Layers) == 0 {
@@ -373,10 +519,43 @@ func (c *AppConfig) Clone() *AppConfig {
 	return &out
 }
 
-var validProfileIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var (
+	validProfileIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	validAccentColorRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+	validURLSchemeRe   = regexp.MustCompile(`^[a-z][a-z0-9+.-]{1,31}$`)
+)
+
+var blockedURLSchemes = map[string]bool{
+	"file":       true,
+	"smb":        true,
+	"cifs":       true,
+	"ssh":        true,
+	"sftp":       true,
+	"ftp":        true,
+	"afp":        true,
+	"nfs":        true,
+	"telnet":     true,
+	"javascript": true,
+	"vbscript":   true,
+	"data":       true,
+}
 
 // NormalizeProfileID turns an arbitrary label or ID into a filesystem-safe slug.
+// If ASCII stripping yields "" for a non-empty string (e.g. Chinese app names like "豆包"),
+// it falls back to a deterministic "custom-<sha256[:8]>" slug.
 func NormalizeProfileID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ascii := asciiSlug(trimmed); ascii != "" {
+		return ascii
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return fmt.Sprintf("custom-%x", sum[:4])
+}
+
+func asciiSlug(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	var b strings.Builder
 	prevDash := false
@@ -399,8 +578,36 @@ func NormalizeProfileID(raw string) string {
 	return out
 }
 
-// ValidateProfile validates and normalizes a custom ProfileSpec.
+func deriveProfileID(name string, bundleIDs []string) string {
+	if slug := asciiSlug(name); slug != "" {
+		if IsReservedBuiltinID(slug) {
+			return "custom-" + slug
+		}
+		return slug
+	}
+	for _, bid := range bundleIDs {
+		if slug := asciiSlug(bid); slug != "" {
+			if IsReservedBuiltinID(slug) {
+				return "custom-" + slug
+			}
+			return slug
+		}
+	}
+	return NormalizeProfileID(name)
+}
+
+// ValidateProfile validates and normalizes a local custom ProfileSpec.
+// Local profiles allow cli/applescript actions while still blocking reserved IDs,
+// dangerous URL schemes, non-loopback HTTP SSRF, invalid colors, and unbounded sequences.
 func ValidateProfile(p *ProfileSpec) error {
+	return ValidateProfileWithOptions(p, ProfileValidationOptions{
+		AllowUnsafeActions: true,
+		AllowExternalHTTP:  false,
+	})
+}
+
+// ValidateProfileWithOptions validates and normalizes a ProfileSpec under explicit security options.
+func ValidateProfileWithOptions(p *ProfileSpec, opts ProfileValidationOptions) error {
 	if p == nil {
 		return errors.New("profile is nil")
 	}
@@ -410,10 +617,13 @@ func ValidateProfile(p *ProfileSpec) error {
 	}
 	p.ID = strings.TrimSpace(strings.ToLower(p.ID))
 	if p.ID == "" {
-		p.ID = NormalizeProfileID(p.Name)
+		p.ID = deriveProfileID(p.Name, p.Match.BundleIDs)
 	}
 	if !validProfileIDRe.MatchString(p.ID) {
 		return fmt.Errorf("invalid profile id %q: must match %s", p.ID, validProfileIDRe.String())
+	}
+	if IsReservedBuiltinID(p.ID) {
+		return fmt.Errorf("profile id %q is reserved for a built-in target", p.ID)
 	}
 	if p.Version <= 0 {
 		p.Version = CurrentProfileVersion
@@ -421,8 +631,16 @@ func ValidateProfile(p *ProfileSpec) error {
 	if p.Icon == "" {
 		p.Icon = "sparkles"
 	}
+	p.AccentColor = strings.TrimSpace(p.AccentColor)
 	if p.AccentColor == "" {
 		p.AccentColor = "#6366F1"
+	} else if !validAccentColorRe.MatchString(p.AccentColor) {
+		return fmt.Errorf("invalid accentColor %q: must be #RGB or #RRGGBB hex", p.AccentColor)
+	}
+	if strings.TrimSpace(p.Match.WindowTitleRegex) != "" {
+		if _, err := regexp.Compile(p.Match.WindowTitleRegex); err != nil {
+			return fmt.Errorf("invalid windowTitleRegex %q: %w", p.Match.WindowTitleRegex, err)
+		}
 	}
 	if p.Actions == nil {
 		p.Actions = map[string]ActionSpec{}
@@ -430,8 +648,15 @@ func ValidateProfile(p *ProfileSpec) error {
 	if _, hasFocus := p.Actions["focus"]; !hasFocus {
 		p.Actions["focus"] = ActionSpec{Type: "activate"}
 	}
+	for name, spec := range p.Actions {
+		if err := validateActionSpec(name, spec, 0, opts); err != nil {
+			return err
+		}
+	}
 	if p.Activation.DelayMs < 0 {
 		p.Activation.DelayMs = 0
+	} else if p.Activation.DelayMs > MaxActionDelayMs {
+		p.Activation.DelayMs = MaxActionDelayMs
 	}
 	if p.Status.Source == "" {
 		p.Status.Source = "process"
@@ -439,10 +664,135 @@ func ValidateProfile(p *ProfileSpec) error {
 	if p.Status.HookEndpoint == "" {
 		p.Status.HookEndpoint = "/v1/hook/" + p.ID
 	}
+	if strings.TrimSpace(p.Status.PollURL) != "" {
+		if err := validateHTTPURL(p.Status.PollURL, opts.AllowExternalHTTP); err != nil {
+			return fmt.Errorf("invalid status.pollUrl: %w", err)
+		}
+	}
 	if p.Status.IdleTimeoutSec <= 0 {
 		p.Status.IdleTimeoutSec = 300
 	}
 	return nil
+}
+
+func validateActionSpec(name string, spec ActionSpec, depth int, opts ProfileValidationOptions) error {
+	if depth > MaxSequenceDepth {
+		return fmt.Errorf("action %q exceeds max sequence depth (%d)", name, MaxSequenceDepth)
+	}
+	if spec.DelayMs < 0 || spec.DelayMs > MaxActionDelayMs {
+		return fmt.Errorf("action %q delayMs %d out of range [0, %d]", name, spec.DelayMs, MaxActionDelayMs)
+	}
+
+	kind := strings.ToLower(strings.TrimSpace(spec.Type))
+	switch kind {
+	case "activate", "dictation", "smart_confirm", "smart_cancel", "scroll":
+		return nil
+
+	case "shortcut":
+		if len(spec.Keys) == 0 {
+			return fmt.Errorf("shortcut action %q has empty keys", name)
+		}
+		return nil
+
+	case "url":
+		if err := validateActionURL(spec.URL); err != nil {
+			return fmt.Errorf("url action %q: %w", name, err)
+		}
+		return nil
+
+	case "http":
+		if err := validateHTTPURL(spec.URL, opts.AllowExternalHTTP); err != nil {
+			return fmt.Errorf("http action %q: %w", name, err)
+		}
+		return nil
+
+	case "cli":
+		if !opts.AllowUnsafeActions {
+			return fmt.Errorf("untrusted cli action %q rejected during import (AllowUnsafeActions=false)", name)
+		}
+		if strings.TrimSpace(spec.Command) == "" {
+			return fmt.Errorf("cli action %q has empty command", name)
+		}
+		return nil
+
+	case "applescript":
+		if !opts.AllowUnsafeActions {
+			return fmt.Errorf("untrusted applescript action %q rejected during import (AllowUnsafeActions=false)", name)
+		}
+		if strings.TrimSpace(spec.Script) == "" {
+			return fmt.Errorf("applescript action %q has empty script", name)
+		}
+		return nil
+
+	case "sequence":
+		if len(spec.Steps) == 0 {
+			return fmt.Errorf("sequence action %q has no steps", name)
+		}
+		if len(spec.Steps) > MaxSequenceSteps {
+			return fmt.Errorf("sequence action %q exceeds max steps (%d > %d)", name, len(spec.Steps), MaxSequenceSteps)
+		}
+		for i, step := range spec.Steps {
+			if err := validateActionSpec(fmt.Sprintf("%s[%d]", name, i), step, depth+1, opts); err != nil {
+				return err
+			}
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("action %q has unsupported type %q", name, spec.Type)
+	}
+}
+
+func validateActionURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("url is empty")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("parse url: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme == "" || !validURLSchemeRe.MatchString(scheme) {
+		return fmt.Errorf("invalid url scheme %q", u.Scheme)
+	}
+	if blockedURLSchemes[scheme] {
+		return fmt.Errorf("blocked url scheme %q", scheme)
+	}
+	return nil
+}
+
+func validateHTTPURL(raw string, allowExternal bool) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("http url is empty")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("parse http url: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("http url must use http or https scheme, got %q", u.Scheme)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return errors.New("http url missing host")
+	}
+	if !allowExternal && !IsLoopbackHost(host) {
+		return fmt.Errorf("non-loopback http host %q is not allowed", host)
+	}
+	return nil
+}
+
+// IsLoopbackHost reports whether host resolves syntactically to a loopback address (localhost, 127.0.0.0/8, ::1).
+func IsLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // DefaultBaseDir returns ~/.config/vibe-key-studio.
@@ -503,15 +853,11 @@ func (s *Store) Load() (*AppConfig, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", s.ConfigPath(), err)
 	}
-	// Backfill DefaultPTTConfig when loading legacy config files with empty triggerKeys.
-	if len(cfg.PTT.TriggerKeys) == 0 {
-		cfg.PTT = DefaultPTTConfig()
-	}
 	cfg.Normalize()
 	return cfg, nil
 }
 
-// Save atomically persists cfg to config.json.
+// Save atomically persists cfg to config.json with owner-only permissions (0700 dir / 0600 file).
 func (s *Store) Save(cfg *AppConfig) error {
 	if cfg == nil {
 		return errors.New("config is nil")
@@ -522,7 +868,7 @@ func (s *Store) Save(cfg *AppConfig) error {
 	copyCfg := cfg.Clone()
 	copyCfg.Normalize()
 
-	if err := os.MkdirAll(s.baseDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
 		return fmt.Errorf("create config dir: %w", err)
 	}
 	data, err := json.MarshalIndent(copyCfg, "", "  ")
@@ -530,10 +876,12 @@ func (s *Store) Save(cfg *AppConfig) error {
 		return fmt.Errorf("marshal config: %w", err)
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(s.ConfigPath(), data, 0o644)
+	return writeFileAtomic(s.ConfigPath(), data, 0o600)
 }
 
 // ListProfiles loads all valid custom profiles from profiles/*.json sorted by ID.
+// Corrupt JSON files, invalid profiles, or filename/ID mismatches are isolated and
+// skipped with a warning log instead of crashing app startup.
 func (s *Store) ListProfiles() ([]ProfileSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -554,14 +902,22 @@ func (s *Store) ListProfiles() ([]ProfileSpec, error) {
 		fullPath := filepath.Join(s.ProfilesDir(), entry.Name())
 		data, err := os.ReadFile(fullPath)
 		if err != nil {
-			return nil, fmt.Errorf("read profile %s: %w", entry.Name(), err)
+			log.Printf("config: skipping unreadable profile %s: %v", entry.Name(), err)
+			continue
 		}
 		var p ProfileSpec
 		if err := json.Unmarshal(data, &p); err != nil {
-			return nil, fmt.Errorf("parse profile %s: %w", entry.Name(), err)
+			log.Printf("config: skipping corrupt profile %s: %v", entry.Name(), err)
+			continue
 		}
 		if err := ValidateProfile(&p); err != nil {
-			return nil, fmt.Errorf("invalid profile %s: %w", entry.Name(), err)
+			log.Printf("config: skipping invalid profile %s: %v", entry.Name(), err)
+			continue
+		}
+		expectedName := p.ID + ".json"
+		if entry.Name() != expectedName {
+			log.Printf("config: skipping profile %s: filename does not match profile id %q", entry.Name(), p.ID)
+			continue
 		}
 		profiles = append(profiles, p)
 	}
@@ -592,10 +948,13 @@ func (s *Store) GetProfile(id string) (*ProfileSpec, error) {
 	if err := ValidateProfile(&p); err != nil {
 		return nil, err
 	}
+	if p.ID != id {
+		return nil, fmt.Errorf("profile file %s.json contains mismatched id %q", id, p.ID)
+	}
 	return &p, nil
 }
 
-// SaveProfile validates and atomically persists a custom profile.
+// SaveProfile validates and atomically persists a custom profile with owner-only permissions.
 func (s *Store) SaveProfile(p ProfileSpec) (ProfileSpec, error) {
 	if err := ValidateProfile(&p); err != nil {
 		return ProfileSpec{}, err
@@ -603,7 +962,7 @@ func (s *Store) SaveProfile(p ProfileSpec) (ProfileSpec, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := os.MkdirAll(s.ProfilesDir(), 0o755); err != nil {
+	if err := os.MkdirAll(s.ProfilesDir(), 0o700); err != nil {
 		return ProfileSpec{}, fmt.Errorf("create profiles dir: %w", err)
 	}
 	data, err := json.MarshalIndent(p, "", "  ")
@@ -612,7 +971,7 @@ func (s *Store) SaveProfile(p ProfileSpec) (ProfileSpec, error) {
 	}
 	data = append(data, '\n')
 	fullPath := filepath.Join(s.ProfilesDir(), p.ID+".json")
-	if err := writeFileAtomic(fullPath, data, 0o644); err != nil {
+	if err := writeFileAtomic(fullPath, data, 0o600); err != nil {
 		return ProfileSpec{}, err
 	}
 	return p, nil
@@ -661,9 +1020,18 @@ func (s *Store) ExportBundle() ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// ImportBundle validates a portable JSON ConfigBundle before atomically persisting AppConfig
-// and custom ProfileSpecs. On any validation error, existing on-disk files remain untouched.
+// ImportBundle validates and imports a portable JSON ConfigBundle using secure defaults
+// (rejecting untrusted cli/applescript actions and non-loopback HTTP URLs).
 func (s *Store) ImportBundle(data []byte) (AppConfig, error) {
+	return s.ImportBundleWithOptions(data, ImportBundleOptions{
+		AllowUnsafeActions: false,
+		AllowExternalHTTP:  false,
+	})
+}
+
+// ImportBundleWithOptions validates a portable JSON ConfigBundle before atomically persisting
+// AppConfig and custom ProfileSpecs. On any validation error, existing on-disk files remain untouched.
+func (s *Store) ImportBundleWithOptions(data []byte, opts ImportBundleOptions) (AppConfig, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" {
 		return AppConfig{}, errors.New("import bundle is empty")
@@ -679,17 +1047,22 @@ func (s *Store) ImportBundle(data []byte) (AppConfig, error) {
 	if bundle.Version < 1 || bundle.Version > CurrentConfigVersion {
 		return AppConfig{}, fmt.Errorf("unsupported bundle version %d", bundle.Version)
 	}
-	if len(bundle.Config.PTT.TriggerKeys) == 0 {
-		bundle.Config.PTT = DefaultPTTConfig()
+	if err := ValidateTriggerKeys(bundle.Config.PTT.TriggerKeys); err != nil {
+		return AppConfig{}, fmt.Errorf("invalid ptt config: %w", err)
 	}
 	bundle.Config.Normalize()
+
+	profOpts := ProfileValidationOptions{
+		AllowUnsafeActions: opts.AllowUnsafeActions,
+		AllowExternalHTTP:  opts.AllowExternalHTTP,
+	}
 
 	// Validate every custom profile strictly before writing anything to disk.
 	seenIDs := make(map[string]struct{}, len(bundle.Profiles))
 	validated := make([]ProfileSpec, 0, len(bundle.Profiles))
 	for i := range bundle.Profiles {
 		p := bundle.Profiles[i]
-		if err := ValidateProfile(&p); err != nil {
+		if err := ValidateProfileWithOptions(&p, profOpts); err != nil {
 			return AppConfig{}, fmt.Errorf("invalid profile[%d]: %w", i, err)
 		}
 		if _, dup := seenIDs[p.ID]; dup {
@@ -703,7 +1076,7 @@ func (s *Store) ImportBundle(data []byte) (AppConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := os.MkdirAll(s.baseDir, 0o755); err != nil {
+	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
 		return AppConfig{}, fmt.Errorf("create config dir: %w", err)
 	}
 	cfgBytes, err := json.MarshalIndent(&bundle.Config, "", "  ")
@@ -711,12 +1084,12 @@ func (s *Store) ImportBundle(data []byte) (AppConfig, error) {
 		return AppConfig{}, fmt.Errorf("marshal imported config: %w", err)
 	}
 	cfgBytes = append(cfgBytes, '\n')
-	if err := writeFileAtomic(s.ConfigPath(), cfgBytes, 0o644); err != nil {
+	if err := writeFileAtomic(s.ConfigPath(), cfgBytes, 0o600); err != nil {
 		return AppConfig{}, err
 	}
 
 	if bundle.Profiles != nil {
-		if err := os.MkdirAll(s.ProfilesDir(), 0o755); err != nil {
+		if err := os.MkdirAll(s.ProfilesDir(), 0o700); err != nil {
 			return AppConfig{}, fmt.Errorf("create profiles dir: %w", err)
 		}
 		for _, p := range validated {
@@ -725,7 +1098,7 @@ func (s *Store) ImportBundle(data []byte) (AppConfig, error) {
 				return AppConfig{}, fmt.Errorf("marshal imported profile %s: %w", p.ID, err)
 			}
 			pBytes = append(pBytes, '\n')
-			if err := writeFileAtomic(filepath.Join(s.ProfilesDir(), p.ID+".json"), pBytes, 0o644); err != nil {
+			if err := writeFileAtomic(filepath.Join(s.ProfilesDir(), p.ID+".json"), pBytes, 0o600); err != nil {
 				return AppConfig{}, err
 			}
 		}
@@ -766,6 +1139,10 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)

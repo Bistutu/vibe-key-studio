@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   formatDeviceStatusPill,
+  formatHumanActivity,
   formatSidebarBattery,
   formatTriggerKeys,
   resolveKeyPreviewClient,
   resolveLayerPreviews,
+  shouldApplyRevision,
   shouldShowReadinessStrip,
 } from "../src/lib/studioHelpers.ts";
-import type { DeviceInfo, LayerConfig, PTTConfig } from "../src/types/studio.ts";
+import { getStatusMeta, type ActivityEntry, type DeviceInfo, type LayerConfig, type PTTConfig } from "../src/types/studio.ts";
 
 const defaultPTT: PTTConfig = {
   enabled: true,
@@ -25,8 +27,8 @@ const baseDevice: DeviceInfo = {
   transportMode: "auto",
   connected: true,
   bodyOnline: true,
-  vid: "0x2207",
-  pid: "0x0019",
+  vid: "0xFFF1",
+  pid: "0x00DD",
   product: "Ulanzi AU05",
   firmwareVersion: "1.0.2",
   hardwareVersion: "1.0",
@@ -146,5 +148,66 @@ describe("studioHelpers", () => {
       }),
       false
     );
+  });
+
+  it("formats raw technical activity entries into clean human-readable copy", () => {
+    const pttStop: ActivityEntry = {
+      id: "a1",
+      timestamp: "2026-12-25T04:54:11.000Z",
+      source: "simulator",
+      control: "key1",
+      gesture: "ptt_stop",
+      layerIndex: 0,
+      targetId: "antigravity",
+      targetName: "Antigravity",
+      actionId: "push_to_talk",
+      actionLabel: "按住说话 (豆包 PTT)",
+      ok: true,
+      message: "按住说话结束 (right_opt · 384ms)",
+    };
+    const resStop = formatHumanActivity(pttStop);
+    assert.equal(resStop.target, "Antigravity");
+    assert.equal(resStop.controlTag, "K1");
+    assert.equal(resStop.summary, "按住说话 (0.4s)");
+    assert.match(resStop.rawDetail, /key1 · ptt_stop/);
+
+    const pttStart: ActivityEntry = {
+      ...pttStop,
+      id: "a2",
+      gesture: "ptt_start",
+      message: "按住说话开始 (right_opt · 聚焦:ax_focused)",
+    };
+    const resStart = formatHumanActivity(pttStart);
+    assert.equal(resStart.summary, "开始按住说话 · 已定位输入框");
+
+    const approve: ActivityEntry = {
+      id: "a3",
+      timestamp: "2026-12-25T04:55:00.000Z",
+      source: "simulator",
+      control: "Key 2",
+      gesture: "短按",
+      layerIndex: 0,
+      targetId: "antigravity",
+      targetName: "Antigravity",
+      actionId: "approve",
+      actionLabel: "批准工具/权限",
+      ok: true,
+      message: "已批准",
+    };
+    const resApprove = formatHumanActivity(approve);
+    assert.equal(resApprove.controlTag, "K2");
+    assert.match(resApprove.summary, /批准/);
+  });
+
+  it("guards revision monotonicity and falls back safely on unknown agent status", () => {
+    assert.equal(shouldApplyRevision(undefined, 1), true);
+    assert.equal(shouldApplyRevision(5, undefined), true);
+    assert.equal(shouldApplyRevision(5, 5), true);
+    assert.equal(shouldApplyRevision(5, 6), true);
+    assert.equal(shouldApplyRevision(5, 4), false);
+
+    assert.equal(getStatusMeta("running").label, "运行中");
+    assert.equal(getStatusMeta("unknown_future_status").label, "空闲待命");
+    assert.equal(getStatusMeta(undefined).label, "空闲待命");
   });
 });

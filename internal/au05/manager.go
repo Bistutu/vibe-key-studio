@@ -60,10 +60,18 @@ type ManagerOptions struct {
 	VirtualFactory     func() *VirtualTransport
 }
 
+type pendingKey struct {
+	op     OpKey
+	access uint8
+}
+
 // Manager coordinates AU05 transport lifecycle, Software Online/Offline handoff,
 // 1 Hz Studio heartbeat, telemetry polling, gesture recognition, and safe device settings.
 type Manager struct {
-	mu                 sync.Mutex
+	lifecycleMu sync.Mutex // serializes Start/SetMode/Reconnect/SafeDisconnect/Sleep/Wake/Close
+	queryMu     sync.Mutex // serializes vendor HID request/response & read-modify-write transactions
+	mu          sync.Mutex // protects state, sessionCtx, pending, and subscribers
+
 	opts               ManagerOptions
 	mode               TransportMode
 	transport          DeviceTransport
@@ -74,9 +82,10 @@ type Manager struct {
 	sleeping           bool
 	state              DeviceState
 	recognizer         *GestureRecognizer
-	stopWorkers        chan struct{}
+	sessionCtx         context.Context
+	sessionCancel      context.CancelFunc
 	workersWG          sync.WaitGroup
-	pending            map[OpKey]chan ParsedFrame
+	pending            map[pendingKey]chan ParsedFrame
 	inputSubs          map[int]func(InputEvent)
 	stateSubs          map[int]func(DeviceState)
 	nextSubID          int
@@ -124,9 +133,9 @@ func NewManager(opts ManagerOptions) *Manager {
 			InputMonitoringStatus:  access.Status,
 			UpdatedAt:              time.Now(),
 		},
-		pending:       make(map[OpKey]chan ParsedFrame),
-		inputSubs:     make(map[int]func(InputEvent)),
-		stateSubs:     make(map[int]func(DeviceState)),
+		pending:   make(map[pendingKey]chan ParsedFrame),
+		inputSubs: make(map[int]func(InputEvent)),
+		stateSubs: make(map[int]func(DeviceState)),
 	}
 	m.recognizer = NewGestureRecognizer(opts.LongPressThreshold, m.onRecognizedInput)
 	if opts.DebounceWindow < 0 {
@@ -139,6 +148,9 @@ func NewManager(opts ManagerOptions) *Manager {
 
 // Start opens the configured transport and starts background heartbeat/telemetry workers.
 func (m *Manager) Start() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	if m.started {
 		m.mu.Unlock()
@@ -147,10 +159,11 @@ func (m *Manager) Start() error {
 	m.started = true
 	m.closed = false
 	m.paused = false
+	m.sleeping = false
 	mode := m.mode
 	m.mu.Unlock()
 
-	return m.activateMode(mode)
+	return m.activateModeLocked(mode)
 }
 
 // SetMode switches between auto, hardware, and virtual modes cleanly.
@@ -161,9 +174,14 @@ func (m *Manager) SetMode(mode TransportMode) error {
 		return fmt.Errorf("au05: invalid transport mode %q", mode)
 	}
 
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	started := m.started
 	m.mode = mode
+	m.sleeping = false
+	m.paused = false
 	m.state.Mode = mode
 	m.state.UpdatedAt = time.Now()
 	m.mu.Unlock()
@@ -172,34 +190,51 @@ func (m *Manager) SetMode(mode TransportMode) error {
 		m.emitState()
 		return nil
 	}
-	return m.activateMode(mode)
+	return m.activateModeLocked(mode)
 }
 
 // Reconnect restarts the active transport and re-runs Software Online handoff + telemetry.
 func (m *Manager) Reconnect() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errors.New("au05: manager is closed")
+	}
 	mode := m.mode
 	m.paused = false
+	m.sleeping = false
+	m.started = true
 	m.mu.Unlock()
-	return m.activateMode(mode)
+
+	return m.activateModeLocked(mode)
 }
 
 // SafeDisconnect stops heartbeats, sends Software Offline (01 01 10 00 00) synchronously
 // so AU05 returns to its offline preset, and closes the active transport until Reconnect().
 func (m *Manager) SafeDisconnect() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	m.paused = true
 	m.mu.Unlock()
+
 	m.recognizer.Reset()
-	m.teardownTransport(true)
+	m.teardownTransportLocked(true)
 	m.emitState()
 	return nil
 }
 
 // HandleSystemSleep handles macOS sleep notifications: immediately clears held key state,
-// stops the 1 Hz heartbeat, synchronously sends Software Offline (01 01 10 00 00) so AU05
-// cleanly reverts to its offline preset during Mac sleep, and closes the HID handle.
+// stops the 1 Hz heartbeat and tracked session goroutines, synchronously sends Software Offline
+// (01 01 10 00 00) so AU05 cleanly reverts to its offline preset during Mac sleep, and closes HID.
 func (m *Manager) HandleSystemSleep() {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	if m.closed || m.sleeping {
 		m.mu.Unlock()
@@ -209,13 +244,16 @@ func (m *Manager) HandleSystemSleep() {
 	m.mu.Unlock()
 
 	m.recognizer.Reset()
-	m.teardownTransport(true)
+	m.teardownTransportLocked(true)
 	m.emitState()
 }
 
 // HandleSystemWake handles macOS wake notifications: cleanly resumes transport reconnect,
 // Software Online handoff (01 01 10 00 03), telemetry refresh, and heartbeat loop.
 func (m *Manager) HandleSystemWake() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -230,7 +268,7 @@ func (m *Manager) HandleSystemWake() error {
 		m.emitState()
 		return nil
 	}
-	return m.activateMode(mode)
+	return m.activateModeLocked(mode)
 }
 
 // Stop gracefully hands control back to AU05 firmware (Software Offline) and stops all workers.
@@ -240,6 +278,9 @@ func (m *Manager) Stop() error {
 
 // Close gracefully hands control back to AU05 firmware and releases transport resources.
 func (m *Manager) Close() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -247,10 +288,11 @@ func (m *Manager) Close() error {
 	}
 	m.closed = true
 	m.started = false
+	m.sleeping = false
 	m.mu.Unlock()
 
 	m.recognizer.Reset()
-	m.teardownTransport(true)
+	m.teardownTransportLocked(true)
 	return nil
 }
 
@@ -349,10 +391,16 @@ func (m *Manager) SimulatePress(ctrl ControlID, long bool) {
 	if long {
 		hold = m.opts.LongPressThreshold + 40*time.Millisecond
 	}
-	go func() {
-		time.Sleep(hold)
-		m.SimulateUp(ctrl)
-	}()
+	m.spawnSessionWorker(func(ctx context.Context) {
+		timer := time.NewTimer(hold)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			m.SimulateUp(ctrl)
+		}
+	})
 }
 
 // RefreshTelemetry performs read-only queries to refresh device status, battery, versions, and settings.
@@ -392,51 +440,66 @@ func (m *Manager) RefreshTelemetry(ctx context.Context) error {
 	return firstErr
 }
 
-// SetStandbySeconds writes standby timeout (0 = disabled) and reads back to verify.
+// SetStandbySeconds updates standby timeout (0 = disabled) using read-before-write,
+// waiting for Write ACK (0x12), and verifying with Read-Back (0x11).
 func (m *Manager) SetStandbySeconds(ctx context.Context, seconds uint32) error {
-	if err := m.sendPlaintext(BuildSetStandbyTime(seconds)); err != nil {
-		return err
+	m.queryMu.Lock()
+	defer m.queryMu.Unlock()
+
+	if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
+		return fmt.Errorf("standby read-before-write failed: %w", err)
 	}
-	if _, err := m.queryOp(ctx, OpStandbyTime); err != nil {
+	if _, err := m.writeOpLocked(ctx, OpStandbyTime, AccessWrite, BuildSetStandbyTime(seconds)); err != nil {
+		return fmt.Errorf("write standby time: %w", err)
+	}
+	if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
 		return fmt.Errorf("verify standby time: %w", err)
 	}
 	m.emitState()
 	return nil
 }
 
-// SetSleepSeconds writes sleep timeout and reads back to verify.
+// SetSleepSeconds updates sleep timeout using read-before-write, Write ACK, and Read-Back verify.
 func (m *Manager) SetSleepSeconds(ctx context.Context, seconds uint32) error {
-	if err := m.sendPlaintext(BuildSetSleepTime(seconds)); err != nil {
-		return err
+	m.queryMu.Lock()
+	defer m.queryMu.Unlock()
+
+	if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
+		return fmt.Errorf("sleep read-before-write failed: %w", err)
 	}
-	if _, err := m.queryOp(ctx, OpSleepTime); err != nil {
+	if _, err := m.writeOpLocked(ctx, OpSleepTime, AccessWrite, BuildSetSleepTime(seconds)); err != nil {
+		return fmt.Errorf("write sleep time: %w", err)
+	}
+	if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
 		return fmt.Errorf("verify sleep time: %w", err)
 	}
 	m.emitState()
 	return nil
 }
 
-// SetBrightness safely updates brightness (0..100) using read-before-write + read-after-write verification.
+// SetBrightness safely updates brightness (0..100) using read-before-write + Write ACK + read-after-write verification.
 func (m *Manager) SetBrightness(ctx context.Context, level uint8) error {
 	if level > 100 {
 		level = 100
 	}
-	// Read baseline first so we never write blindly to an unresponsive device.
-	if _, err := m.queryOp(ctx, OpBrightness); err != nil {
+	m.queryMu.Lock()
+	defer m.queryMu.Unlock()
+
+	if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
 		return fmt.Errorf("brightness read-before-write failed: %w", err)
 	}
 	req := BuildWriteOpRaw(OpBrightness, AccessWrite, []byte{level})
-	if err := m.sendPlaintext(req); err != nil {
-		return err
+	if _, err := m.writeOpLocked(ctx, OpBrightness, AccessWrite, req); err != nil {
+		return fmt.Errorf("write brightness: %w", err)
 	}
-	if _, err := m.queryOp(ctx, OpBrightness); err != nil {
+	if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
 		return fmt.Errorf("verify brightness: %w", err)
 	}
 	m.emitState()
 	return nil
 }
 
-// SetLEDMode safely updates indicator LED mode using read-before-write verification.
+// SetLEDMode safely updates indicator LED mode using read-before-write + Write ACK + read-after-write verification.
 func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
 	var code uint8
 	switch mode {
@@ -450,7 +513,10 @@ func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
 		return fmt.Errorf("au05: invalid LED mode %q", mode)
 	}
 
-	reply, err := m.queryOp(ctx, OpIndicatorLED)
+	m.queryMu.Lock()
+	defer m.queryMu.Unlock()
+
+	reply, err := m.queryOpLocked(ctx, OpIndicatorLED)
 	if err != nil {
 		return fmt.Errorf("led read-before-write failed: %w", err)
 	}
@@ -459,10 +525,10 @@ func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
 	payload[0] = code
 
 	req := BuildWriteOpRaw(OpIndicatorLED, AccessWrite, payload)
-	if err := m.sendPlaintext(req); err != nil {
-		return err
+	if _, err := m.writeOpLocked(ctx, OpIndicatorLED, AccessWrite, req); err != nil {
+		return fmt.Errorf("write led mode: %w", err)
 	}
-	if _, err := m.queryOp(ctx, OpIndicatorLED); err != nil {
+	if _, err := m.queryOpLocked(ctx, OpIndicatorLED); err != nil {
 		return fmt.Errorf("verify led mode: %w", err)
 	}
 	m.emitState()
@@ -470,12 +536,15 @@ func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
 }
 
 // SetNoiseReduction safely updates microphone noise reduction level (0=off, 1=low, 2=high)
-// using read-before-write + read-after-write verification.
+// using read-before-write + Write ACK + read-after-write verification.
 func (m *Manager) SetNoiseReduction(ctx context.Context, level uint8) error {
 	if level > 2 {
 		level = 2
 	}
-	reply, err := m.queryOp(ctx, OpMicNoiseReduction)
+	m.queryMu.Lock()
+	defer m.queryMu.Unlock()
+
+	reply, err := m.queryOpLocked(ctx, OpMicNoiseReduction)
 	if err != nil {
 		return fmt.Errorf("noise reduction read-before-write failed: %w", err)
 	}
@@ -484,18 +553,37 @@ func (m *Manager) SetNoiseReduction(ctx context.Context, level uint8) error {
 	payload[0] = level
 
 	req := BuildWriteOpRaw(OpMicNoiseReduction, AccessWrite, payload)
-	if err := m.sendPlaintext(req); err != nil {
-		return err
+	if _, err := m.writeOpLocked(ctx, OpMicNoiseReduction, AccessWrite, req); err != nil {
+		return fmt.Errorf("write noise reduction: %w", err)
 	}
-	if _, err := m.queryOp(ctx, OpMicNoiseReduction); err != nil {
+	if _, err := m.queryOpLocked(ctx, OpMicNoiseReduction); err != nil {
 		return fmt.Errorf("verify noise reduction: %w", err)
 	}
 	m.emitState()
 	return nil
 }
 
-func (m *Manager) activateMode(mode TransportMode) error {
-	m.teardownTransport(true)
+// spawnSessionWorker launches fn tracked inside workersWG under the active sessionCtx.
+// Holding m.mu guarantees workersWG.Add(1) never races with teardownTransportLocked's workersWG.Wait().
+func (m *Manager) spawnSessionWorker(fn func(ctx context.Context)) bool {
+	m.mu.Lock()
+	ctx := m.sessionCtx
+	if ctx == nil || ctx.Err() != nil || m.closed {
+		m.mu.Unlock()
+		return false
+	}
+	m.workersWG.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.workersWG.Done()
+		fn(ctx)
+	}()
+	return true
+}
+
+func (m *Manager) activateModeLocked(mode TransportMode) error {
+	m.teardownTransportLocked(true)
 
 	var (
 		tr DeviceTransport
@@ -509,18 +597,21 @@ func (m *Manager) activateMode(mode TransportMode) error {
 	}
 
 	access := CheckHIDAccess()
-	stopCh := make(chan struct{})
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 
 	m.mu.Lock()
 	m.mode = mode
 	m.transport = tr
 	m.virtual = vt
-	m.stopWorkers = stopCh
+	m.sessionCtx = sessionCtx
+	m.sessionCancel = sessionCancel
 	m.state.Mode = mode
 	m.state.ActiveTransport = tr.Name()
 	m.state.Connected = false
 	m.state.DeviceOnline = false
 	m.state.SoftwareOnline = false
+	m.state.BatteryPercent = -1
+	m.state.Charging = false
 	m.state.InputMonitoringGranted = access.Granted
 	m.state.InputMonitoringStatus = access.Status
 	m.state.LastError = ""
@@ -532,34 +623,46 @@ func (m *Manager) activateMode(mode TransportMode) error {
 		m.state.LastError = err.Error()
 		m.state.UpdatedAt = time.Now()
 		m.mu.Unlock()
+		m.teardownTransportLocked(false)
 		m.emitState()
 		return err
 	}
 
-	m.workersWG.Add(1)
-	go m.backgroundLoop(stopCh)
+	m.spawnSessionWorker(m.backgroundLoop)
 	m.emitState()
 	return nil
 }
 
-func (m *Manager) teardownTransport(sendOffline bool) {
+func (m *Manager) teardownTransportLocked(sendOffline bool) {
+	// Cancel active session FIRST under m.mu so no new workersWG.Add(1) can occur.
 	m.mu.Lock()
-	stopCh := m.stopWorkers
-	m.stopWorkers = nil
+	cancel := m.sessionCancel
+	m.sessionCtx = nil
+	m.sessionCancel = nil
+	// Unblock any pending queries immediately so workers exit promptly.
+	for k, ch := range m.pending {
+		close(ch)
+		delete(m.pending, k)
+	}
+	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	// Wait for heartbeat, telemetry, onDeviceConnected, and auto-wake workers to stop cleanly.
+	m.workersWG.Wait()
+
+	m.mu.Lock()
 	tr := m.transport
 	wasOnline := m.state.SoftwareOnline
 	m.mu.Unlock()
 
-	// Stop heartbeat loop FIRST per VibeKey Lite handoff protocol.
-	if stopCh != nil {
-		close(stopCh)
-		m.workersWG.Wait()
-	}
-
-	// Synchronously send Software Offline (01 01 10 00 00) before closing HID handle.
+	// Synchronously send Software Offline (01 01 10 00 00) AFTER all session workers stopped
+	// and BEFORE closing the HID handle (per VibeKey Lite handoff protocol).
 	if sendOffline && tr != nil && tr.IsConnected() && wasOnline {
 		off := BuildSoftwareOffline()
-		enc := EncodeReport(off[:])
+		var enc [ReportSize]byte
+		EncodeReportInto(&enc, &off)
 		_ = tr.SendReport(enc)
 	}
 
@@ -577,7 +680,6 @@ func (m *Manager) teardownTransport(sendOffline bool) {
 	m.state.Charging = false
 	m.state.PressedControls = []ControlID{}
 	m.state.UpdatedAt = time.Now()
-	// Unblock any pending queries.
 	for k, ch := range m.pending {
 		close(ch)
 		delete(m.pending, k)
@@ -587,6 +689,10 @@ func (m *Manager) teardownTransport(sendOffline bool) {
 
 func (m *Manager) handleConnChange(connected bool, err error) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	m.state.Connected = connected
 	if err != nil {
 		m.state.LastError = err.Error()
@@ -601,7 +707,7 @@ func (m *Manager) handleConnChange(connected bool, err error) {
 		m.state.PressedControls = []ControlID{}
 	}
 	m.state.UpdatedAt = time.Now()
-	paused := m.paused
+	shouldConnect := connected && !m.paused && !m.sleeping
 	m.mu.Unlock()
 
 	if !connected {
@@ -610,15 +716,21 @@ func (m *Manager) handleConnChange(connected bool, err error) {
 		return
 	}
 
-	if !paused {
-		go m.onDeviceConnected()
+	if shouldConnect {
+		m.spawnSessionWorker(m.onDeviceConnected)
 	}
 	m.emitState()
 }
 
-func (m *Manager) onDeviceConnected() {
+func (m *Manager) onDeviceConnected(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	// Send Software Online (01 01 10 00 03) BEFORE allowing heartbeats to run.
 	if err := m.sendPlaintext(BuildSoftwareOnline()); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		m.mu.Lock()
 		m.state.LastError = fmt.Sprintf("software online failed: %v", err)
 		m.state.UpdatedAt = time.Now()
@@ -627,20 +739,26 @@ func (m *Manager) onDeviceConnected() {
 		return
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
+
 	m.mu.Lock()
+	if m.sessionCtx != ctx || m.closed || m.sleeping || m.paused {
+		m.mu.Unlock()
+		return
+	}
 	m.state.SoftwareOnline = true
 	m.state.UpdatedAt = time.Now()
 	m.mu.Unlock()
 	m.emitState()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	telCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_ = m.RefreshTelemetry(ctx)
+	_ = m.RefreshTelemetry(telCtx)
 }
 
-func (m *Manager) backgroundLoop(stopCh <-chan struct{}) {
-	defer m.workersWG.Done()
-
+func (m *Manager) backgroundLoop(ctx context.Context) {
 	hbTicker := time.NewTicker(m.opts.HeartbeatInterval)
 	defer hbTicker.Stop()
 
@@ -649,24 +767,24 @@ func (m *Manager) backgroundLoop(stopCh <-chan struct{}) {
 
 	for {
 		select {
-		case <-stopCh:
+		case <-ctx.Done():
 			return
 		case <-hbTicker.C:
 			m.mu.Lock()
-			ok := m.transport != nil && m.transport.IsConnected() && m.state.SoftwareOnline && !m.paused
+			ok := m.transport != nil && m.transport.IsConnected() && m.state.SoftwareOnline && !m.paused && !m.sleeping
 			m.mu.Unlock()
 			if ok {
 				_ = m.sendPlaintext(BuildHeartbeat())
 			}
 		case <-telTicker.C:
 			m.mu.Lock()
-			ok := m.transport != nil && m.transport.IsConnected() && !m.paused
+			ok := m.transport != nil && m.transport.IsConnected() && !m.paused && !m.sleeping
 			m.mu.Unlock()
 			if ok {
-				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-				_, _ = m.queryOp(ctx, OpDeviceOnline)
-				_, _ = m.queryOp(ctx, OpBattery)
-				_, _ = m.queryOp(ctx, OpCharging)
+				telCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				_, _ = m.queryOp(telCtx, OpDeviceOnline)
+				_, _ = m.queryOp(telCtx, OpBattery)
+				_, _ = m.queryOp(telCtx, OpCharging)
 				cancel()
 				m.emitState()
 			}
@@ -692,13 +810,13 @@ func (m *Manager) handleRawReport(raw []byte) {
 		m.mu.Unlock()
 		if wokeUp {
 			// Physical key press woke a sleeping AU05 body — refresh battery/status immediately.
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			m.spawnSessionWorker(func(ctx context.Context) {
+				wakeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 				defer cancel()
-				_, _ = m.queryOp(ctx, OpBattery)
-				_, _ = m.queryOp(ctx, OpCharging)
+				_, _ = m.queryOp(wakeCtx, OpBattery)
+				_, _ = m.queryOp(wakeCtx, OpCharging)
 				m.emitState()
-			}()
+			})
 		}
 		m.recognizer.HandleRaw(ev.Control, ev.Pressed, ev.LogicalAction, simulated)
 		return
@@ -716,20 +834,24 @@ func (m *Manager) handleRawReport(raw []byte) {
 
 	if frame.IsReply {
 		m.applyReplyState(frame)
-		key := OpKey{Group: frame.Group, Op: frame.Op}
+		pk := pendingKey{op: OpKey{Group: frame.Group, Op: frame.Op}, access: frame.Access}
 		m.mu.Lock()
-		if ch, ok := m.pending[key]; ok {
+		if ch, ok := m.pending[pk]; ok {
 			select {
 			case ch <- frame:
 			default:
 			}
-			delete(m.pending, key)
+			delete(m.pending, pk)
 		}
 		m.mu.Unlock()
 	}
 }
 
 func (m *Manager) applyReplyState(f ParsedFrame) {
+	if f.Cmd != CmdDevice {
+		return
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -797,7 +919,9 @@ func (m *Manager) applyReplyState(f ParsedFrame) {
 			m.state.LEDMode = LEDModeUnknown
 		}
 	case OpBrightness:
-		m.state.Brightness = int(pt[4])
+		if pt[4] <= 100 {
+			m.state.Brightness = int(pt[4])
+		}
 	}
 	m.state.UpdatedAt = time.Now()
 }
@@ -836,25 +960,44 @@ func (m *Manager) sendPlaintext(pt [PlaintextSize]byte) error {
 }
 
 func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {
+	m.queryMu.Lock()
+	defer m.queryMu.Unlock()
+	return m.queryOpLocked(ctx, op)
+}
+
+func (m *Manager) queryOpLocked(ctx context.Context, op OpKey) (ParsedFrame, error) {
+	return m.exchangeLocked(ctx, op, AccessRead+0x10, BuildReadOp(op))
+}
+
+func (m *Manager) writeOpLocked(ctx context.Context, op OpKey, access uint8, req [PlaintextSize]byte) (ParsedFrame, error) {
+	return m.exchangeLocked(ctx, op, access+0x10, req)
+}
+
+func (m *Manager) exchangeLocked(ctx context.Context, op OpKey, expectedAccess uint8, req [PlaintextSize]byte) (ParsedFrame, error) {
+	pk := pendingKey{op: op, access: expectedAccess}
 	ch := make(chan ParsedFrame, 1)
+
 	m.mu.Lock()
-	m.pending[op] = ch
+	if m.sessionCtx == nil || m.closed {
+		m.mu.Unlock()
+		return ParsedFrame{}, errors.New("au05: transport closed")
+	}
+	m.pending[pk] = ch
 	m.mu.Unlock()
 
 	defer func() {
 		m.mu.Lock()
-		if cur, ok := m.pending[op]; ok && cur == ch {
-			delete(m.pending, op)
+		if cur, ok := m.pending[pk]; ok && cur == ch {
+			delete(m.pending, pk)
 		}
 		m.mu.Unlock()
 	}()
 
-	if err := m.sendPlaintext(BuildReadOp(op)); err != nil {
+	if err := m.sendPlaintext(req); err != nil {
 		return ParsedFrame{}, err
 	}
 
-	timeout := m.opts.RequestTimeout
-	timer := time.NewTimer(timeout)
+	timer := time.NewTimer(m.opts.RequestTimeout)
 	defer timer.Stop()
 
 	select {
@@ -866,7 +1009,7 @@ func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {
 	case <-ctx.Done():
 		return ParsedFrame{}, ctx.Err()
 	case <-timer.C:
-		return ParsedFrame{}, fmt.Errorf("au05: timeout waiting for reply (%02x/%02x)", op.Group, op.Op)
+		return ParsedFrame{}, fmt.Errorf("au05: timeout waiting for reply (%02x/%02x acc=0x%02x)", op.Group, op.Op, expectedAccess)
 	}
 }
 

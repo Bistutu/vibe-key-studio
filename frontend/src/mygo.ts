@@ -238,7 +238,7 @@ export interface TargetView {
  * and AU05 Manager into a single thread-safe RPC service bound to MyGo and HTTP Bridge.
  */
 export const StudioService = {
-  /** ClearActivities hides older activity entries from the UI feed. */
+  /** ClearActivities clears all activity entries from ActionEngine and UI feed. */
   clearActivities: bind<[], StudioState>("StudioService.ClearActivities", () => []),
   /** CycleTarget cycles forward/backward across registered AI targets. */
   cycleTarget: bind<[number], StudioState>("StudioService.CycleTarget", (delta: number) => [delta]),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -14,9 +15,12 @@ import (
 )
 
 const (
-	defaultDoneDecay     = 15 * time.Second
-	defaultIdleTimeout   = 5 * time.Minute
-	studioAppBundleID    = "dev.vibekey.studio"
+	defaultDoneDecay    = 15 * time.Second
+	defaultErrorDecay   = 60 * time.Second
+	defaultOfflineGrace = 5 * time.Second
+	defaultIdleTimeout  = 5 * time.Minute
+	defaultPollTimeout  = 3 * time.Second
+	studioAppBundleID   = "dev.vibekey.studio"
 )
 
 // guiTargetPriority defines the preferred order for smart initial target selection in auto_follow mode.
@@ -38,10 +42,12 @@ type TargetManager struct {
 	store *config.Store
 	exec  macos.Executor
 
-	order    []string
-	adapters map[string]TargetAdapter
-	running  map[string]bool
-	statuses map[string]StatusSnapshot
+	order        []string
+	adapters     map[string]TargetAdapter
+	running      map[string]bool
+	statuses     map[string]StatusSnapshot
+	statusEpochs map[string]uint64
+	frontEpoch   uint64
 
 	routingMode    config.RoutingMode
 	lockedTargetID string
@@ -49,30 +55,37 @@ type TargetManager struct {
 	lastMatchedID  string
 	frontmost      macos.FrontmostApp
 
-	doneDecay   time.Duration
-	idleTimeout time.Duration
-	nowFn       func() time.Time
+	doneDecay    time.Duration
+	errorDecay   time.Duration
+	offlineGrace time.Duration
+	idleTimeout  time.Duration
+	pollTimeout  time.Duration
+	nowFn        func() time.Time
 
 	nextSubID int
 	subs      map[int]func()
 
 	cancelPoll context.CancelFunc
-	pollWG     sync.WaitGroup
+	pollDone   chan struct{}
 }
 
 // NewTargetManager constructs a TargetManager with optional Store and macOS Executor.
 func NewTargetManager(store *config.Store, executor macos.Executor) *TargetManager {
 	return &TargetManager{
-		store:       store,
-		exec:        executor,
-		adapters:    make(map[string]TargetAdapter),
-		running:     make(map[string]bool),
-		statuses:    make(map[string]StatusSnapshot),
-		routingMode: config.RoutingAutoFollow,
-		doneDecay:   defaultDoneDecay,
-		idleTimeout: defaultIdleTimeout,
-		nowFn:       time.Now,
-		subs:        make(map[int]func()),
+		store:        store,
+		exec:         executor,
+		adapters:     make(map[string]TargetAdapter),
+		running:      make(map[string]bool),
+		statuses:     make(map[string]StatusSnapshot),
+		statusEpochs: make(map[string]uint64),
+		routingMode:  config.RoutingAutoFollow,
+		doneDecay:    defaultDoneDecay,
+		errorDecay:   defaultErrorDecay,
+		offlineGrace: defaultOfflineGrace,
+		idleTimeout:  defaultIdleTimeout,
+		pollTimeout:  defaultPollTimeout,
+		nowFn:        time.Now,
+		subs:         make(map[int]func()),
 	}
 }
 
@@ -82,6 +95,12 @@ func (m *TargetManager) Register(adapter TargetAdapter) {
 		return
 	}
 	m.mu.Lock()
+	m.registerLocked(adapter)
+	m.mu.Unlock()
+	m.notify()
+}
+
+func (m *TargetManager) registerLocked(adapter TargetAdapter) {
 	id := adapter.ID()
 	if _, exists := m.adapters[id]; !exists {
 		m.order = append(m.order, id)
@@ -106,8 +125,6 @@ func (m *TargetManager) Register(adapter TargetAdapter) {
 	if m.lockedTargetID == "" {
 		m.lockedTargetID = m.pickInitialTargetLocked()
 	}
-	m.mu.Unlock()
-	m.notify()
 }
 
 // RegisterBuiltinPresets registers Claude Desktop, T3 Code, Claude Code, Cursor, Windsurf, Zed, OpenCode.
@@ -117,7 +134,8 @@ func (m *TargetManager) RegisterBuiltinPresets() {
 	}
 }
 
-// LoadCustomProfiles loads all saved user profiles from Store and registers them.
+// LoadCustomProfiles loads all saved user profiles from Store and registers them,
+// strictly refusing to overwrite any built-in TargetAdapter.
 func (m *TargetManager) LoadCustomProfiles() error {
 	if m.store == nil {
 		return nil
@@ -126,19 +144,111 @@ func (m *TargetManager) LoadCustomProfiles() error {
 	if err != nil {
 		return err
 	}
+	m.mu.Lock()
+	changed := false
 	for _, p := range profiles {
-		m.registerCustomSpec(p)
+		if existing, exists := m.adapters[p.ID]; exists && existing.Kind() == "builtin" {
+			log.Printf("targets: skipping custom profile %q that conflicts with built-in target", p.ID)
+			continue
+		}
+		m.registerCustomSpecLocked(p)
+		changed = true
+	}
+	m.mu.Unlock()
+	if changed {
+		m.notify()
 	}
 	return nil
 }
 
-func (m *TargetManager) registerCustomSpec(p config.ProfileSpec) {
+// SyncCustomProfiles reconciles in-memory custom profiles with disk (e.g. after ImportBundle):
+// adds/updates current custom profiles (never overwriting built-ins) and prunes any custom
+// profiles removed from disk.
+func (m *TargetManager) SyncCustomProfiles() error {
+	if m.store == nil {
+		return nil
+	}
+	profiles, err := m.store.ListProfiles()
+	if err != nil {
+		return err
+	}
+
+	keepIDs := make(map[string]struct{}, len(profiles))
+	m.mu.Lock()
+	changed := false
+	for _, p := range profiles {
+		if existing, exists := m.adapters[p.ID]; exists && existing.Kind() == "builtin" {
+			log.Printf("targets: skipping custom profile %q that conflicts with built-in target", p.ID)
+			continue
+		}
+		keepIDs[p.ID] = struct{}{}
+		m.registerCustomSpecLocked(p)
+		changed = true
+	}
+
+	// Prune custom adapters that no longer exist on disk.
+	var toPrune []string
+	for id, a := range m.adapters {
+		if a.Kind() == "custom" {
+			if _, ok := keepIDs[id]; !ok {
+				toPrune = append(toPrune, id)
+			}
+		}
+	}
+	for _, id := range toPrune {
+		m.removeAdapterLocked(id)
+		changed = true
+	}
+	if len(toPrune) > 0 {
+		m.frontEpoch++
+	}
+	m.mu.Unlock()
+
+	if changed {
+		m.notify()
+	}
+	return nil
+}
+
+func (m *TargetManager) registerCustomSpecLocked(p config.ProfileSpec) {
 	caps := AdapterCaps{
 		Hooks:          true,
 		LocalAPI:       p.Status.PollURL != "",
 		CustomEditable: true,
 	}
-	m.Register(NewProfileAdapter(p, "custom", caps, m.exec))
+	m.registerLocked(NewProfileAdapter(p, "custom", caps, m.exec))
+}
+
+func (m *TargetManager) removeAdapterLocked(id string) {
+	delete(m.adapters, id)
+	delete(m.running, id)
+	delete(m.statuses, id)
+	delete(m.statusEpochs, id)
+	newOrder := make([]string, 0, len(m.order))
+	for _, oid := range m.order {
+		if oid != id {
+			newOrder = append(newOrder, oid)
+		}
+	}
+	m.order = newOrder
+
+	if m.lastMatchedID == id {
+		m.lastMatchedID = ""
+	}
+	if m.lockedTargetID == id {
+		m.lockedTargetID = m.pickInitialTargetLocked()
+	}
+	if m.activeTargetID == id {
+		m.activeTargetID = m.pickInitialTargetLocked()
+	}
+}
+
+// HasTarget reports whether targetID is registered in TargetManager.
+func (m *TargetManager) HasTarget(id string) bool {
+	m.mu.RLock()
+	_, ok := m.adapters[id]
+	m.mu.RUnlock()
+	return ok
 }
 
 // ApplyConfig initializes routingMode and lockedTarget from AppConfig.
@@ -158,6 +268,7 @@ func (m *TargetManager) ApplyConfig(cfg *config.AppConfig) {
 			}
 		}
 	}
+	m.frontEpoch++
 	m.mu.Unlock()
 	m.notify()
 }
@@ -204,12 +315,13 @@ func (m *TargetManager) Start(ctx context.Context, interval time.Duration) {
 		return
 	}
 	pollCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	m.cancelPoll = cancel
-	m.pollWG.Add(1)
+	m.pollDone = done
 	m.mu.Unlock()
 
 	go func() {
-		defer m.pollWG.Done()
+		defer close(done)
 		m.PollOnce(pollCtx)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -224,47 +336,63 @@ func (m *TargetManager) Start(ctx context.Context, interval time.Duration) {
 	}()
 }
 
-// Stop halts background polling cleanly.
+// Stop halts background polling cleanly and can safely be called concurrently or repeatedly.
 func (m *TargetManager) Stop() {
 	m.mu.Lock()
 	cancel := m.cancelPoll
+	done := m.pollDone
 	m.cancelPoll = nil
+	m.pollDone = nil
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
-		m.pollWG.Wait()
+	}
+	if done != nil {
+		<-done
 	}
 }
 
 // PollOnce refreshes frontmost app matching, running state (via a single bulk RunningApps
-// pass), live probes, and idle decay.
+// pass), live probes, and idle decay under a bounded per-poll timeout and monotonic epoch guard.
 func (m *TargetManager) PollOnce(ctx context.Context) {
+	timeout := m.pollTimeout
+	if timeout <= 0 {
+		timeout = defaultPollTimeout
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Snapshot monotonic epochs BEFORE running probes so slower polls never clobber
+	// newer HandleFrontmostApp or UpdateStatus events that arrive mid-poll.
+	m.mu.RLock()
+	startFrontEpoch := m.frontEpoch
+	adapters := make([]TargetAdapter, 0, len(m.order))
+	prevStatuses := make(map[string]AgentStatus, len(m.order))
+	startStatusEpochs := make(map[string]uint64, len(m.order))
+	for _, id := range m.order {
+		if a, ok := m.adapters[id]; ok {
+			adapters = append(adapters, a)
+			prevStatuses[id] = m.statuses[id].Status
+			startStatusEpochs[id] = m.statusEpochs[id]
+		}
+	}
+	m.mu.RUnlock()
+
 	var front macos.FrontmostApp
 	var hasFront bool
 	var runSnap macos.RunningSnapshot
 	var hasBulkSnap bool
 
 	if m.exec != nil {
-		if fm, err := m.exec.FrontmostApp(ctx); err == nil && (fm.BundleID != "" || fm.Name != "") {
+		if fm, err := m.exec.FrontmostApp(pollCtx); err == nil && (fm.BundleID != "" || fm.Name != "") {
 			front = fm
 			hasFront = true
 		}
-		if snap, err := m.exec.RunningApps(ctx); err == nil {
+		if snap, err := m.exec.RunningApps(pollCtx); err == nil {
 			runSnap = snap
 			hasBulkSnap = true
 		}
 	}
-
-	m.mu.RLock()
-	adapters := make([]TargetAdapter, 0, len(m.order))
-	prevStatuses := make(map[string]AgentStatus, len(m.order))
-	for _, id := range m.order {
-		if a, ok := m.adapters[id]; ok {
-			adapters = append(adapters, a)
-			prevStatuses[id] = m.statuses[id].Status
-		}
-	}
-	m.mu.RUnlock()
 
 	type probeResult struct {
 		id      string
@@ -281,12 +409,12 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 
 		if hasBulkSnap {
 			if sa, ok := a.(SnapshotAwareAdapter); ok {
-				run = sa.DetectRunningFromSnapshot(ctx, runSnap)
-				snap, err = sa.GetStatusFromSnapshot(ctx, runSnap)
+				run = sa.DetectRunningFromSnapshot(pollCtx, runSnap)
+				snap, err = sa.GetStatusFromSnapshot(pollCtx, runSnap)
 			} else {
 				run = matchRuleRunningFromSnapshot(a.MatchRule(), runSnap)
 				if run || prevStatuses[a.ID()] != StatusOffline {
-					snap, err = a.GetStatus(ctx)
+					snap, err = a.GetStatus(pollCtx)
 					if err == nil && snap.Status != "" && snap.Status != StatusOffline {
 						run = true
 					}
@@ -300,8 +428,8 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 				}
 			}
 		} else {
-			run, _ = a.DetectRunning(ctx)
-			snap, err = a.GetStatus(ctx)
+			run, _ = a.DetectRunning(pollCtx)
+			snap, err = a.GetStatus(pollCtx)
 		}
 
 		results = append(results, probeResult{
@@ -315,15 +443,17 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 	changed := false
 
 	m.mu.Lock()
-	if hasFront && front != m.frontmost {
-		m.frontmost = front
-		changed = true
-	}
-
 	for _, res := range results {
+		if _, exists := m.adapters[res.id]; !exists {
+			continue
+		}
 		if m.running[res.id] != res.running {
 			m.running[res.id] = res.running
 			changed = true
+		}
+		// Skip overwriting status if a newer push UpdateStatus arrived while probing.
+		if m.statusEpochs[res.id] != startStatusEpochs[res.id] {
+			continue
 		}
 		cur := m.statuses[res.id]
 		updated := m.mergeStatusLocked(cur, res.running, res.snap, res.hasSnap, now)
@@ -333,14 +463,21 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 		}
 	}
 
-	if hasFront {
-		if m.applyFrontmostLocked(front) {
-			changed = true
-		}
-	} else if m.routingMode == config.RoutingAutoFollow && m.lastMatchedID == "" {
-		if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
-			m.activeTargetID = smart
-			changed = true
+	// Only apply polled frontmost routing if no newer frontmost/routing mutation happened mid-poll.
+	if m.frontEpoch == startFrontEpoch {
+		if hasFront {
+			if front != m.frontmost {
+				m.frontmost = front
+				changed = true
+			}
+			if m.applyFrontmostLocked(front) {
+				changed = true
+			}
+		} else if m.routingMode == config.RoutingAutoFollow && m.lastMatchedID == "" {
+			if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
+				m.activeTargetID = smart
+				changed = true
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -351,11 +488,12 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 }
 
 func (m *TargetManager) mergeStatusLocked(cur StatusSnapshot, running bool, probed StatusSnapshot, hasProbe bool, now time.Time) StatusSnapshot {
-	// Keep fresh hook/manual events unless the app went completely offline or decayed.
 	isPushSource := cur.Source == "hook" || cur.Source == "manual"
 	if isPushSource {
 		age := now.Sub(cur.UpdatedAt)
-		if !running && age > 30*time.Second && cur.Status != StatusRunning && cur.Status != StatusWaitingApproval {
+
+		// If the app exited, clear stale push state promptly after a brief grace window.
+		if !running && age >= m.offlineGrace {
 			return StatusSnapshot{
 				TargetID:  cur.TargetID,
 				Status:    StatusOffline,
@@ -363,6 +501,19 @@ func (m *TargetManager) mergeStatusLocked(cur StatusSnapshot, running bool, prob
 				UpdatedAt: now,
 			}
 		}
+		// If the app is now running, clear stale push offline immediately.
+		if running && cur.Status == StatusOffline {
+			if hasProbe && probed.Status != "" && probed.Status != StatusOffline {
+				return probed
+			}
+			return StatusSnapshot{
+				TargetID:  cur.TargetID,
+				Status:    StatusIdle,
+				Source:    "process",
+				UpdatedAt: now,
+			}
+		}
+		// Decay done -> idle after doneDecay.
 		if cur.Status == StatusDone && age >= m.doneDecay {
 			next := StatusIdle
 			if !running {
@@ -375,6 +526,20 @@ func (m *TargetManager) mergeStatusLocked(cur StatusSnapshot, running bool, prob
 				UpdatedAt: now,
 			}
 		}
+		// Decay error -> idle after errorDecay so LEDs don't stay stuck forever.
+		if cur.Status == StatusError && age >= m.errorDecay {
+			next := StatusIdle
+			if !running {
+				next = StatusOffline
+			}
+			return StatusSnapshot{
+				TargetID:  cur.TargetID,
+				Status:    next,
+				Source:    "process",
+				UpdatedAt: now,
+			}
+		}
+		// Decay running / waiting_approval -> idle after idleTimeout.
 		if (cur.Status == StatusRunning || cur.Status == StatusWaitingApproval) && age >= m.idleTimeout {
 			next := StatusIdle
 			if !running {
@@ -387,9 +552,10 @@ func (m *TargetManager) mergeStatusLocked(cur StatusSnapshot, running bool, prob
 				UpdatedAt: now,
 			}
 		}
-		// While push state is fresh, only allow a richer probe (sqlite/jsonl/api) to override if non-idle.
+		// Allow newer rich probes (sqlite/jsonl/api) to override/clear stale push state,
+		// including StatusDone and StatusIdle when probe timestamp is newer.
 		if hasProbe && (probed.Source == "sqlite" || probed.Source == "jsonl" || probed.Source == "api") &&
-			(probed.Status == StatusRunning || probed.Status == StatusWaitingApproval || probed.Status == StatusError) &&
+			probed.Status != "" && probed.Status != StatusOffline &&
 			probed.UpdatedAt.After(cur.UpdatedAt) {
 			return probed
 		}
@@ -419,6 +585,7 @@ func (m *TargetManager) mergeStatusLocked(cur StatusSnapshot, running bool, prob
 func (m *TargetManager) HandleFrontmostApp(front macos.FrontmostApp) string {
 	m.mu.Lock()
 	m.frontmost = front
+	m.frontEpoch++
 	changed := m.applyFrontmostLocked(front)
 	active := m.activeTargetID
 	m.mu.Unlock()
@@ -556,6 +723,7 @@ func (m *TargetManager) UpdateStatus(snap StatusSnapshot) {
 
 	m.mu.Lock()
 	m.statuses[snap.TargetID] = snap
+	m.statusEpochs[snap.TargetID]++
 	if snap.Status != StatusOffline {
 		m.running[snap.TargetID] = true
 	}
@@ -576,7 +744,14 @@ func (m *TargetManager) SetRoutingMode(mode config.RoutingMode) {
 		return
 	}
 	m.mu.Lock()
+	m.setRoutingModeLocked(mode)
+	m.mu.Unlock()
+	m.notify()
+}
+
+func (m *TargetManager) setRoutingModeLocked(mode config.RoutingMode) {
 	m.routingMode = mode
+	m.frontEpoch++
 	if mode == config.RoutingLocked {
 		if m.lockedTargetID != "" {
 			if _, ok := m.adapters[m.lockedTargetID]; ok {
@@ -589,18 +764,19 @@ func (m *TargetManager) SetRoutingMode(mode config.RoutingMode) {
 	} else {
 		m.applyFrontmostLocked(m.frontmost)
 	}
-	m.mu.Unlock()
-	m.notify()
 }
 
-// ToggleRoutingMode flips auto_follow <-> locked and returns the new mode.
+// ToggleRoutingMode atomically flips auto_follow <-> locked and returns the new mode.
 func (m *TargetManager) ToggleRoutingMode() config.RoutingMode {
-	if m.RoutingMode() == config.RoutingAutoFollow {
-		m.SetRoutingMode(config.RoutingLocked)
-		return config.RoutingLocked
+	m.mu.Lock()
+	next := config.RoutingLocked
+	if m.routingMode == config.RoutingLocked {
+		next = config.RoutingAutoFollow
 	}
-	m.SetRoutingMode(config.RoutingAutoFollow)
-	return config.RoutingAutoFollow
+	m.setRoutingModeLocked(next)
+	m.mu.Unlock()
+	m.notify()
+	return next
 }
 
 // SetLockedTarget pins the active target and switches to locked mode.
@@ -613,6 +789,7 @@ func (m *TargetManager) SetLockedTarget(id string) error {
 	m.lockedTargetID = id
 	m.activeTargetID = id
 	m.routingMode = config.RoutingLocked
+	m.frontEpoch++
 	m.mu.Unlock()
 	m.notify()
 	return nil
@@ -641,6 +818,7 @@ func (m *TargetManager) CycleTarget(delta int) (string, error) {
 	m.activeTargetID = nextID
 	m.lockedTargetID = nextID
 	m.routingMode = config.RoutingLocked
+	m.frontEpoch++
 	m.mu.Unlock()
 	m.notify()
 	return nextID, nil
@@ -754,16 +932,15 @@ func (m *TargetManager) ListTargets(_ context.Context) []TargetInfo {
 	return out
 }
 
-// SaveCustomProfile validates, persists to Store, and registers/updates a custom app profile.
+// SaveCustomProfile atomically validates, persists to Store, and registers/updates a custom app profile.
 func (m *TargetManager) SaveCustomProfile(spec config.ProfileSpec) (config.ProfileSpec, error) {
 	if err := config.ValidateProfile(&spec); err != nil {
 		return config.ProfileSpec{}, err
 	}
 
-	m.mu.RLock()
-	existing, exists := m.adapters[spec.ID]
-	m.mu.RUnlock()
-	if exists && existing.Kind() == "builtin" {
+	m.mu.Lock()
+	if existing, exists := m.adapters[spec.ID]; exists && existing.Kind() == "builtin" {
+		m.mu.Unlock()
 		return config.ProfileSpec{}, fmt.Errorf("cannot overwrite built-in target %q", spec.ID)
 	}
 
@@ -772,10 +949,14 @@ func (m *TargetManager) SaveCustomProfile(spec config.ProfileSpec) (config.Profi
 		var err error
 		saved, err = m.store.SaveProfile(spec)
 		if err != nil {
+			m.mu.Unlock()
 			return config.ProfileSpec{}, err
 		}
 	}
-	m.registerCustomSpec(saved)
+	m.registerCustomSpecLocked(saved)
+	m.frontEpoch++
+	m.mu.Unlock()
+	m.notify()
 	return saved, nil
 }
 
@@ -799,34 +980,8 @@ func (m *TargetManager) DeleteCustomProfile(id string) error {
 		}
 	}
 
-	delete(m.adapters, id)
-	delete(m.running, id)
-	delete(m.statuses, id)
-	newOrder := make([]string, 0, len(m.order))
-	for _, oid := range m.order {
-		if oid != id {
-			newOrder = append(newOrder, oid)
-		}
-	}
-	m.order = newOrder
-
-	if m.lastMatchedID == id {
-		m.lastMatchedID = ""
-	}
-	if m.lockedTargetID == id {
-		if len(m.order) > 0 {
-			m.lockedTargetID = m.order[0]
-		} else {
-			m.lockedTargetID = ""
-		}
-	}
-	if m.activeTargetID == id {
-		if len(m.order) > 0 {
-			m.activeTargetID = m.order[0]
-		} else {
-			m.activeTargetID = ""
-		}
-	}
+	m.removeAdapterLocked(id)
+	m.frontEpoch++
 	m.mu.Unlock()
 	m.notify()
 	return nil
