@@ -8,9 +8,11 @@ import {
   type CustomProfileInput,
   type GestureKind,
   type HardwareSettings,
+  type KeymapPresetInfo,
   type LayerConfig,
   type PTTConfig,
   type RoutingMode,
+  type SaveKeymapPresetRequest,
   type SelfCheckReport,
   type StudioState,
   type TargetSummary,
@@ -41,7 +43,17 @@ import { resolveLayerPreviews, resolveUsageStats } from "./studioHelpers";
 export class MockBridge implements StudioBridge {
   readonly mode: BridgeMode = "mock";
   private state: StudioState = createInitialMockState();
+  private customPresets: Array<KeymapPresetInfo & { layers: LayerConfig[] }> = [];
   private readonly listeners = new Set<(state: StudioState) => void>();
+
+  // 将内置 6 套预设与用户自定义预设合并刷新到快照目录
+  private syncPresetCatalog(): void {
+    const customInfos: KeymapPresetInfo[] = this.customPresets
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(({ layers: _layers, ...info }) => info);
+    this.state.keymapPresets = [...BUILTIN_KEYMAP_PRESETS, ...customInfos];
+  }
 
   // 递增版本号、刷新按键预览并广播最新状态快照
   private emit(): StudioState {
@@ -257,14 +269,15 @@ export class MockBridge implements StudioBridge {
 
   // 恢复指定功能层为当前方案或出厂默认键位
   async resetLayer(layerIndex: number): Promise<StudioState> {
-    // Step 1: 按当前所属预设（自定义时回退默认方案）恢复目标层键位
+    // Step 1: 按当前所属预设（自定义时回退经典默认方案）恢复目标层键位
     const presetId =
       this.state.keymapPreset && this.state.keymapPreset !== "custom"
         ? this.state.keymapPreset
-        : "k3_mode_switch";
-    const defaults = createPresetLayers(presetId);
+        : "classic_three_layer";
+    const customHit = this.customPresets.find((p) => p.id === presetId);
+    const defaults = customHit ? customHit.layers : createPresetLayers(presetId);
     if (layerIndex >= 0 && layerIndex < defaults.length && layerIndex < this.state.layers.length) {
-      this.state.layers[layerIndex] = defaults[layerIndex];
+      this.state.layers[layerIndex] = JSON.parse(JSON.stringify(defaults[layerIndex])) as LayerConfig;
     } else {
       const fallback = createDefaultLayers();
       if (layerIndex >= 0 && layerIndex < fallback.length && layerIndex < this.state.layers.length) {
@@ -274,14 +287,18 @@ export class MockBridge implements StudioBridge {
     return this.emit();
   }
 
-  // 一键应用内置键位预设方案并钳位当前活动层索引
+  // 一键应用内置或自定义键位预设方案并钳位当前活动层索引
   async applyKeymapPreset(presetId: string): Promise<StudioState> {
-    // Step 1: 校验预设标识并替换全部键位层
-    const meta = BUILTIN_KEYMAP_PRESETS.find((p) => p.id === presetId);
+    // Step 1: 在内置与自定义预设中查找目标方案并深拷贝图层
+    const builtinMeta = BUILTIN_KEYMAP_PRESETS.find((p) => p.id === presetId);
+    const customMeta = this.customPresets.find((p) => p.id === presetId);
+    const meta = builtinMeta ?? customMeta;
     if (!meta) {
       throw new Error(`未知键位预设方案: ${presetId}`);
     }
-    const nextLayers = createPresetLayers(presetId);
+    const nextLayers = customMeta
+      ? (JSON.parse(JSON.stringify(customMeta.layers)) as LayerConfig[])
+      : createPresetLayers(presetId);
     this.state.layers = nextLayers;
     this.state.keymapPreset = presetId;
     if (this.state.activeLayer >= nextLayers.length) {
@@ -302,6 +319,117 @@ export class MockBridge implements StudioBridge {
       ok: true,
       message: meta.summary,
     });
+    return this.emit();
+  }
+
+  // 创建或更新内存态用户自定义键位预设方案
+  async saveCustomKeymapPreset(req: SaveKeymapPresetRequest): Promise<StudioState> {
+    // Step 1: 校验方案名称并派生非碰撞安全 ID
+    const name = req.name.trim();
+    if (!name) throw new Error("请输入方案名称");
+    const rawId = req.id?.trim() || normalizeProfileSlug(name) || deterministicSlugFallback(name);
+    if (BUILTIN_KEYMAP_PRESETS.some((p) => p.id === rawId) || rawId === "custom" || rawId === "current") {
+      throw new Error(`不能覆盖内置预设 ID: ${rawId}`);
+    }
+    const existing = this.customPresets.find((p) => p.id === rawId);
+    const sourceLayers =
+      req.layers && req.layers.length > 0
+        ? req.layers
+        : existing
+          ? existing.layers
+          : this.state.layers;
+    const layers = JSON.parse(JSON.stringify(sourceLayers)) as LayerConfig[];
+
+    // Step 2: 写入自定义预设集合并刷新目录与当前激活标识
+    const record: KeymapPresetInfo & { layers: LayerConfig[] } = {
+      id: rawId,
+      name,
+      description: req.description?.trim() || `${layers.length} 档自定义键位方案`,
+      summary: req.description?.trim() || `${layers.length} 档自定义键位方案`,
+      category: "custom",
+      builtin: false,
+      layerCount: layers.length,
+      layers,
+    };
+    const existingIdx = this.customPresets.findIndex((p) => p.id === rawId);
+    if (existingIdx >= 0) this.customPresets[existingIdx] = record;
+    else this.customPresets.push(record);
+    this.syncPresetCatalog();
+    this.state.keymapPreset = rawId;
+    return this.emit();
+  }
+
+  // 删除内存态用户自定义键位预设方案（禁止删除内置预设）
+  async deleteCustomKeymapPreset(presetId: string): Promise<StudioState> {
+    // Step 1: 拒绝内置预设并从自定义列表移除
+    if (BUILTIN_KEYMAP_PRESETS.some((p) => p.id === presetId)) {
+      throw new Error("不能删除内置键位预设");
+    }
+    this.customPresets = this.customPresets.filter((p) => p.id !== presetId);
+    this.syncPresetCatalog();
+    if (this.state.keymapPreset === presetId) {
+      this.state.keymapPreset = "custom";
+    }
+    return this.emit();
+  }
+
+  // 导出内置、自定义或当前实时键位预设为版本化 JSON 字符串
+  async exportKeymapPreset(presetId: string): Promise<string> {
+    // Step 1: 解析待导出的目标预设元数据与图层列表
+    const builtin = BUILTIN_KEYMAP_PRESETS.find((p) => p.id === presetId);
+    const custom = this.customPresets.find((p) => p.id === presetId);
+    const preset =
+      presetId === "current"
+        ? { id: "current", name: "当前键位配置", description: "从当前状态导出", layers: this.state.layers }
+        : builtin
+          ? { ...builtin, layers: createPresetLayers(builtin.id) }
+          : custom;
+    if (!preset) throw new Error(`未找到键位预设: ${presetId}`);
+
+    // Step 2: 序列化为 keymote.keymap-preset/v1 规范 JSON
+    return JSON.stringify(
+      {
+        schema: "keymote.keymap-preset/v1",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        preset,
+      },
+      null,
+      2
+    );
+  }
+
+  // 解析并导入外部键位预设 JSON，冲突 ID 自动追加后缀，可选立即启用
+  async importKeymapPreset(rawJson: string, applyNow: boolean): Promise<StudioState> {
+    // Step 1: 解析兼容封装包或裸 Preset 结构的 JSON 文本
+    const parsed = JSON.parse(rawJson) as {
+      preset?: { id?: string; name?: string; description?: string; layers?: LayerConfig[] };
+      id?: string;
+      name?: string;
+      description?: string;
+      layers?: LayerConfig[];
+    };
+    const item = parsed.preset ?? parsed;
+    if (!item.name?.trim() || !Array.isArray(item.layers) || item.layers.length === 0) {
+      throw new Error("键位方案 JSON 缺少名称或有效按键层");
+    }
+
+    // Step 2: 对碰撞 ID 自动追加数字后缀并落盘，按需立即应用
+    const base = normalizeProfileSlug(item.id || item.name) || deterministicSlugFallback(item.name);
+    let candidate = BUILTIN_KEYMAP_PRESETS.some((p) => p.id === base) ? `${base}-custom` : base;
+    let suffix = 2;
+    while (this.customPresets.some((p) => p.id === candidate)) {
+      candidate = `${base}-${suffix++}`;
+    }
+    await this.saveCustomKeymapPreset({
+      id: candidate,
+      name: item.name,
+      description: item.description,
+      layers: item.layers,
+    });
+    if (applyNow) {
+      return this.applyKeymapPreset(candidate);
+    }
     return this.emit();
   }
 

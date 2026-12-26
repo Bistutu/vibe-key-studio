@@ -142,6 +142,8 @@ export interface KeymapPresetInfo {
   name: string;
   description: string;
   summary: string;
+  category: string;
+  builtin: boolean;
   layerCount: number;
   isDefault?: boolean;
 }
@@ -183,6 +185,14 @@ export interface PermissionStatus {
 }
 
 export type RoutingMode = string;
+
+/** SaveKeymapPresetRequest 承载前端创建或更新自定义键位预设的提交参数（layers 为空时默认保存当前实时键位）。 */
+export interface SaveKeymapPresetRequest {
+  id?: string;
+  name: string;
+  description?: string;
+  layers?: LayerView[];
+}
 
 /** SelfCheckItem 描述系统一键自检中的单条诊断项结果。 */
 export interface SelfCheckItem {
@@ -273,18 +283,22 @@ export interface UsageStats {
  * 为 MyGo 绑定与本地回环 HTTP/SSE 桥接提供并发安全的统一 RPC 入口。
  */
 export const StudioService = {
-  /** ApplyKeymapPreset 一键切换并持久化指定的内置键位预设方案，自动钳位活动层索引并同步双击检测。 */
+  /** ApplyKeymapPreset 一键切换并持久化指定的内置或自定义键位预设方案，自动钳位活动层并同步双击检测。 */
   applyKeymapPreset: bind<[string], StudioState>("StudioService.ApplyKeymapPreset", (presetID: string) => [presetID]),
   /** ClearActivities 清空最近 100 条活动日志显示，但绝不影响持久化使用统计计数器。 */
   clearActivities: bind<[], StudioState>("StudioService.ClearActivities", () => []),
   /** CycleTarget 按步长在已启用的 AI 目标应用之间循环切换并锁定。 */
   cycleTarget: bind<[number], StudioState>("StudioService.CycleTarget", (delta: number) => [delta]),
+  /** DeleteCustomKeymapPreset 删除指定的用户自定义键位预设（严格拒绝删除内置预设）。 */
+  deleteCustomKeymapPreset: bind<[string], StudioState>("StudioService.DeleteCustomKeymapPreset", (presetID: string) => [presetID]),
   /** DeleteCustomProfile 删除用户自定义应用 Profile，同时清理遗留的快捷键覆写与禁用记录。 */
   deleteCustomProfile: bind<[string], StudioState>("StudioService.DeleteCustomProfile", (targetID: string) => [targetID]),
   /** DismissOnboarding 永久关闭首次运行就绪引导卡片。 */
   dismissOnboarding: bind<[], StudioState>("StudioService.DismissOnboarding", () => []),
   /** ExportConfig 将当前完整 AppConfig 与所有自定义 Profile 导出为格式化 JSON 快照。 */
   exportConfig: bind<[], string>("StudioService.ExportConfig", () => []),
+  /** ExportKeymapPresetJSON 导出内置预设、自定义预设或当前实时键位（presetID="current"）为版本化 JSON。 */
+  exportKeymapPresetJSON: bind<[string], string>("StudioService.ExportKeymapPresetJSON", (presetID: string) => [presetID]),
   /** FocusTarget 显式聚焦指定目标应用窗口（可选同时锁定控制路由）。 */
   focusTarget: bind<[string, boolean], StudioState>("StudioService.FocusTarget", (targetID: string, lock: boolean) => [targetID, lock]),
   /** GetSnapshot 返回包含实时硬件、目标、权限、活动与统计的完整 StudioState 快照。 */
@@ -293,6 +307,8 @@ export const StudioService = {
   getState: bind<[], StudioState>("StudioService.GetState", () => []),
   /** ImportConfig 校验并导入便携 JSON 配置包，立即同步外观、材质、程序坞策略与 AU05 传输模式。 */
   importConfig: bind<[string], StudioState>("StudioService.ImportConfig", (rawJSON: string) => [rawJSON]),
+  /** ImportKeymapPresetJSON 解析、校验并保存外部键位预设 JSON（自动去重冲突 ID，可选立即应用）。 */
+  importKeymapPresetJSON: bind<[string, boolean], StudioState>("StudioService.ImportKeymapPresetJSON", (rawJSON: string, applyNow: boolean) => [rawJSON, applyNow]),
   /** InstallHook 为支持的 AI 应用一键无损安装状态同步 Hook 并刷新缓存。 */
   installHook: bind<[string], StudioState>("StudioService.InstallHook", (targetID: string) => [targetID]),
   /** OpenSystemSettings 打开 macOS 隐私与安全性中的辅助功能或输入监控设置面板。 */
@@ -313,6 +329,8 @@ export const StudioService = {
   runSelfCheck: bind<[], SelfCheckReport>("StudioService.RunSelfCheck", () => []),
   /** SafeDisconnectDevice 同步释放 PTT、发送 Software Offline 归还离线预设并断开 AU05 句柄。 */
   safeDisconnectDevice: bind<[], StudioState>("StudioService.SafeDisconnectDevice", () => []),
+  /** SaveCustomKeymapPreset 创建或更新用户自定义键位预设（新建且未传 layers 时默认保存当前实时键位；编辑已有预设且未传 layers 时保留其原有图层）。 */
+  saveCustomKeymapPreset: bind<[SaveKeymapPresetRequest], StudioState>("StudioService.SaveCustomKeymapPreset", (req: SaveKeymapPresetRequest) => [req]),
   /** SaveCustomProfile 创建或更新用户自定义 AI 应用 Profile（空 ID 自动派生安全标识符）。 */
   saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
   /** SetAutoJumpOnKey 切换按键时是否自动跳转到目标 AI 应用（false 为默认全局前景模式）。 */

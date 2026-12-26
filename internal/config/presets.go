@@ -1,13 +1,21 @@
 package config
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
-// 内置键位预设方案标识符常量。
+// 内置键位预设方案标识符与默认方案常量。
 const (
-	PresetK3ModeSwitch      = "k3_mode_switch"
-	PresetK3DualMode        = "k3_dual_mode"
-	PresetClassicThreeLayer = "classic_three_layer"
-	PresetCustom            = "custom"
+	PresetClassicThreeLayer   = "classic_three_layer"
+	PresetK3ModeSwitch        = "k3_mode_switch"
+	PresetK3DualMode          = "k3_dual_mode"
+	PresetVibeCodingReview    = "vibe_coding_review"
+	PresetVoiceDictationFirst = "voice_dictation_first"
+	PresetMultiAgentCommander = "multi_agent_commander"
+	PresetCustom              = "custom"
+
+	DefaultKeymapPresetID = PresetClassicThreeLayer
 )
 
 // KeymapPresetInfo 描述前端展示键位预设方案所需的轻量元数据。
@@ -16,60 +24,145 @@ type KeymapPresetInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Summary     string `json:"summary"`
+	Category    string `json:"category"` // "classic" | "mode-switch" | "review" | "voice" | "multi-agent" | "custom"
+	Builtin     bool   `json:"builtin"`
 	LayerCount  int    `json:"layerCount"`
 	IsDefault   bool   `json:"isDefault,omitempty"`
 }
 
-// KeymapPreset 描述一套内置 Keymote 键位预设方案的完整元数据与图层定义。
+// KeymapPreset 描述一套内置或用户自定义 Keymote 键位预设方案的完整元数据与图层定义。
 type KeymapPreset struct {
 	ID          string        `json:"id"`
 	Name        string        `json:"name"`
 	Description string        `json:"description"`
 	Summary     string        `json:"summary"`
+	Category    string        `json:"category,omitempty"`
+	Builtin     bool          `json:"builtin,omitempty"`
 	Layers      []LayerConfig `json:"layers"`
 }
 
-// BuiltinKeymapPresets 返回全部内置键位预设方案的深拷贝列表（默认方案排在首位）。
+// BuiltinKeymapPresets 返回全部 6 套内置键位预设方案的深拷贝列表（经典默认排在首位）。
 func BuiltinKeymapPresets() []KeymapPreset {
-	// Step 1: 依次组装默认 K3 切模式三档、双模极简两档与经典三层方案。
+	// Step 1: 依次组装 6 套差异化场景内置预设（默认经典、K3 三档/双模、审查审批、语音优先、多 AI 指挥台）。
 	return []KeymapPreset{
 		{
+			ID:          PresetClassicThreeLayer,
+			Name:        "经典默认",
+			Description: "保留原有三层经典布局（活跃 Agent / 应用与会话切换 / 工作区效率），长按旋钮切换层",
+			Summary:     "默认三层：活跃 Agent · 应用与会话切换 · 工作区效率",
+			Category:    "classic",
+			Builtin:     true,
+			Layers:      classicThreeLayerLayers(),
+		},
+		{
 			ID:          PresetK3ModeSwitch,
-			Name:        "默认 · K3 切模式",
-			Description: "旋钮按压显隐切回应用，K1 按住说话，K2 单击发送/双击取消，K3 循环切换旋钮模式（滚屏 ⇄ 上下会话 ⇄ 切应用）",
-			Summary:     "旋钮按压切应用 · K1 语音 · K2 发送/双击取消 · K3 切旋钮模式（3档）",
+			Name:        "K3 切模式 · 三档",
+			Description: "旋钮按压显隐切回应用，K1 按住说话，K2 单击发送/双击取消，K3 循环切换旋钮模式（对话滚动 ⇄ 会话切换 ⇄ 应用切换）",
+			Summary:     "旋钮切应用 · K1 语音 · K2 发送/双击取消 · K3 切旋钮模式（3档）",
+			Category:    "mode-switch",
+			Builtin:     true,
 			Layers:      k3ModeSwitchLayers(),
 		},
 		{
 			ID:          PresetK3DualMode,
-			Name:        "双模极简",
+			Name:        "K3 双模极简",
 			Description: "仅保留「对话滚动 ⇄ 会话切换」两档模式，按一下 K3 切上下会话，再按一下切回滚屏",
-			Summary:     "旋钮按压切应用 · K1 语音 · K2 发送/双击取消 · K3 一键切换滚屏 ⇄ 上下会话",
+			Summary:     "旋钮切应用 · K1 语音 · K2 发送/双击取消 · K3 一键滚屏 ⇄ 会话",
+			Category:    "mode-switch",
+			Builtin:     true,
 			Layers:      k3DualModeLayers(),
 		},
 		{
-			ID:          PresetClassicThreeLayer,
-			Name:        "经典三层",
-			Description: "保留原有三层布局（活跃 Agent / 应用与会话切换 / 工作区效率），长按旋钮切换层",
-			Summary:     "经典三层：活跃 Agent · 应用与会话切换 · 工作区效率",
-			Layers:      classicThreeLayerLayers(),
+			ID:          PresetVibeCodingReview,
+			Name:        "代码审查 · 审批流",
+			Description: "面向高频代码审查与工具审批：K2 一键批准/双击拒绝，K3 快捷开关 Diff 与终端，旋钮可切会话",
+			Summary:     "K1 语音 · K2 批准/双击拒绝 · K3 Diff/双击终端 · 2档审查与面板",
+			Category:    "review",
+			Builtin:     true,
+			Layers:      vibeCodingReviewLayers(),
+		},
+		{
+			ID:          PresetVoiceDictationFirst,
+			Name:        "语音优先 · 轻对话",
+			Description: "以语音口述与连续对话为主：K1 豆包语音，K2 发送/双击取消/长按听写，K3 直接切换上下会话",
+			Summary:     "K1 豆包语音 · K2 发送/双击取消/长按听写 · K3 切上下会话（2档）",
+			Category:    "voice",
+			Builtin:     true,
+			Layers:      voiceDictationFirstLayers(),
+		},
+		{
+			ID:          PresetMultiAgentCommander,
+			Name:        "多 AI 指挥台",
+			Description: "并行操控多个 AI 编程助手：默认旋转直接切换 AI 应用，一键切入滚屏阅读模式",
+			Summary:     "旋钮直接切 AI 应用 · K1 语音 · K2 发送/双击取消 · K3 切滚屏/双击快切",
+			Category:    "multi-agent",
+			Builtin:     true,
+			Layers:      multiAgentCommanderLayers(),
 		},
 	}
 }
 
-// KeymapPresetCatalog 返回面向前端与状态快照的键位预设轻量目录。
+// IsBuiltinKeymapPresetID 判断预设 ID 是否属于内置方案或系统保留标识（禁止被自定义预设覆盖或删除）。
+func IsBuiltinKeymapPresetID(id string) bool {
+	// Step 1: 规范化 ID 并检查保留词与全部内置预设列表。
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if norm == PresetCustom || norm == "current" {
+		return true
+	}
+	for _, p := range BuiltinKeymapPresets() {
+		if p.ID == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// KeymapPresetCatalog 返回全部内置键位预设的轻量目录。
 func KeymapPresetCatalog() []KeymapPresetInfo {
-	// Step 1: 遍历内置预设列表并提取轻量展示元数据。
-	presets := BuiltinKeymapPresets()
-	out := make([]KeymapPresetInfo, 0, len(presets))
-	for _, p := range presets {
+	return KeymapPresetCatalogWithCustom(nil)
+}
+
+// KeymapPresetCatalogWithCustom 将 6 套内置预设与用户保存的自定义预设合并为前端展示目录。
+func KeymapPresetCatalogWithCustom(customPresets []KeymapPreset) []KeymapPresetInfo {
+	// Step 1: 先按固定策划顺序输出全部内置预设。
+	builtins := BuiltinKeymapPresets()
+	out := make([]KeymapPresetInfo, 0, len(builtins)+len(customPresets))
+	for _, p := range builtins {
 		out = append(out, KeymapPresetInfo{
 			ID:          p.ID,
 			Name:        p.Name,
 			Description: p.Description,
 			Summary:     p.Summary,
+			Category:    p.Category,
+			Builtin:     true,
 			LayerCount:  len(p.Layers),
-			IsDefault:   p.ID == PresetK3ModeSwitch,
+			IsDefault:   p.ID == DefaultKeymapPresetID,
+		})
+	}
+
+	// Step 2: 按 ID 稳定排序后追加全部用户自定义预设。
+	if len(customPresets) == 0 {
+		return out
+	}
+	sorted := make([]KeymapPreset, len(customPresets))
+	copy(sorted, customPresets)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].ID < sorted[j].ID
+	})
+	for _, p := range sorted {
+		summary := strings.TrimSpace(p.Summary)
+		if summary == "" {
+			summary = buildCustomPresetSummary(p.Layers)
+		}
+		out = append(out, KeymapPresetInfo{
+			ID:          p.ID,
+			Name:        p.Name,
+			Description: p.Description,
+			Summary:     summary,
+			Category:    PresetCustom,
+			Builtin:     false,
+			LayerCount:  len(p.Layers),
+			IsDefault:   false,
 		})
 	}
 	return out
@@ -87,7 +180,7 @@ func LookupKeymapPreset(presetID string) (KeymapPreset, bool) {
 	return KeymapPreset{}, false
 }
 
-// PresetLayers 按预设 ID 返回对应键位层的深拷贝切片。
+// PresetLayers 按预设 ID 返回对应内置键位层的深拷贝切片。
 func PresetLayers(presetID string) ([]LayerConfig, bool) {
 	p, ok := LookupKeymapPreset(presetID)
 	if !ok {
@@ -96,12 +189,29 @@ func PresetLayers(presetID string) ([]LayerConfig, bool) {
 	return cloneLayers(p.Layers), true
 }
 
-// DetectKeymapPreset 通过比对功能键位绑定识别当前图层所属预设，若已自定义则返回 custom。
-func DetectKeymapPreset(layers []LayerConfig) string {
-	// Step 1: 逐一比对内置预设的功能映射，命中则返回对应预设 ID。
+// DetectKeymapPreset 通过比对功能键位绑定识别当前图层所属内置或自定义预设，未命中时返回 custom。
+func DetectKeymapPreset(layers []LayerConfig, customSets ...[]KeymapPreset) string {
+	// Step 1: 优先按策划顺序匹配 6 套内置预设。
 	for _, p := range BuiltinKeymapPresets() {
 		if layersMatchPreset(layers, p.Layers) {
 			return p.ID
+		}
+	}
+
+	// Step 2: 若调用方提供了已保存的自定义预设列表，则按 ID 稳定序继续匹配。
+	for _, list := range customSets {
+		if len(list) == 0 {
+			continue
+		}
+		sorted := make([]KeymapPreset, len(list))
+		copy(sorted, list)
+		sort.Slice(sorted, func(i, j int) bool {
+			return sorted[i].ID < sorted[j].ID
+		})
+		for _, p := range sorted {
+			if layersMatchPreset(layers, p.Layers) {
+				return p.ID
+			}
 		}
 	}
 	return PresetCustom
@@ -116,7 +226,7 @@ func k3ModeSwitchKeys(k3Long string) []KeySlotConfig {
 	}
 }
 
-// k3ModeSwitchLayers 构建默认三档「K3 切模式」键位层（对话滚动 ⇄ 会话切换 ⇄ 应用切换）。
+// k3ModeSwitchLayers 构建「K3 切模式 · 三档」键位层（对话滚动 ⇄ 会话切换 ⇄ 应用切换）。
 func k3ModeSwitchLayers() []LayerConfig {
 	// Step 1: 组装 3 个以旋钮旋转功能区分的模式层，K1/K2/K3 保持一致手势体验。
 	return []LayerConfig{
@@ -162,17 +272,17 @@ func k3ModeSwitchLayers() []LayerConfig {
 	}
 }
 
-// k3DualModeLayers 构建「双模极简」两档键位层（对话滚动 ⇄ 会话切换）。
+// k3DualModeLayers 构建「K3 双模极简」两档键位层（对话滚动 ⇄ 会话切换）。
 func k3DualModeLayers() []LayerConfig {
-	// Step 1: 复用默认方案前两层，并更新会话切换层的循环说明文案。
+	// Step 1: 复用 K3 切模式前两层，并更新会话切换层的两档循环说明。
 	base := k3ModeSwitchLayers()[:2]
 	base[1].Description = "旋转旋钮切换上/下会话；再按一下 K3 回到对话滚动，K1 语音，K2 单击发送 / 双击取消"
 	return base
 }
 
-// classicThreeLayerLayers 构建「经典三层」历史键位方案（活跃 Agent / 应用与会话切换 / 工作区效率）。
+// classicThreeLayerLayers 构建「经典默认」三层键位方案（活跃 Agent / 应用与会话切换 / 工作区效率）。
 func classicThreeLayerLayers() []LayerConfig {
-	// Step 1: 保留原有三层经典布局，方便习惯旧方案的用户一键切回。
+	// Step 1: 组装经典三层出厂默认布局。
 	return []LayerConfig{
 		{
 			ID:          "active-agent",
@@ -222,6 +332,129 @@ func classicThreeLayerLayers() []LayerConfig {
 				CCW:         "scroll_up",
 				Press:       "focus",
 				DoublePress: "quick_switcher",
+				LongPress:   "next_layer",
+			},
+		},
+	}
+}
+
+// vibeCodingReviewLayers 构建「代码审查 · 审批流」两档键位层（审查审批 ⇄ 面板与会话）。
+func vibeCodingReviewLayers() []LayerConfig {
+	// Step 1: 组装面向 Diff 审查、审批确认与终端/会话切换的两档图层。
+	return []LayerConfig{
+		{
+			ID:          "review-approval",
+			Name:        "审查审批",
+			Description: "旋转滚屏浏览改动，旋钮按压切应用、双击 Diff；K2 单击批准发送/双击拒绝取消/长按切模式；K3 开关 Diff/双击终端/长按新建",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "批准 / 发送", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "smart_cancel", Long: "toggle_mode"},
+				{Label: "Diff / 终端", Mode: KeyModeTapHold, Short: "toggle_diff", Double: "toggle_terminal", Long: "new_chat"},
+			},
+			Knob: KnobConfig{
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "focus",
+				DoublePress: "toggle_diff",
+				LongPress:   "next_layer",
+			},
+		},
+		{
+			ID:          "review-workspace",
+			Name:        "面板与会话",
+			Description: "旋转切换上/下会话，旋钮按压切应用；K2 开关侧边栏；K3 切回审查审批、双击命令面板",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "侧边栏", Mode: KeyModeTapHold, Short: "toggle_sidebar", Double: "toggle_terminal", Long: "toggle_diff"},
+				{Label: "切回审查", Mode: KeyModeTapHold, Short: "next_layer", Double: "command_palette", Long: "new_chat"},
+			},
+			Knob: KnobConfig{
+				CW:          "next_session",
+				CCW:         "prev_session",
+				Press:       "focus",
+				DoublePress: "quick_switcher",
+				LongPress:   "next_layer",
+			},
+		},
+	}
+}
+
+// voiceDictationFirstLayers 构建「语音优先 · 轻对话」两档键位层（语音对话 ⇄ 切换助手）。
+func voiceDictationFirstLayers() []LayerConfig {
+	// Step 1: 组装突出豆包按住说话、系统听写兜底与快速切会话的两档图层。
+	return []LayerConfig{
+		{
+			ID:          "voice-chat",
+			Name:        "语音对话",
+			Description: "旋转滚屏浏览回答，旋钮按压切应用、双击新建；K1 豆包语音，K2 发送/双击取消/长按系统听写，K3 切下/上会话",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "发送 / 听写", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "smart_cancel", Long: "dictation"},
+				{Label: "上下会话", Mode: KeyModeTapHold, Short: "next_session", Double: "prev_session", Long: "next_layer"},
+			},
+			Knob: KnobConfig{
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "focus",
+				DoublePress: "new_chat",
+				LongPress:   "next_layer",
+			},
+		},
+		{
+			ID:          "voice-switcher",
+			Name:        "切换助手",
+			Description: "旋转切换 AI 助手，旋钮按压切应用、双击跟随锁定；K1 语音，K2 发送/双击取消，K3 切回语音对话",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "发送 / 确认", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "smart_cancel", Long: "dictation"},
+				{Label: "切回语音", Mode: KeyModeTapHold, Short: "next_layer", Double: "prev_layer", Long: "toggle_follow_mode"},
+			},
+			Knob: KnobConfig{
+				CW:          "cycle_target",
+				CCW:         "prev_target",
+				Press:       "focus",
+				DoublePress: "toggle_follow_mode",
+				LongPress:   "next_layer",
+			},
+		},
+	}
+}
+
+// multiAgentCommanderLayers 构建「多 AI 指挥台」两档键位层（多助手调度 ⇄ 对话滚屏）。
+func multiAgentCommanderLayers() []LayerConfig {
+	// Step 1: 组装默认旋钮直切 AI 应用、按 K3 一键切入滚屏阅读的两档图层。
+	return []LayerConfig{
+		{
+			ID:          "agent-dispatch",
+			Name:        "多助手调度",
+			Description: "旋转直接切换 AI 应用，旋钮按压切应用、双击跟随锁定；K2 单击发送批准/双击取消拒绝/长按新建；K3 切模式/双击快切/长按命令面板",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "发送 / 批准", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "smart_cancel", Long: "new_chat"},
+				{Label: "切模式 / 快切", Mode: KeyModeTapHold, Short: "next_layer", Double: "quick_switcher", Long: "command_palette"},
+			},
+			Knob: KnobConfig{
+				CW:          "cycle_target",
+				CCW:         "prev_target",
+				Press:       "focus",
+				DoublePress: "toggle_follow_mode",
+				LongPress:   "next_layer",
+			},
+		},
+		{
+			ID:          "agent-scroll",
+			Name:        "对话滚屏",
+			Description: "旋转滚屏浏览当前助手对话，旋钮按压切应用、双击下个会话；K3 切回多助手调度",
+			Keys: []KeySlotConfig{
+				{Label: "按住说话 (豆包)", Mode: KeyModePushToTalk, Short: "voice_toggle", Double: "none", Long: "dictation"},
+				{Label: "发送 / 确认", Mode: KeyModeTapHold, Short: "smart_confirm", Double: "smart_cancel", Long: "new_chat"},
+				{Label: "切回调度", Mode: KeyModeTapHold, Short: "next_layer", Double: "prev_layer", Long: "new_chat"},
+			},
+			Knob: KnobConfig{
+				CW:          "scroll_down",
+				CCW:         "scroll_up",
+				Press:       "focus",
+				DoublePress: "next_session",
 				LongPress:   "next_layer",
 			},
 		},

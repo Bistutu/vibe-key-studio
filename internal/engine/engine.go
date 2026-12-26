@@ -487,16 +487,25 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 
 // ApplyKeymapPreset 应用指定内置键位预设方案，钳位越界活动层索引、同步双击检测并持久化。
 func (e *ActionEngine) ApplyKeymapPreset(presetID string) error {
-	// Step 1: 查找并校验内置预设，切换前安全释放活跃 PTT 会话。
+	// Step 1: 查找并校验内置预设。
 	preset, ok := config.LookupKeymapPreset(presetID)
 	if !ok {
 		return fmt.Errorf("unknown keymap preset %q", presetID)
+	}
+	return e.ApplyLayerSet(preset.Layers, preset.ID)
+}
+
+// ApplyLayerSet 应用任意合法图层集合（内置或自定义预设），钳位越界活动层索引、同步双击检测并持久化。
+func (e *ActionEngine) ApplyLayerSet(layers []config.LayerConfig, presetID string) error {
+	// Step 1: 校验图层非空并在切换前安全释放活跃 PTT 会话。
+	if len(layers) == 0 {
+		return errors.New("at least one layer is required")
 	}
 	e.releaseActivePTTPreserveHeld(context.Background())
 
 	// Step 2: 原子替换图层并钳位活动层索引（如 3 层切 2 层时将索引 2 钳位至 1）。
 	e.mu.Lock()
-	e.cfg.Layers = preset.Layers
+	e.cfg.Layers = layers
 	if e.activeLayer >= len(e.cfg.Layers) {
 		e.activeLayer = len(e.cfg.Layers) - 1
 	}
@@ -505,6 +514,9 @@ func (e *ActionEngine) ApplyKeymapPreset(presetID string) error {
 	}
 	e.cfg.ActiveLayer = e.activeLayer
 	e.cfg.Normalize()
+	if trimmed := strings.TrimSpace(presetID); trimmed != "" && e.cfg.KeymapPreset == config.PresetCustom {
+		e.cfg.KeymapPreset = trimmed
+	}
 	e.cancelAutoSendLocked()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers

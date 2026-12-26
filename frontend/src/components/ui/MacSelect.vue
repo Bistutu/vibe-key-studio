@@ -95,7 +95,7 @@ function updatePosition() {
   const el = triggerRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
-  const menuMaxH = 236;
+  const menuMaxH = 280;
   const spaceBelow = window.innerHeight - rect.bottom - 8;
   const openAbove = spaceBelow < 180 && rect.top > spaceBelow;
   openSide.value = openAbove ? "top" : "bottom";

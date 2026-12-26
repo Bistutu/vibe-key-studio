@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { BUILTIN_KEYMAP_PRESETS } from "../lib/mockData";
 import {
   buildSmartScenarios,
@@ -16,6 +16,8 @@ import {
   type TargetSummary,
 } from "../types/studio";
 
+type PresetFilter = "all" | "builtin" | "custom";
+
 const props = defineProps<{
   state: StudioState;
   activeTarget: TargetSummary | null;
@@ -24,8 +26,24 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectLayer: [layerIndex: number];
   applyPreset: [presetId: string];
+  openSavePreset: [editing: KeymapPresetInfo | null];
+  openImportPreset: [];
+  exportPreset: [presetId: string, title: string];
+  deletePreset: [presetId: string];
   openDevice: [];
 }>();
+
+const presetFilter = ref<PresetFilter>("all");
+
+const filterTabs: { id: PresetFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "builtin", label: "内置" },
+  { id: "custom", label: "我的" },
+];
+
+const filterIndex = computed(() =>
+  Math.max(0, filterTabs.findIndex((t) => t.id === presetFilter.value))
+);
 
 const compactActionLabels: Partial<Record<ActionID, string>> = {
   push_to_talk: "语音",
@@ -36,13 +54,31 @@ const compactActionLabels: Partial<Record<ActionID, string>> = {
   prev_layer: "上一模式",
 };
 
-const presets = computed<KeymapPresetInfo[]>(() =>
+const allPresets = computed<KeymapPresetInfo[]>(() =>
   props.state.keymapPresets && props.state.keymapPresets.length > 0
     ? props.state.keymapPresets
     : BUILTIN_KEYMAP_PRESETS
 );
 
-const activePresetId = computed(() => props.state.keymapPreset || "k3_mode_switch");
+const customPresets = computed<KeymapPresetInfo[]>(() =>
+  allPresets.value.filter((p) => p.builtin === false)
+);
+
+const builtinPresets = computed<KeymapPresetInfo[]>(() =>
+  allPresets.value.filter((p) => p.builtin !== false)
+);
+
+const showCustomGroup = computed(
+  () =>
+    (presetFilter.value === "all" && customPresets.value.length > 0) ||
+    presetFilter.value === "custom"
+);
+
+const showBuiltinGroup = computed(
+  () => presetFilter.value === "all" || presetFilter.value === "builtin"
+);
+
+const activePresetId = computed(() => props.state.keymapPreset || "classic_three_layer");
 
 const activeLayerConfig = computed<LayerConfig | null>(
   () => props.state.layers[props.state.activeLayer] ?? props.state.layers[0] ?? null
@@ -89,75 +125,232 @@ function editLayer(idx: number) {
 <template>
   <div class="h-full overflow-y-auto overscroll-contain px-6 py-5" data-testid="recipes-view">
     <div class="meso-content-container space-y-6">
-      <!-- Section 1: Single Clean Meso Group for Keymap Presets -->
-      <section>
-        <div class="mb-2 flex items-center justify-between gap-2">
-          <div class="meso-section-title mb-0">键位预设方案</div>
-          <span
-            v-if="activePresetId === 'custom'"
-            data-testid="recipes-custom-badge"
-            class="text-[12px] text-[var(--p-text-3)]"
-          >
-            当前为自定义键位
-          </span>
-        </div>
+      <!-- Section 1: Curated Built-In + Custom Keymap Presets -->
+      <section class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <div class="meso-section-title mb-0">键位方案</div>
+            <span
+              v-if="activePresetId === 'custom'"
+              data-testid="recipes-custom-badge"
+              class="status-pill status-pill-todo"
+            >
+              未保存自定义
+            </span>
+          </div>
 
-        <div class="meso-group" data-testid="recipes-presets-group">
-          <div
-            v-for="preset in presets"
-            :key="preset.id"
-            :data-testid="`preset-row-${preset.id}`"
-            class="meso-row"
-          >
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="meso-row-title font-semibold">
-                  {{ preset.name }}
-                </span>
-                <span
-                  v-if="activePresetId === preset.id"
-                  :data-testid="`preset-active-${preset.id}`"
-                  class="status-pill status-pill-doing"
-                >
-                  使用中
-                </span>
-                <span
-                  v-else
-                  class="text-[12px] text-[var(--p-text-3)] tabular-nums"
-                >
-                  {{ preset.layerCount }} 档
-                </span>
-              </div>
-              <div class="meso-row-sub truncate" :title="preset.description">
-                {{ preset.summary }}
-              </div>
+          <div class="flex items-center gap-1.5">
+            <div
+              class="seg-track h-[28px] w-[144px]"
+              style="--seg-count: 3;"
+              :style="{ '--seg-index': filterIndex }"
+              role="tablist"
+              aria-label="筛选键位方案"
+            >
+              <span class="seg-thumb" aria-hidden="true" />
+              <button
+                v-for="tab in filterTabs"
+                :key="tab.id"
+                type="button"
+                role="tab"
+                :aria-selected="presetFilter === tab.id"
+                :data-testid="`preset-filter-${tab.id}`"
+                class="seg-btn text-[12.5px]"
+                :class="presetFilter === tab.id ? 'is-active' : ''"
+                @click="presetFilter = tab.id"
+              >
+                {{ tab.label }}
+              </button>
             </div>
 
-            <div class="flex shrink-0 items-center">
+            <button
+              type="button"
+              data-testid="preset-save-current-btn"
+              class="ui-btn-compact"
+              @click="emit('openSavePreset', null)"
+            >
+              保存当前
+            </button>
+            <button
+              type="button"
+              data-testid="preset-import-btn"
+              class="ui-btn-ghost"
+              @click="emit('openImportPreset')"
+            >
+              导入
+            </button>
+          </div>
+        </div>
+
+        <!-- My Saved Custom Presets (Shown First When Present) -->
+        <div v-if="showCustomGroup" class="space-y-1.5" data-testid="recipes-custom-presets-group">
+          <div class="px-0.5 text-[12px] font-medium text-[var(--p-text-3)]">我的方案</div>
+          <div class="meso-group">
+            <div
+              v-if="customPresets.length === 0"
+              data-testid="preset-custom-empty"
+              class="meso-row"
+            >
+              <div class="min-w-0">
+                <div class="meso-row-title">还没有自定义方案</div>
+                <div class="meso-row-sub">
+                  将当前按键与旋钮配置保存为专属方案，方便一键切换或导出分享
+                </div>
+              </div>
               <button
-                v-if="activePresetId !== preset.id"
                 type="button"
-                :data-testid="`preset-apply-${preset.id}`"
-                class="ui-btn-secondary"
-                @click="emit('applyPreset', preset.id)"
+                class="ui-btn-compact shrink-0"
+                @click="emit('openSavePreset', null)"
               >
-                应用
+                保存当前配置
               </button>
-              <span
-                v-else
-                class="px-2 text-[12.5px] font-medium text-[var(--p-text-3)]"
-              >
-                当前方案
-              </span>
+            </div>
+
+            <div
+              v-for="preset in customPresets"
+              :key="preset.id"
+              :data-testid="`preset-row-${preset.id}`"
+              class="meso-row"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="meso-row-title truncate font-semibold">{{ preset.name }}</span>
+                  <span
+                    v-if="activePresetId === preset.id"
+                    :data-testid="`preset-active-${preset.id}`"
+                    class="status-pill status-pill-doing"
+                  >
+                    使用中
+                  </span>
+                  <span v-else class="status-pill status-pill-todo">自定义</span>
+                  <span class="text-[12px] text-[var(--p-text-3)] tabular-nums">
+                    {{ preset.layerCount }} 档
+                  </span>
+                </div>
+                <div class="meso-row-sub truncate" :title="preset.description">
+                  {{ preset.summary }}
+                </div>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-1">
+                <button
+                  v-if="activePresetId !== preset.id"
+                  type="button"
+                  :data-testid="`preset-apply-${preset.id}`"
+                  class="ui-btn-compact"
+                  @click="emit('applyPreset', preset.id)"
+                >
+                  应用
+                </button>
+                <span v-else class="px-1.5 text-[12px] font-medium text-[var(--p-text-3)]">
+                  当前方案
+                </span>
+                <button
+                  type="button"
+                  :data-testid="`preset-export-${preset.id}`"
+                  class="ui-btn-ghost"
+                  @click="emit('exportPreset', preset.id, preset.name)"
+                >
+                  导出
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`preset-edit-${preset.id}`"
+                  class="ui-btn-ghost"
+                  @click="emit('openSavePreset', preset)"
+                >
+                  重命名
+                </button>
+                <button
+                  type="button"
+                  :data-testid="`preset-delete-${preset.id}`"
+                  class="ui-btn-ghost"
+                  style="color: var(--p-red);"
+                  @click="emit('deletePreset', preset.id)"
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6 Curated Built-In Presets -->
+        <div v-if="showBuiltinGroup" class="space-y-1.5" data-testid="recipes-presets-group">
+          <div
+            v-if="showCustomGroup"
+            class="px-0.5 text-[12px] font-medium text-[var(--p-text-3)]"
+          >
+            内置方案
+          </div>
+          <div class="meso-group">
+            <div
+              v-for="preset in builtinPresets"
+              :key="preset.id"
+              :data-testid="`preset-row-${preset.id}`"
+              class="meso-row"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="meso-row-title truncate font-semibold">
+                    {{ preset.name }}
+                  </span>
+                  <span
+                    v-if="activePresetId === preset.id"
+                    :data-testid="`preset-active-${preset.id}`"
+                    class="status-pill status-pill-doing"
+                  >
+                    使用中
+                  </span>
+                  <span
+                    v-if="preset.isDefault && activePresetId !== preset.id"
+                    class="status-pill status-pill-todo"
+                  >
+                    默认
+                  </span>
+                  <span class="text-[12px] text-[var(--p-text-3)] tabular-nums">
+                    {{ preset.layerCount }} 档
+                  </span>
+                </div>
+                <div class="meso-row-sub truncate" :title="preset.description">
+                  {{ preset.summary }}
+                </div>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-1">
+                <button
+                  v-if="activePresetId !== preset.id"
+                  type="button"
+                  :data-testid="`preset-apply-${preset.id}`"
+                  class="ui-btn-compact"
+                  @click="emit('applyPreset', preset.id)"
+                >
+                  应用
+                </button>
+                <span
+                  v-else
+                  class="px-1.5 text-[12px] font-medium text-[var(--p-text-3)]"
+                >
+                  当前方案
+                </span>
+                <button
+                  type="button"
+                  :data-testid="`preset-export-${preset.id}`"
+                  class="ui-btn-ghost"
+                  @click="emit('exportPreset', preset.id, preset.name)"
+                >
+                  导出
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Section 2: Dynamic Meso Group for Active Preset Modes (2 or 3 Layers) -->
+      <!-- Section 2: Active Preset Layer Modes (2 or 3 Layers) -->
       <section>
         <div class="mb-2 flex items-center justify-between gap-2">
-          <div class="meso-section-title mb-0">按键模式</div>
+          <div class="meso-section-title mb-0">当前模式档位</div>
           <span
             data-testid="recipes-switch-hint"
             class="text-[12px] text-[var(--p-text-3)]"

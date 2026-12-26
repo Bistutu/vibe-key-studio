@@ -6,6 +6,7 @@ import CustomProfileModal from "./components/CustomProfileModal.vue";
 import DeviceStudioView from "./components/DeviceStudioView.vue";
 import HomeView from "./components/HomeView.vue";
 import PermissionGuideModal from "./components/PermissionGuideModal.vue";
+import PresetTransferModal, { type PresetModalMode } from "./components/PresetTransferModal.vue";
 import RecipesView from "./components/RecipesView.vue";
 import SettingsView, { type SettingsSection } from "./components/SettingsView.vue";
 import StatsView from "./components/StatsView.vue";
@@ -18,6 +19,8 @@ import {
 } from "./lib/studioHelpers";
 import {
   type CustomProfileInput,
+  type KeymapPresetInfo,
+  type SaveKeymapPresetRequest,
   type SelfCheckReport,
   type StudioState,
   type TargetSummary,
@@ -54,6 +57,15 @@ const customModalOpen = ref(false);
 const editingProfile = ref<TargetSummary | null>(null);
 const savingProfile = ref(false);
 const profileModalError = ref("");
+
+const presetModalOpen = ref(false);
+const presetModalMode = ref<PresetModalMode>("save");
+const editingPreset = ref<KeymapPresetInfo | null>(null);
+const presetModalBusy = ref(false);
+const presetModalError = ref("");
+const exportedPresetJson = ref("");
+const exportedPresetTitle = ref("");
+const exportedPresetFileId = ref("preset");
 
 const permissionGuideOpen = ref(false);
 const helpMenuOpen = ref(false);
@@ -462,6 +474,77 @@ async function onDeleteCustomProfile(targetId: string) {
   if (currentRoute.value.kind === "app" && currentRoute.value.appId === targetId) {
     navigateTo({ kind: "apps" });
   }
+}
+
+// 打开保存/重命名自定义键位方案弹窗
+function openSavePresetModal(editing: KeymapPresetInfo | null = null) {
+  editingPreset.value = editing;
+  presetModalMode.value = "save";
+  presetModalError.value = "";
+  presetModalOpen.value = true;
+}
+
+// 打开导入外部键位方案弹窗
+function openImportPresetModal() {
+  editingPreset.value = null;
+  presetModalMode.value = "import";
+  presetModalError.value = "";
+  presetModalOpen.value = true;
+}
+
+// 拉取指定键位方案的 JSON 文本并打开导出分享弹窗
+async function onExportPreset(presetId: string, title: string) {
+  // Step 1: 向后端请求格式化方案 JSON 并展示导出弹窗
+  try {
+    const raw = await bridge.exportKeymapPreset(presetId);
+    exportedPresetJson.value = raw;
+    exportedPresetTitle.value = title;
+    exportedPresetFileId.value = presetId;
+    presetModalMode.value = "export";
+    presetModalError.value = "";
+    presetModalOpen.value = true;
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "导出键位方案失败");
+  }
+}
+
+// 保存或更新用户自定义键位方案并关闭弹窗
+async function onSaveCustomPreset(req: SaveKeymapPresetRequest) {
+  // Step 1: 提交保存请求、更新快照并反馈结果提示
+  presetModalBusy.value = true;
+  presetModalError.value = "";
+  try {
+    const next = await bridge.saveCustomKeymapPreset(req);
+    commitState(next);
+    presetModalOpen.value = false;
+    showToast(`已保存键位方案「${req.name}」`);
+  } catch (err) {
+    presetModalError.value = err instanceof Error ? err.message : "保存键位方案失败";
+  } finally {
+    presetModalBusy.value = false;
+  }
+}
+
+// 解析并导入外部键位方案 JSON，按需立即启用
+async function onImportCustomPreset(rawJson: string, applyNow: boolean) {
+  // Step 1: 提交 JSON 导入请求并处理错误回显或成功提示
+  presetModalBusy.value = true;
+  presetModalError.value = "";
+  try {
+    const next = await bridge.importKeymapPreset(rawJson, applyNow);
+    commitState(next);
+    presetModalOpen.value = false;
+    showToast(applyNow ? "键位方案已导入并启用" : "键位方案已导入");
+  } catch (err) {
+    presetModalError.value = err instanceof Error ? err.message : "导入键位方案失败";
+  } finally {
+    presetModalBusy.value = false;
+  }
+}
+
+// 删除用户自定义键位方案
+async function onDeleteCustomPreset(presetId: string) {
+  await runMutation(() => bridge.deleteCustomKeymapPreset(presetId), "已删除自定义方案");
 }
 
 // 触发后端系统一键自检并更新诊断报告
@@ -1058,6 +1141,7 @@ function onHelpWindowResize() {
             :active-target="activeTarget"
             @select-layer="runMutation(() => bridge.setActiveLayer($event))"
             @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换键位预设方案')"
+            @open-save-preset="openSavePresetModal(null)"
             @reset-layer="runMutation(() => bridge.resetLayer($event), '已恢复当前层默认键位')"
             @update-layer="runMutation(() => bridge.updateLayer($event))"
             @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
@@ -1119,6 +1203,10 @@ function onHelpWindowResize() {
             :active-target="activeTarget"
             @select-layer="runMutation(() => bridge.setActiveLayer($event), '已切换功能层')"
             @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换键位预设方案')"
+            @open-save-preset="openSavePresetModal($event)"
+            @open-import-preset="openImportPresetModal"
+            @export-preset="(id, title) => onExportPreset(id, title)"
+            @delete-preset="onDeleteCustomPreset"
             @open-device="navigateTo({ kind: 'device' })"
           />
 
@@ -1196,6 +1284,22 @@ function onHelpWindowResize() {
       :error-message="profileModalError"
       @close="customModalOpen = false"
       @save="onSaveCustomProfile"
+    />
+
+    <!-- Keymap Preset Save / Export / Import Sheet -->
+    <PresetTransferModal
+      :open="presetModalOpen"
+      :mode="presetModalMode"
+      :editing-preset="editingPreset"
+      :layer-count="state?.layers.length ?? 3"
+      :export-json="exportedPresetJson"
+      :export-title="exportedPresetTitle"
+      :export-file-id="exportedPresetFileId"
+      :busy="presetModalBusy"
+      :error-message="presetModalError"
+      @close="presetModalOpen = false"
+      @save="onSaveCustomPreset"
+      @import="onImportCustomPreset"
     />
 
     <!-- Bottom-Left Concentric Meso Help Popover (10px = 6px + 4px) -->

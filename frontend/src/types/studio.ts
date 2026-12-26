@@ -15,9 +15,12 @@ export type RoutingMode = "auto_follow" | "locked";
 export type KeyMode = "tap_hold" | "push_to_talk";
 
 export type KeymapPresetID =
+  | "classic_three_layer"
   | "k3_mode_switch"
   | "k3_dual_mode"
-  | "classic_three_layer"
+  | "vibe_coding_review"
+  | "voice_dictation_first"
+  | "multi_agent_commander"
   | "custom";
 
 export interface KeymapPresetInfo {
@@ -25,8 +28,17 @@ export interface KeymapPresetInfo {
   name: string;
   description: string;
   summary: string;
+  category: string;
+  builtin: boolean;
   layerCount: number;
   isDefault?: boolean;
+}
+
+export interface SaveKeymapPresetRequest {
+  id?: string;
+  name: string;
+  description?: string;
+  layers?: LayerConfig[];
 }
 
 export type ActionID =

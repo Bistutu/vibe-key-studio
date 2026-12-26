@@ -34,6 +34,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   selectLayer: [layerIndex: number];
   applyPreset: [presetId: string];
+  openSavePreset: [];
   resetLayer: [layerIndex: number];
   updateLayer: [layer: LayerConfig];
   updatePtt: [ptt: PTTConfig];
@@ -88,19 +89,26 @@ const currentLayer = computed<LayerConfig>(
   () => props.state.layers[props.state.activeLayer] ?? props.state.layers[0]
 );
 
-const activePresetId = computed(() => props.state.keymapPreset || "k3_mode_switch");
+const activePresetId = computed(() => props.state.keymapPreset || "classic_three_layer");
 
 const presetSelectOptions = computed<MacSelectOption[]>(() => {
   const catalog =
     props.state.keymapPresets && props.state.keymapPresets.length > 0
       ? props.state.keymapPresets
       : BUILTIN_KEYMAP_PRESETS;
-  const opts: MacSelectOption[] = catalog.map((p) => ({
-    value: p.id,
-    label: p.name,
-  }));
+  const opts: MacSelectOption[] = [];
+  for (const p of catalog) {
+    if (p.builtin !== false) {
+      opts.push({ value: p.id, label: p.name, group: "内置方案" });
+    }
+  }
+  for (const p of catalog) {
+    if (p.builtin === false) {
+      opts.push({ value: p.id, label: p.name, group: "我的方案" });
+    }
+  }
   if (activePresetId.value === "custom") {
-    opts.push({ value: "custom", label: "自定义键位", disabled: true });
+    opts.push({ value: "custom", label: "自定义（未保存）", disabled: true });
   }
   return opts;
 });
@@ -543,7 +551,7 @@ const activeSlotLegend = computed(() => {
       <div class="flex shrink-0 items-center justify-between gap-2 px-5 pt-2 pb-2.5">
         <div
           class="seg-track h-[30px] shrink-0"
-          :class="state.layers.length <= 2 ? 'w-[164px] min-[840px]:w-[184px]' : 'w-[216px] min-[840px]:w-[252px]'"
+          :class="state.layers.length <= 2 ? 'w-[148px] min-[840px]:w-[178px]' : 'w-[192px] min-[840px]:w-[238px]'"
           :style="{
             '--seg-count': Math.max(1, state.layers.length),
             '--seg-index': Math.min(state.activeLayer, Math.max(0, state.layers.length - 1)),
@@ -568,15 +576,18 @@ const activeSlotLegend = computed(() => {
           </button>
         </div>
 
-        <div class="flex min-w-0 items-center gap-1.5">
-          <MacSelect
-            test-id="studio-preset-select"
-            size="xs"
-            aria-label="键位预设方案"
-            :model-value="activePresetId"
-            :options="presetSelectOptions"
-            @update:model-value="onPresetSelectChange"
-          />
+        <div class="flex min-w-0 items-center gap-1">
+          <div class="max-w-[132px] min-[840px]:max-w-[152px]">
+            <MacSelect
+              test-id="studio-preset-select"
+              size="xs"
+              full-width
+              aria-label="键位预设方案"
+              :model-value="activePresetId"
+              :options="presetSelectOptions"
+              @update:model-value="onPresetSelectChange"
+            />
+          </div>
           <span
             v-if="state.pttActive"
             data-testid="ptt-active-badge"
@@ -594,6 +605,14 @@ const activeSlotLegend = computed(() => {
             @click="focusLayerSwitchSlot"
           >
             {{ layerSwitchHint.label }}
+          </button>
+          <button
+            type="button"
+            data-testid="studio-save-preset-btn"
+            class="ui-btn-ghost"
+            @click="emit('openSavePreset')"
+          >
+            保存方案
           </button>
           <button
             type="button"

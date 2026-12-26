@@ -16,6 +16,11 @@ func TestK3ModeSwitchWorkflowPresetClampingAndFocusToggle(t *testing.T) {
 	eng, mgr, mock := setupTestEngine(t)
 	mock.Running["com.google.Chrome"] = true
 
+	// Apply k3_mode_switch preset explicitly (classic_three_layer remains default).
+	if err := eng.ApplyKeymapPreset(config.PresetK3ModeSwitch); err != nil {
+		t.Fatalf("ApplyKeymapPreset(k3_mode_switch): %v", err)
+	}
+
 	// 1. Knob press fires focus toggle-back: Chrome -> Antigravity -> back to Chrome!
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
 	showEntry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureShortPress})

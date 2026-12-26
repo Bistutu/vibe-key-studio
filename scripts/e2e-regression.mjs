@@ -894,19 +894,13 @@ async function main() {
     const layerSwitchHint = await driver.innerText("layer-switch-hint");
     assert.match(
       layerSwitchHint,
-      /按 K3 切模式/,
-      `expected layer-switch-hint to show 按 K3 切模式, got: ${layerSwitchHint}`
+      /长按旋钮切模式/,
+      `expected layer-switch-hint to show 长按旋钮切模式 on classic default, got: ${layerSwitchHint}`
     );
     const defaultBackendState = await getBackendState();
-    assert.equal(defaultBackendState.keymapPreset, "k3_mode_switch", "default preset must be k3_mode_switch");
-    assert.equal((defaultBackendState.layers || []).length, 3, "default k3_mode_switch preset must have 3 layers");
-    assert.deepEqual(
-      (defaultBackendState.layers || []).map((l) => l.name.replace(/^Layer\s*\d+\s*[:：]\s*/i, "")),
-      ["对话滚动", "会话切换", "应用切换"],
-      "default preset layer names must be 对话滚动 / 会话切换 / 应用切换"
-    );
-    assert.equal(defaultBackendState.layers?.[0]?.keys?.[1]?.double, "smart_cancel", "default K2 double must be smart_cancel");
-    assert.equal(defaultBackendState.layers?.[0]?.keys?.[2]?.short, "next_layer", "default K3 short must be next_layer");
+    assert.equal(defaultBackendState.keymapPreset, "classic_three_layer", "default preset must remain classic_three_layer");
+    assert.equal((defaultBackendState.layers || []).length, 3, "default classic_three_layer preset must have 3 layers");
+    assert.equal((defaultBackendState.keymapPresets || []).filter((p) => p.builtin).length, 6, "backend must expose 6 built-in presets");
     if (screenshotDir) {
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "device-studio-dark.png"));
@@ -914,10 +908,6 @@ async function main() {
 
     const key2Initial = await driver.innerText("deck-key-2-label");
     assert.match(key2Initial, /发送消息/, `expected Key 2 (deck-key-2-label) to show 发送消息 while idle, got: ${key2Initial}`);
-    const key2DoubleInitial = await driver.innerText("deck-key-2-double");
-    assert.match(key2DoubleInitial, /双击取消/, `expected Key 2 double hint to show 双击取消 while idle, got: ${key2DoubleInitial}`);
-    const key3Initial = await driver.innerText("deck-key-3-label");
-    assert.match(key3Initial, /切换模式/, `expected Key 3 (deck-key-3-label) to show 切换模式, got: ${key3Initial}`);
 
     const hookRes = await fetch(`${hookUrl}/v1/hook/antigravity`, {
       method: "POST",
@@ -929,11 +919,11 @@ async function main() {
     await driver.waitExpr(
       '(document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent || "").includes("批准操作")'
     );
-    const key2DoubleApproval = await driver.innerText("deck-key-2-double");
+    const key3Approval = await driver.innerText("deck-key-3-label");
     assert.match(
-      key2DoubleApproval,
-      /双击拒绝/,
-      `expected Key 2 double hint (deck-key-2-double) to show 双击拒绝 on PermissionRequest, got: ${key2DoubleApproval}`
+      key3Approval,
+      /拒绝操作/,
+      `expected Key 3 (deck-key-3-label) to show 拒绝操作 on PermissionRequest in classic default, got: ${key3Approval}`
     );
 
     const beforePreviewCount = ((await getBackendState()).activities || []).length;
@@ -1017,26 +1007,23 @@ async function main() {
     await driver.pointerUp("inspector-test-ptt-hold");
     await driver.waitHiddenOrDetached("topbar-ptt-badge");
 
-    // 6. Layer switching (`layer-tab-0..2`) & real Key 2 mutation + Reset Default Layer assertion.
+    // 6. Layer switching (`layer-tab-0..2`) on classic default & real Key 2 mutation + Reset Default Layer assertion.
     await driver.click("layer-tab-1");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("上下会话")'
+      '(document.querySelector(\'[data-testid="deck-key-1-label"]\')?.textContent || "").includes("Antigravity")'
     );
     await driver.click("layer-tab-2");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("切应用")'
+      '(document.querySelector(\'[data-testid="deck-key-1-label"]\')?.textContent || "").includes("侧边栏")'
     );
     await driver.click("layer-tab-0");
-    await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("滚屏")'
-    );
     await driver.waitExpr(
       '(document.querySelector(\'[data-testid="deck-key-2-label"]\')?.textContent || "").includes("发送消息")'
     );
 
-    // Select Key 2, verify default K2 double=smart_cancel, mutate via MacSelect,
+    // Select Key 2, verify classic default double=none, mutate via MacSelect,
     // verify unified 按一次/按两次/长按 copy, `deck-key-2-double` callout + `studio-last-event`,
-    // then reset layer back to default smart_confirm + smart_cancel!
+    // then reset layer back to classic default!
     await driver.click("deck-key-2");
     await driver.waitVisible("studio-last-event");
     await driver.waitVisible("key-double-select");
@@ -1046,7 +1033,7 @@ async function main() {
       "Key 2 inspector must display unified 按一次 / 按两次 / 长按 labels"
     );
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "smart_cancel"'
+      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
     await driver.selectMacOption("key-double-select", "new_chat");
     await driver.waitExpr(
@@ -1081,25 +1068,26 @@ async function main() {
       'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
     );
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "smart_cancel"'
+      'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
 
-    // 7. Recipes Preset Switching (`k3_mode_switch` <-> `k3_dual_mode`) & Stats views.
+    // 7. Recipes 6-Preset Library + K3 Mode-Switch / Review / Dual-Mode + Custom Preset Save/Export/Delete/Import.
     await driver.click("nav-recipes");
     await driver.waitVisible("recipes-view");
     await driver.waitVisible("recipes-presets-group");
+    for (const presetId of [
+      "classic_three_layer",
+      "k3_mode_switch",
+      "k3_dual_mode",
+      "vibe_coding_review",
+      "voice_dictation_first",
+      "multi_agent_commander",
+    ]) {
+      await driver.waitVisible(`preset-row-${presetId}`);
+    }
     await driver.waitVisible("recipes-switch-hint");
     await driver.waitVisible("recipe-layer-0");
-    await driver.waitVisible("recipe-layer-1");
-    await driver.waitVisible("recipe-layer-2");
     await driver.waitVisible("recipes-smart-scenarios");
-    const recipesSwitchHint = await driver.innerText("recipes-switch-hint");
-    assert.match(recipesSwitchHint, /按 K3 切模式/, `expected recipes-switch-hint to show 按 K3 切模式, got: ${recipesSwitchHint}`);
-    const recipesSmartText = await driver.innerText("recipes-smart-scenarios");
-    assert.ok(
-      recipesSmartText.includes("K2 单击批准 · 双击拒绝") && recipesSmartText.includes("K2 单击发送 · 双击取消"),
-      `expected recipes-smart-scenarios to reflect K2 double-tap cancel, got: ${recipesSmartText}`
-    );
     const recipesText = await driver.innerText("recipes-view");
     assert.ok(
       !recipesText.includes("push_to_talk") && !recipesText.includes("approve") && !recipesText.includes("reject"),
@@ -1108,13 +1096,46 @@ async function main() {
     if (screenshotDir) {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
-      await driver.screenshot(path.join(screenshotDir, "recipes-dark.png"));
+      await driver.screenshot(path.join(screenshotDir, "recipes-6presets-dark.png"));
     }
 
-    // Switch to `k3_dual_mode` (2 layers: 对话滚动 ⇄ 会话切换), verify K3 switches to 会话切换 with next_session/prev_session,
-    // then switch back to `k3_mode_switch` and verify 3 layers restore cleanly.
-    await driver.click("preset-apply-k3_dual_mode");
-    await driver.waitHiddenOrDetached("recipe-layer-2");
+    // 7a. Switch to `k3_mode_switch` -> verify `按 K3 切模式`, K2 double=smart_cancel, K3 switches to 会话切换!
+    await driver.click("preset-apply-k3_mode_switch");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="recipes-switch-hint"]\')?.textContent || "").includes("按 K3 切模式")'
+    );
+    const k3SmartText = await driver.innerText("recipes-smart-scenarios");
+    assert.ok(
+      k3SmartText.includes("K2 单击批准 · 双击拒绝") && k3SmartText.includes("K2 单击发送 · 双击取消"),
+      `expected recipes-smart-scenarios to reflect K2 double-tap cancel, got: ${k3SmartText}`
+    );
+    const k3ModeState = await getBackendState();
+    assert.equal(k3ModeState.keymapPreset, "k3_mode_switch", "applying k3_mode_switch must update keymapPreset");
+    assert.equal((k3ModeState.layers || []).length, 3, "k3_mode_switch must have 3 layers");
+    assert.equal(k3ModeState.layers?.[0]?.keys?.[1]?.double, "smart_cancel", "k3_mode_switch K2 double must be smart_cancel");
+    assert.equal(k3ModeState.layers?.[0]?.keys?.[2]?.short, "next_layer", "k3_mode_switch K3 short must be next_layer");
+
+    await driver.click("nav-device");
+    await driver.waitVisible("device-studio-view");
+    await driver.waitVisible("studio-save-preset-btn");
+    await driver.click("deck-key-3");
+    await driver.waitVisible("inspector-test-short");
+    await driver.click("inspector-test-short");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("上下会话")'
+    );
+    const k3AfterPress = await getBackendState();
+    assert.equal(k3AfterPress.activeLayer, 1, "pressing K3 in k3_mode_switch must switch activeLayer to 1 (会话切换)");
+    assert.equal(k3AfterPress.layers?.[1]?.knob?.cw, "next_session", "会话切换 knob CW must be next_session");
+    assert.equal(k3AfterPress.layers?.[1]?.knob?.ccw, "prev_session", "会话切换 knob CCW must be prev_session");
+
+    // 7b. Switch to `vibe_coding_review` and `k3_dual_mode` -> verify 2-layer dynamic rendering cleanly!
+    await driver.selectMacOption("studio-preset-select", "vibe_coding_review");
+    await driver.waitHiddenOrDetached("layer-tab-2");
+    assert.equal((await getBackendState()).layers?.length, 2, "vibe_coding_review must have 2 layers");
+
+    await driver.selectMacOption("studio-preset-select", "k3_dual_mode");
+    await driver.waitHiddenOrDetached("layer-tab-2");
     const dualState = await getBackendState();
     assert.equal(dualState.keymapPreset, "k3_dual_mode", "applying k3_dual_mode must update keymapPreset");
     assert.equal((dualState.layers || []).length, 2, "k3_dual_mode must have exactly 2 layers");
@@ -1124,30 +1145,82 @@ async function main() {
       "k3_dual_mode layers must be 对话滚动 / 会话切换"
     );
 
-    await driver.click("nav-device");
-    await driver.waitVisible("device-studio-view");
-    assert.equal(await driver.count("layer-tab-2"), 0, "k3_dual_mode must render only 2 layer tabs");
+    // 7c. Custom Preset Lifecycle: Customize K3 Long -> Save (`我的测试方案`) -> Export JSON -> Delete -> Re-Import (`applyNow=true`)!
     await driver.click("deck-key-3");
-    await driver.waitVisible("inspector-test-short");
-    await driver.click("inspector-test-short");
+    await driver.waitVisible("keymap-long-select");
+    await driver.selectMacOption("keymap-long-select", "command_palette");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("上下会话")'
+      'document.querySelector(\'[data-testid="keymap-long-select"]\')?.getAttribute("data-value") === "command_palette"'
     );
-    const dualAfterK3 = await getBackendState();
-    assert.equal(dualAfterK3.activeLayer, 1, "pressing K3 in k3_dual_mode must switch activeLayer to 1 (会话切换)");
-    assert.equal(dualAfterK3.layers?.[1]?.knob?.cw, "next_session", "会话切换 knob CW must be next_session");
-    assert.equal(dualAfterK3.layers?.[1]?.knob?.ccw, "prev_session", "会话切换 knob CCW must be prev_session");
 
-    // Restore `k3_mode_switch` via studio preset selector and verify 3 layers return cleanly.
-    await driver.selectMacOption("studio-preset-select", "k3_mode_switch");
-    await driver.waitVisible("layer-tab-2");
-    await driver.click("layer-tab-0");
-    await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("滚屏")'
+    await driver.click("nav-recipes");
+    await driver.waitVisible("recipes-view");
+    await driver.waitVisible("recipes-custom-badge");
+    await driver.click("preset-save-current-btn");
+    await driver.waitVisible("preset-save-modal");
+    await driver.fill("preset-name-input", "我的测试方案");
+    await driver.fill("preset-desc-input", "E2E 验证自定义方案保存与导入导出");
+    await driver.click("preset-save-submit");
+    await driver.waitHiddenOrDetached("preset-save-modal");
+    await driver.waitVisible("recipes-custom-presets-group");
+
+    const afterSaveState = await getBackendState();
+    const savedCustom = (afterSaveState.keymapPresets || []).find(
+      (p) => p.name === "我的测试方案" && p.builtin === false
     );
-    const restoredThreeState = await getBackendState();
-    assert.equal(restoredThreeState.keymapPreset, "k3_mode_switch", "restoring k3_mode_switch must update keymapPreset");
-    assert.equal((restoredThreeState.layers || []).length, 3, "restored k3_mode_switch must have 3 layers");
+    assert.ok(savedCustom, "saved custom preset 我的测试方案 must appear in keymapPresets with builtin=false");
+    await driver.waitVisible(`preset-row-${savedCustom.id}`);
+
+    // Export custom preset via UI modal and read JSON payload
+    await driver.click(`preset-export-${savedCustom.id}`);
+    await driver.waitVisible("preset-export-modal");
+    const exportedPresetText = await driver.inputValue("preset-export-textarea");
+    assert.ok(
+      exportedPresetText.includes("keymote.keymap-preset/v1") && exportedPresetText.includes("我的测试方案"),
+      `exported preset JSON must include schema and name, got: ${exportedPresetText}`
+    );
+    await driver.click("preset-export-close-btn");
+    await driver.waitHiddenOrDetached("preset-export-modal");
+
+    // Delete custom preset via UI
+    await driver.click(`preset-delete-${savedCustom.id}`);
+    await driver.waitHiddenOrDetached(`preset-row-${savedCustom.id}`);
+    const afterDeleteState = await getBackendState();
+    assert.equal(
+      (afterDeleteState.keymapPresets || []).some((p) => p.id === savedCustom.id),
+      false,
+      "deleting custom preset must remove it from backend keymapPresets"
+    );
+
+    // Re-import exported JSON via UI with applyNow=true
+    await driver.click("preset-import-btn");
+    await driver.waitVisible("preset-import-modal");
+    await driver.fill("preset-import-textarea", exportedPresetText);
+    await driver.click("preset-import-submit");
+    await driver.waitHiddenOrDetached("preset-import-modal");
+    await driver.waitVisible("recipes-custom-presets-group");
+
+    const afterImportState = await getBackendState();
+    const importedCustom = (afterImportState.keymapPresets || []).find(
+      (p) => p.name === "我的测试方案" && p.builtin === false
+    );
+    assert.ok(importedCustom, "re-imported custom preset must be restored in keymapPresets");
+    assert.equal(
+      afterImportState.keymapPreset,
+      importedCustom.id,
+      "importing with applyNow=true must immediately activate the imported custom preset"
+    );
+
+    // Restore `classic_three_layer` (Layer 0) so subsequent sections run against classic default,
+    // while keeping `importedCustom` temporarily so Light screenshots showcase custom presets too!
+    await driver.click("preset-apply-classic_three_layer");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="recipes-switch-hint"]\')?.textContent || "").includes("长按旋钮切模式")'
+    );
+    if ((await driver.count("recipe-activate-0")) > 0) {
+      await driver.click("recipe-activate-0");
+      await driver.waitHiddenOrDetached("recipe-activate-0");
+    }
     await driver.click("nav-stats");
     await driver.waitVisible("stats-view");
     await driver.waitVisible("activity-feed");
@@ -1464,18 +1537,18 @@ async function main() {
     const heroH880 = await measureHomeHeroHeight();
     await driver.waitVisible("home-mode-pill");
     const initialModePill = await driver.innerText("home-mode-pill");
-    assert.match(initialModePill, /对话滚动/, `expected home-mode-pill to show 对话滚动, got: ${initialModePill}`);
+    assert.match(initialModePill, /助手/, `expected home-mode-pill to show 助手 on classic default, got: ${initialModePill}`);
     await driver.click("home-mode-pill");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="home-mode-pill"]\')?.textContent || "").includes("会话切换")'
+      '(document.querySelector(\'[data-testid="home-mode-pill"]\')?.textContent || "").includes("切换")'
     );
     await driver.click("home-mode-pill");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="home-mode-pill"]\')?.textContent || "").includes("应用切换")'
+      '(document.querySelector(\'[data-testid="home-mode-pill"]\')?.textContent || "").includes("工作区")'
     );
     await driver.click("home-mode-pill");
     await driver.waitExpr(
-      '(document.querySelector(\'[data-testid="home-mode-pill"]\')?.textContent || "").includes("对话滚动")'
+      '(document.querySelector(\'[data-testid="home-mode-pill"]\')?.textContent || "").includes("助手")'
     );
     if (screenshotDir) {
       await driver.waitHiddenOrDetached("studio-toast");
@@ -1488,22 +1561,29 @@ async function main() {
       await driver.screenshot(path.join(screenshotDir, "home-popover-light.png"));
       await driver.click("home-target-more");
       await driver.waitHiddenOrDetached("home-target-more-menu");
-      await driver.click("nav-device");
-      await driver.waitVisible("device-studio-view");
-      await driver.waitVisible("knob-double-press-select");
-      await driver.sleep(160);
-      await driver.screenshot(path.join(screenshotDir, "studio-knob-light.png"));
-      await driver.click("layer-tab-1");
-      await driver.waitExpr(
-        '(document.querySelector(\'[data-testid="deck-knob-mode-label"]\')?.textContent || "").includes("上下会话")'
-      );
-      await driver.sleep(180);
-      await driver.screenshot(path.join(screenshotDir, "studio-session-light.png"));
-      await driver.click("layer-tab-0");
+
+      // Capture Recipes 6-preset library Light + Save Modal Light
       await driver.click("nav-recipes");
       await driver.waitVisible("recipes-view");
+      await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
-      await driver.screenshot(path.join(screenshotDir, "recipes-light.png"));
+      await driver.screenshot(path.join(screenshotDir, "recipes-6presets-light.png"));
+      await driver.click("preset-save-current-btn");
+      await driver.waitVisible("preset-save-modal");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "preset-save-modal-light.png"));
+      await driver.evalExpr('window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+      await driver.waitHiddenOrDetached("preset-save-modal");
+
+      // Capture Device Studio Light with custom preset selector visible + K3 mode switch
+      await driver.click("nav-device");
+      await driver.waitVisible("device-studio-view");
+      await driver.waitVisible("studio-preset-select");
+      await driver.click("studio-preset-select");
+      await driver.sleep(180);
+      await driver.screenshot(path.join(screenshotDir, "studio-custom-preset-light.png"));
+      await driver.evalExpr('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+      await driver.sleep(120);
     }
 
     // Help popover (`?`) & QuickStart modal verification (runs in CI & local E2E).

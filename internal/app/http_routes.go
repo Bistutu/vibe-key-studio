@@ -2,6 +2,8 @@ package app
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 
 	"keymote/internal/config"
 )
@@ -61,13 +63,16 @@ func (bc *bridgeContext) registerTargetAndProfileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/profiles/delete", bc.handleDeleteProfile)
 }
 
-// registerKeymapAndInputRoutes 注册键位层管理、预设应用、输入模拟、PTT 与动作执行路由。
+// registerKeymapAndInputRoutes 注册键位层管理、预设库增删改查、输入模拟、PTT 与动作执行路由。
 func (bc *bridgeContext) registerKeymapAndInputRoutes(mux *http.ServeMux) {
-	// Step 1: 注册活动层切换、层更新、层重置与键位预设应用路由。
+	// Step 1: 注册活动层切换、层更新、层重置与键位预设库管理路由。
 	mux.HandleFunc("/api/active-layer", bc.handleSetLayer)
 	mux.HandleFunc("/api/layer", bc.handleUpdateLayer)
 	mux.HandleFunc("/api/layer/reset", bc.handleResetLayer)
 	mux.HandleFunc("/api/presets/apply", bc.handleApplyKeymapPreset)
+	mux.HandleFunc("/api/presets/save", bc.handleSaveCustomKeymapPreset)
+	mux.HandleFunc("/api/presets/import", bc.handleImportKeymapPreset)
+	mux.HandleFunc("/api/presets/", bc.handlePresetSubroute)
 
 	// Step 2: 注册按键模拟、长按模拟、PTT 设置、动作执行与状态模拟路由。
 	mux.HandleFunc("/api/trigger", bc.handleSimulateInput)
@@ -431,7 +436,7 @@ func (bc *bridgeContext) handleResetLayer(w http.ResponseWriter, r *http.Request
 	writeStateOrErr(w, st, err)
 }
 
-// handleApplyKeymapPreset 应用指定的内置键位预设方案并返回最新状态。
+// handleApplyKeymapPreset 应用指定的内置或自定义键位预设方案并返回最新状态。
 func (bc *bridgeContext) handleApplyKeymapPreset(w http.ResponseWriter, r *http.Request) {
 	// Step 1: 解码预设 ID（兼容 presetId 与 id 字段）并应用对应预设方案。
 	var req struct {
@@ -447,6 +452,69 @@ func (bc *bridgeContext) handleApplyKeymapPreset(w http.ResponseWriter, r *http.
 	}
 	st, err := bc.svc.ApplyKeymapPreset(presetID)
 	writeStateOrErr(w, st, err)
+}
+
+// handleSaveCustomKeymapPreset 创建或更新用户自定义键位预设并返回最新状态。
+func (bc *bridgeContext) handleSaveCustomKeymapPreset(w http.ResponseWriter, r *http.Request) {
+	var req SaveKeymapPresetRequest
+	if !decodeBridgeJSON(w, r, &req) {
+		return
+	}
+	st, err := bc.svc.SaveCustomKeymapPreset(req)
+	writeStateOrErr(w, st, err)
+}
+
+// handleImportKeymapPreset 解析并导入外部键位预设 JSON（可选立即应用）并返回最新状态。
+func (bc *bridgeContext) handleImportKeymapPreset(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 解码导入 JSON 字符串与是否立即应用标志。
+	var req struct {
+		JSON     string `json:"json"`
+		ApplyNow bool   `json:"applyNow"`
+	}
+	if !decodeBridgeJSON(w, r, &req) {
+		return
+	}
+	st, err := bc.svc.ImportKeymapPresetJSON(req.JSON, req.ApplyNow)
+	writeStateOrErr(w, st, err)
+}
+
+// handlePresetSubroute 分发 DELETE /api/presets/{id} 与 GET /api/presets/{id}/export 路径参数请求。
+func (bc *bridgeContext) handlePresetSubroute(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 剥离 /api/presets/ 前缀并解析预设 ID 及可选子动作。
+	rest := strings.TrimPrefix(r.URL.Path, "/api/presets/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "missing preset id"})
+		return
+	}
+	rawID, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid preset id encoding"})
+		return
+	}
+
+	// Step 2: 根据路径段数分派至导出 JSON 或删除自定义预设处理分支。
+	if len(parts) == 2 && parts[1] == "export" {
+		if !requireBridgeMethod(w, r, http.MethodGet) {
+			return
+		}
+		raw, expErr := bc.svc.ExportKeymapPresetJSON(rawID)
+		if expErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": expErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"json": raw})
+		return
+	}
+	if len(parts) == 1 {
+		if !requireBridgeMethod(w, r, http.MethodDelete) {
+			return
+		}
+		st, delErr := bc.svc.DeleteCustomKeymapPreset(rawID)
+		writeStateOrErr(w, st, delErr)
+		return
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown preset endpoint"})
 }
 
 // handleSimulateInput 模拟硬件按键或旋钮手势输入。

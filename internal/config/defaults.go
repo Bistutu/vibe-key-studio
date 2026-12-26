@@ -17,9 +17,9 @@ func DefaultPTTConfig() PTTConfig {
 	}
 }
 
-// DefaultLayers 返回默认键位预设方案（K3 切模式：对话滚动 ⇄ 会话切换 ⇄ 应用切换）。
+// DefaultLayers 返回默认键位预设方案（经典三层：活跃 Agent / 应用与会话切换 / 工作区效率）。
 func DefaultLayers() []LayerConfig {
-	return k3ModeSwitchLayers()
+	return classicThreeLayerLayers()
 }
 
 // DefaultConfig 返回填充了全部安全默认值的完整 AppConfig 实例。
@@ -37,7 +37,7 @@ func DefaultConfig() *AppConfig {
 		AutoJumpOnKey:       false,
 		LockedTarget:        "antigravity",
 		ActiveLayer:         0,
-		KeymapPreset:        PresetK3ModeSwitch,
+		KeymapPreset:        DefaultKeymapPresetID,
 		HookPort:            DefaultHookPort,
 		LaunchAtLogin:       false,
 		Device: DevicePrefs{

@@ -91,6 +91,14 @@ type LayerView struct {
 	Knob     KnobView      `json:"knob"`
 }
 
+// SaveKeymapPresetRequest 承载前端创建或更新自定义键位预设的提交参数（layers 为空时默认保存当前实时键位）。
+type SaveKeymapPresetRequest struct {
+	ID          string      `json:"id,omitempty"`
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Layers      []LayerView `json:"layers,omitempty"`
+}
+
 // TargetView 描述内置或自定义 AI 目标应用的运行状态、开关与快捷键快照。
 type TargetView struct {
 	ID                string                       `json:"id"`

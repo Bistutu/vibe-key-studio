@@ -136,6 +136,7 @@ func (s *StudioService) ImportConfig(rawJSON string) (StudioState, error) {
 	// Step 3: 同步主题、窗口材质、隐藏 Dock、传输模式与手势窗口，无需重启即可全部生效。
 	s.applyImportedRuntimeSideEffects(imported, prevMode, themeFn, styleFn, hideFn)
 	s.invalidateHookCache()
+	s.invalidateCustomPresetsCache()
 	s.syncPersistedPrefsToVirtualDevice()
 	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil

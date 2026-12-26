@@ -102,33 +102,33 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 	}
 	assertLastShortcut(t, mock, []string{"opt", "return"})
 
-	// Layer 0 Key 2 double press while waiting_approval -> Reject (escape).
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+	// Layer 0 Key 3 short press while waiting_approval -> Reject (escape).
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionReject {
 		t.Fatalf("expected reject while waiting_approval, got %+v", entry)
 	}
 	assertLastShortcut(t, mock, []string{"escape"})
 
-	// Layer 0 Key 2 double press while running -> Stop (escape).
+	// Layer 0 Key 3 short press while running -> Stop (escape).
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionStop {
 		t.Fatalf("expected stop while running, got %+v", entry)
 	}
 	assertLastShortcut(t, mock, []string{"escape"})
 
-	// Layer 0 Key 2 double press while idle -> Stop (escape, NOT new_chat!).
+	// Layer 0 Key 3 short press while idle -> Stop (escape, NOT new_chat!).
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusIdle, Source: "hook"})
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionStop {
-		t.Fatalf("expected stop while idle on K2 double-tap cancel, got %+v", entry)
+		t.Fatalf("expected stop while idle on smart_cancel, got %+v", entry)
 	}
 	assertLastShortcut(t, mock, []string{"escape"})
 
-	// Layer 0 Key 2 long press -> NewChat (cmd+n).
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureLongPress})
+	// Layer 0 Key 3 long press -> NewChat (cmd+n).
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureLongPress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionNewChat {
-		t.Fatalf("expected new_chat on K2 long press, got %+v", entry)
+		t.Fatalf("expected new_chat on K3 long press, got %+v", entry)
 	}
 	assertLastShortcut(t, mock, []string{"cmd", "n"})
 
@@ -138,40 +138,36 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 		t.Fatalf("expected scroll_down, got %+v", entry)
 	}
 
-	// Layer 0 Key 3 short press -> Switch to Layer 1 (会话切换) with rotary mode summary!
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
-	if entry == nil || !entry.OK || eng.ActiveLayer() != 1 || !strings.Contains(entry.Message, "会话切换") || !strings.Contains(entry.Message, "旋转旋钮切上下会话") {
-		t.Fatalf("expected layer 1 session mode switch message, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
+	// Layer 0 Knob LongPress -> Switch to Layer 1 (App Switcher) with rotary mode summary.
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
+	if entry == nil || !entry.OK || eng.ActiveLayer() != 1 || !strings.Contains(entry.Message, "旋转旋钮切应用") {
+		t.Fatalf("expected layer 1 app switcher with rotary summary, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
 	}
 
-	// Layer 1 Knob CW / CCW -> NextSession / PrevSession.
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
-	if entry == nil || !entry.OK || entry.ActionID != targets.ActionNextSession {
-		t.Fatalf("expected next_session on Layer 1 Knob CW, got %+v", entry)
-	}
-	assertLastShortcut(t, mock, []string{"opt", "down"})
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCCW, Gesture: au05.GestureRotateCCW})
-	if entry == nil || !entry.OK || entry.ActionID != targets.ActionPrevSession {
-		t.Fatalf("expected prev_session on Layer 1 Knob CCW, got %+v", entry)
-	}
-	assertLastShortcut(t, mock, []string{"opt", "up"})
-
-	// Layer 1 Key 3 short press -> Switch to Layer 2 (应用切换).
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
-	if entry == nil || !entry.OK || eng.ActiveLayer() != 2 || !strings.Contains(entry.Message, "应用切换") {
-		t.Fatalf("expected layer 2 app mode, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
+	// Layer 1 Key 2 LongPress -> Lock target = Codex.
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureLongPress})
+	if entry == nil || !entry.OK || mgr.ActiveTargetID() != "codex" || mgr.RoutingMode() != config.RoutingLocked {
+		t.Fatalf("expected locked codex, got active=%s mode=%s entry=%+v", mgr.ActiveTargetID(), mgr.RoutingMode(), entry)
 	}
 
-	// Layer 2 Knob CW -> CycleTarget (switches and locks next enabled target).
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
-	if entry == nil || !entry.OK || entry.ActionID != targets.ActionCycleTarget || mgr.RoutingMode() != config.RoutingLocked {
-		t.Fatalf("expected cycle_target on Layer 2 Knob CW, got %+v", entry)
+	// Layer 1 Knob LongPress -> Switch to Layer 2 (Workspace).
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
+	if eng.ActiveLayer() != 2 {
+		t.Fatalf("expected layer 2, got %d", eng.ActiveLayer())
 	}
 
-	// Layer 2 Key 3 short press wraps back to Layer 0 (对话滚动).
-	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
-	if entry == nil || !entry.OK || eng.ActiveLayer() != 0 || !strings.Contains(entry.Message, "对话滚动") {
-		t.Fatalf("expected wrap to layer 0, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
+	// Layer 2 Key 1 -> Toggle Sidebar (cmd+shift+s) on locked Codex.
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.TargetID != "codex" || entry.ActionID != targets.ActionToggleSidebar {
+		t.Fatalf("Layer 2 Key1 failed: %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "shift", "s"})
+
+	// Layer 2 Knob LongPress wraps back to Layer 0.
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
+	if eng.ActiveLayer() != 0 {
+		t.Fatalf("expected wrap to layer 0, got %d", eng.ActiveLayer())
 	}
 }
 
@@ -957,8 +953,8 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 	eng.SetDoublePressSyncCallback(func(ctrl au05.ControlID, enabled bool) {
 		syncState[ctrl] = enabled
 	})
-	if !syncState[au05.ControlKnobPress] || syncState[au05.ControlKey1] || !syncState[au05.ControlKey2] || !syncState[au05.ControlKey3] {
-		t.Fatalf("expected knob/key2/key3 double-press enabled and PTT key1 disabled by default, got %+v", syncState)
+	if !syncState[au05.ControlKnobPress] || syncState[au05.ControlKey1] || syncState[au05.ControlKey2] || syncState[au05.ControlKey3] {
+		t.Fatalf("expected only knob double-press enabled by default (classic preset), got %+v", syncState)
 	}
 
 	// Layer 0 Knob DoublePress -> next_session (opt+down on Antigravity).
@@ -987,24 +983,24 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 	}
 	assertLastShortcut(t, mock, []string{"cmd", "n"})
 
-	// Layer 1 (session-mode) Knob DoublePress -> quick_switcher (cmd+k).
+	// Layer 1 (app-switcher) Knob DoublePress -> toggle_follow_mode.
 	if err := eng.SetActiveLayer(1); err != nil {
 		t.Fatalf("SetActiveLayer(1): %v", err)
 	}
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
-	if entry == nil || !entry.OK || entry.ActionID != targets.ActionQuickSwitcher {
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionToggleFollowMode {
 		t.Fatalf("Layer 1 double_press failed: %+v", entry)
 	}
-	assertLastShortcut(t, mock, []string{"cmd", "k"})
 
-	// Layer 2 (app-mode) Knob DoublePress -> toggle_follow_mode.
+	// Layer 2 (workspace) Knob DoublePress -> quick_switcher (cmd+k).
 	if err := eng.SetActiveLayer(2); err != nil {
 		t.Fatalf("SetActiveLayer(2): %v", err)
 	}
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
-	if entry == nil || !entry.OK || entry.ActionID != targets.ActionToggleFollowMode {
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionQuickSwitcher {
 		t.Fatalf("Layer 2 double_press failed: %+v", entry)
 	}
+	assertLastShortcut(t, mock, []string{"cmd", "k"})
 
 	// Disabling DoublePress ("none") on active layer syncs enabled=false and no-ops GestureDoublePress.
 	layers = eng.Layers()
@@ -1272,7 +1268,7 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 		}
 	}
 
-	// 3. Key 2 short/double while Chrome is frontmost -> Universal Foreground Fallback (Return / Escape, ZERO jump)!
+	// 3. Keys 2 & 3 while Chrome is frontmost -> Universal Foreground Fallback (Return / Escape, ZERO jump)!
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
 	mock.ResetCalls()
 	k2 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
@@ -1280,9 +1276,9 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 		t.Fatalf("expected universal foreground send in Chrome, got %+v", k2)
 	}
 	assertLastShortcut(t, mock, []string{"return"})
-	k2Dbl := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureDoublePress})
-	if k2Dbl == nil || !k2Dbl.OK || k2Dbl.TargetID != "foreground" {
-		t.Fatalf("expected universal foreground cancel in Chrome, got %+v", k2Dbl)
+	k3 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
+	if k3 == nil || !k3.OK || k3.TargetID != "foreground" {
+		t.Fatalf("expected universal foreground cancel in Chrome, got %+v", k3)
 	}
 	assertLastShortcut(t, mock, []string{"escape"})
 	for _, c := range mock.RecordedCalls() {

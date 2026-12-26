@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { BUILTIN_KEYMAP_PRESETS, createDefaultLayers, createInitialMockState, createPresetLayers } from "../src/lib/mockData.ts";
 import {
   buildSmartScenarios,
   captureShortcutFromKeyEvent,
@@ -478,5 +479,20 @@ describe("studioHelpers", () => {
       captureShortcutFromKeyEvent({ key: "a", code: "KeyA" }),
       { kind: "ignore" }
     );
+  });
+
+  it("preserves classic_three_layer default and exposes all 6 curated built-in presets", () => {
+    const initial = createInitialMockState();
+    assert.equal(initial.keymapPreset, "classic_three_layer");
+    assert.equal(BUILTIN_KEYMAP_PRESETS.length, 6);
+    assert.equal(BUILTIN_KEYMAP_PRESETS[0]?.id, "classic_three_layer");
+    assert.equal(BUILTIN_KEYMAP_PRESETS[0]?.isDefault, true);
+    assert.equal(createDefaultLayers().length, 3);
+    assert.equal(describeLayerSwitchHint(createDefaultLayers()[0]).label, "长按旋钮切模式");
+    assert.equal(describeLayerSwitchHint(createPresetLayers("k3_mode_switch")[0]).label, "按 K3 切模式");
+    assert.equal(createPresetLayers("k3_dual_mode").length, 2);
+    assert.equal(createPresetLayers("vibe_coding_review").length, 2);
+    assert.equal(createPresetLayers("voice_dictation_first").length, 2);
+    assert.equal(createPresetLayers("multi_agent_commander").length, 2);
   });
 });

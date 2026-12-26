@@ -157,17 +157,6 @@ func shortLayerDisplayName(layer config.LayerConfig, idx int) string {
 	return raw
 }
 
-// ApplyKeymapPreset 一键切换并持久化指定的内置键位预设方案，自动钳位活动层索引并同步双击检测。
-func (s *StudioService) ApplyKeymapPreset(presetID string) (StudioState, error) {
-	// Step 1: 委托动作引擎应用预设、钳位活动层并原子落盘。
-	if err := s.actionEngine.ApplyKeymapPreset(presetID); err != nil {
-		return s.GetSnapshot(), err
-	}
-	// Step 2: 立即标记脏状态并广播最新快照。
-	s.markDirtyAndBroadcast()
-	return s.GetSnapshot(), nil
-}
-
 // ResetLayer 将指定功能层恢复为出厂默认按键与旋钮映射并落盘。
 func (s *StudioService) ResetLayer(layerIndex int) (StudioState, error) {
 	if err := s.actionEngine.ResetLayer(layerIndex); err != nil {

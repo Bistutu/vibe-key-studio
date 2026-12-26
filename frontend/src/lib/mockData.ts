@@ -10,26 +10,59 @@ import type {
 
 export const BUILTIN_KEYMAP_PRESETS: KeymapPresetInfo[] = [
   {
-    id: "k3_mode_switch",
-    name: "默认 · K3 切模式",
-    description: "旋钮按压显隐切回应用，K1 按住说话，K2 单击发送/双击取消，K3 循环切换旋钮模式（滚屏 ⇄ 上下会话 ⇄ 切应用）",
-    summary: "旋钮按压切应用 · K1 语音 · K2 发送/双击取消 · K3 切旋钮模式（3档）",
+    id: "classic_three_layer",
+    name: "经典默认",
+    description: "保留原有三层经典布局（活跃 Agent / 应用与会话切换 / 工作区效率），长按旋钮切换层",
+    summary: "默认三层：活跃 Agent · 应用与会话切换 · 工作区效率",
+    category: "classic",
+    builtin: true,
     layerCount: 3,
     isDefault: true,
   },
   {
+    id: "k3_mode_switch",
+    name: "K3 切模式 · 三档",
+    description: "旋钮按压显隐切回应用，K1 按住说话，K2 单击发送/双击取消，K3 循环切换旋钮模式（对话滚动 ⇄ 会话切换 ⇄ 应用切换）",
+    summary: "旋钮切应用 · K1 语音 · K2 发送/双击取消 · K3 切旋钮模式（3档）",
+    category: "mode-switch",
+    builtin: true,
+    layerCount: 3,
+  },
+  {
     id: "k3_dual_mode",
-    name: "双模极简",
+    name: "K3 双模极简",
     description: "仅保留「对话滚动 ⇄ 会话切换」两档模式，按一下 K3 切上下会话，再按一下切回滚屏",
-    summary: "旋钮按压切应用 · K1 语音 · K2 发送/双击取消 · K3 一键切换滚屏 ⇄ 上下会话",
+    summary: "旋钮切应用 · K1 语音 · K2 发送/双击取消 · K3 一键滚屏 ⇄ 会话",
+    category: "mode-switch",
+    builtin: true,
     layerCount: 2,
   },
   {
-    id: "classic_three_layer",
-    name: "经典三层",
-    description: "保留原有三层布局（活跃 Agent / 应用与会话切换 / 工作区效率），长按旋钮切换层",
-    summary: "经典三层：活跃 Agent · 应用与会话切换 · 工作区效率",
-    layerCount: 3,
+    id: "vibe_coding_review",
+    name: "代码审查 · 审批流",
+    description: "面向高频代码审查与工具审批：K2 一键批准/双击拒绝，K3 快捷开关 Diff 与终端，旋钮可切会话",
+    summary: "K1 语音 · K2 批准/双击拒绝 · K3 Diff/双击终端 · 2档审查与面板",
+    category: "review",
+    builtin: true,
+    layerCount: 2,
+  },
+  {
+    id: "voice_dictation_first",
+    name: "语音优先 · 轻对话",
+    description: "以语音口述与连续对话为主：K1 豆包语音，K2 发送/双击取消/长按听写，K3 直接切换上下会话",
+    summary: "K1 豆包语音 · K2 发送/双击取消/长按听写 · K3 切上下会话（2档）",
+    category: "voice",
+    builtin: true,
+    layerCount: 2,
+  },
+  {
+    id: "multi_agent_commander",
+    name: "多 AI 指挥台",
+    description: "并行操控多个 AI 编程助手：默认旋转直接切换 AI 应用，一键切入滚屏阅读模式",
+    summary: "旋钮直接切 AI 应用 · K1 语音 · K2 发送/双击取消 · K3 切滚屏/双击快切",
+    category: "multi-agent",
+    builtin: true,
+    layerCount: 2,
   },
 ];
 
@@ -155,23 +188,117 @@ function createClassicThreeLayerLayers(): LayerConfig[] {
   ];
 }
 
+// 构建「代码审查 · 审批流」两档键位层（审查审批 ⇄ 面板与会话）
+function createVibeCodingReviewLayers(): LayerConfig[] {
+  // Step 1: 组装代码 Diff 审查与终端/会话面板两档图层
+  return [
+    {
+      index: 0,
+      id: "review-approval",
+      name: "审查审批",
+      subtitle: "旋转滚屏浏览改动，旋钮按压切应用、双击 Diff；K2 单击批准发送/双击拒绝取消；K3 开关 Diff/双击终端",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "批准 / 发送", mode: "tap_hold", short: "smart_confirm", double: "smart_cancel", long: "toggle_mode" },
+        { label: "Diff / 终端", mode: "tap_hold", short: "toggle_diff", double: "toggle_terminal", long: "new_chat" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "focus", doublePress: "toggle_diff", longPress: "next_layer" },
+    },
+    {
+      index: 1,
+      id: "review-workspace",
+      name: "面板与会话",
+      subtitle: "旋转切换上/下会话，旋钮按压切应用；K2 开关侧边栏；K3 切回审查审批、双击命令面板",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "侧边栏", mode: "tap_hold", short: "toggle_sidebar", double: "toggle_terminal", long: "toggle_diff" },
+        { label: "切回审查", mode: "tap_hold", short: "next_layer", double: "command_palette", long: "new_chat" },
+      ],
+      knob: { cw: "next_session", ccw: "prev_session", press: "focus", doublePress: "quick_switcher", longPress: "next_layer" },
+    },
+  ];
+}
+
+// 构建「语音优先 · 轻对话」两档键位层（语音对话 ⇄ 切换助手）
+function createVoiceDictationFirstLayers(): LayerConfig[] {
+  // Step 1: 组装突出豆包语音、听写兜底与上下会话切换的两档图层
+  return [
+    {
+      index: 0,
+      id: "voice-chat",
+      name: "语音对话",
+      subtitle: "旋转滚屏浏览回答，旋钮按压切应用、双击新建；K1 豆包语音，K2 发送/双击取消/长按系统听写，K3 切下/上会话",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "发送 / 听写", mode: "tap_hold", short: "smart_confirm", double: "smart_cancel", long: "dictation" },
+        { label: "上下会话", mode: "tap_hold", short: "next_session", double: "prev_session", long: "next_layer" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "focus", doublePress: "new_chat", longPress: "next_layer" },
+    },
+    {
+      index: 1,
+      id: "voice-switcher",
+      name: "切换助手",
+      subtitle: "旋转切换 AI 助手，旋钮按压切应用、双击跟随锁定；K1 语音，K2 发送/双击取消，K3 切回语音对话",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "发送 / 确认", mode: "tap_hold", short: "smart_confirm", double: "smart_cancel", long: "dictation" },
+        { label: "切回语音", mode: "tap_hold", short: "next_layer", double: "prev_layer", long: "toggle_follow_mode" },
+      ],
+      knob: { cw: "cycle_target", ccw: "prev_target", press: "focus", doublePress: "toggle_follow_mode", longPress: "next_layer" },
+    },
+  ];
+}
+
+// 构建「多 AI 指挥台」两档键位层（多助手调度 ⇄ 对话滚屏）
+function createMultiAgentCommanderLayers(): LayerConfig[] {
+  // Step 1: 组装默认旋转切 AI 应用、按 K3 一键切入对话滚屏的两档图层
+  return [
+    {
+      index: 0,
+      id: "agent-dispatch",
+      name: "多助手调度",
+      subtitle: "旋转直接切换 AI 应用，旋钮按压切应用、双击跟随锁定；K2 单击发送批准/双击取消拒绝；K3 切模式/双击快切",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "发送 / 批准", mode: "tap_hold", short: "smart_confirm", double: "smart_cancel", long: "new_chat" },
+        { label: "切模式 / 快切", mode: "tap_hold", short: "next_layer", double: "quick_switcher", long: "command_palette" },
+      ],
+      knob: { cw: "cycle_target", ccw: "prev_target", press: "focus", doublePress: "toggle_follow_mode", longPress: "next_layer" },
+    },
+    {
+      index: 1,
+      id: "agent-scroll",
+      name: "对话滚屏",
+      subtitle: "旋转滚屏浏览当前助手对话，旋钮按压切应用、双击下个会话；K3 切回多助手调度",
+      keys: [
+        { label: "按住说话 (豆包)", mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation" },
+        { label: "发送 / 确认", mode: "tap_hold", short: "smart_confirm", double: "smart_cancel", long: "new_chat" },
+        { label: "切回调度", mode: "tap_hold", short: "next_layer", double: "prev_layer", long: "new_chat" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "focus", doublePress: "next_session", longPress: "next_layer" },
+    },
+  ];
+}
+
 // 按内置预设标识符生成对应的键位层配置切片
 export function createPresetLayers(presetId: string): LayerConfig[] {
-  // Step 1: 按预设 ID 分发至双模、经典三层或默认 K3 切模式三档
+  // Step 1: 按 6 套内置预设 ID 分发对应图层构建器，未知标识回退经典默认
+  if (presetId === "k3_mode_switch") return createK3ModeSwitchLayers();
   if (presetId === "k3_dual_mode") {
     const dual = createK3ModeSwitchLayers().slice(0, 2);
     dual[1].subtitle = "旋转旋钮切换上/下会话；再按一下 K3 回到对话滚动，K1 语音，K2 单击发送 / 双击取消";
     return dual;
   }
-  if (presetId === "classic_three_layer") {
-    return createClassicThreeLayerLayers();
-  }
-  return createK3ModeSwitchLayers();
+  if (presetId === "vibe_coding_review") return createVibeCodingReviewLayers();
+  if (presetId === "voice_dictation_first") return createVoiceDictationFirstLayers();
+  if (presetId === "multi_agent_commander") return createMultiAgentCommanderLayers();
+  return createClassicThreeLayerLayers();
 }
 
-// 创建默认 3 层 AU05 按键与旋钮配置（默认采用 K3 切模式方案）
+// 创建默认 3 层 AU05 按键与旋钮配置（保留原经典三层默认）
 export function createDefaultLayers(): LayerConfig[] {
-  return createK3ModeSwitchLayers();
+  return createClassicThreeLayerLayers();
 }
 
 // 构建 Antigravity 与 Codex 两个主力 Agent 的模拟配置
@@ -644,7 +771,7 @@ export function createInitialMockState(): StudioState {
     frontmostBundleId: "com.google.antigravity",
     frontmostAppName: "Antigravity",
     activeLayer: 0,
-    keymapPreset: "k3_mode_switch",
+    keymapPreset: "classic_three_layer",
     keymapPresets: BUILTIN_KEYMAP_PRESETS,
     hookServerUrl: "http://127.0.0.1:17865",
     hookServerRunning: true,

@@ -54,7 +54,6 @@ let wheelTimer: ReturnType<typeof setTimeout> | null = null;
 const statusMeta = computed(() => getStatusMeta(props.activeStatus));
 const isK3ModeSwitch = computed(() => {
   const k3Short = props.layer?.keys?.[2]?.short;
-  if (!k3Short) return true;
   return k3Short === "next_layer" || k3Short === "prev_layer";
 });
 const ledShouldBreathe = computed(

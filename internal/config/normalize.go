@@ -107,12 +107,18 @@ func normalizeLayers(layers []LayerConfig) []LayerConfig {
 		layers = DefaultLayers()
 	}
 	defaultDoublePress := map[string]string{
-		"scroll-mode":  "next_session",
-		"session-mode": "quick_switcher",
-		"app-mode":     "toggle_follow_mode",
-		"active-agent": "next_session",
-		"app-switcher": "toggle_follow_mode",
-		"workspace":    "quick_switcher",
+		"scroll-mode":      "next_session",
+		"session-mode":     "quick_switcher",
+		"app-mode":         "toggle_follow_mode",
+		"active-agent":     "next_session",
+		"app-switcher":     "toggle_follow_mode",
+		"workspace":        "quick_switcher",
+		"review-approval":  "toggle_diff",
+		"review-workspace": "quick_switcher",
+		"voice-chat":       "new_chat",
+		"voice-switcher":   "toggle_follow_mode",
+		"agent-dispatch":   "toggle_follow_mode",
+		"agent-scroll":     "next_session",
 	}
 
 	// Step 2: 逐层补齐 3 个物理按键槽位与旋钮双击默认项。

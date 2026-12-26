@@ -691,11 +691,11 @@ func TestStudioServiceSetTargetEnabledAndHTTPBridge(t *testing.T) {
 func TestStudioService_KnobDoublePressAndRotaryCoalescing(t *testing.T) {
 	svc, mockExec := newTestStudioService(t)
 
-	// 1. Snapshot exposes default Knob.DoublePress across all 3 layers.
+	// 1. Snapshot exposes default classic Knob.DoublePress across all 3 layers.
 	snap := svc.GetSnapshot()
 	if snap.Layers[0].Knob.DoublePress != "next_session" ||
-		snap.Layers[1].Knob.DoublePress != "quick_switcher" ||
-		snap.Layers[2].Knob.DoublePress != "toggle_follow_mode" {
+		snap.Layers[1].Knob.DoublePress != "toggle_follow_mode" ||
+		snap.Layers[2].Knob.DoublePress != "quick_switcher" {
 		t.Fatalf("unexpected default Knob.DoublePress values: %+v %+v %+v",
 			snap.Layers[0].Knob, snap.Layers[1].Knob, snap.Layers[2].Knob)
 	}
@@ -768,10 +768,10 @@ func TestStudioService_PersonalizationKeyDoubleGestureFeelAndShortcutOverrides(t
 	svc, mockExec := newTestStudioService(t)
 	handler := NewHTTPBridgeHandler(svc)
 
-	// 1. Key 2 double-press defaults to smart_cancel and can be customized via UpdateLayerKeymap + SimulateInput("double_press").
+	// 1. Key 2 double-press defaults to "none" in classic preset and can be customized via UpdateLayerKeymap + SimulateInput("double_press").
 	snap := svc.GetSnapshot()
-	if snap.Layers[0].Keys[1].Double != "smart_cancel" {
-		t.Fatalf("expected default Key 2 Double=\"smart_cancel\", got %q", snap.Layers[0].Keys[1].Double)
+	if snap.Layers[0].Keys[1].Double != "none" {
+		t.Fatalf("expected default Key 2 Double=\"none\", got %q", snap.Layers[0].Keys[1].Double)
 	}
 	layer0 := snap.Layers[0]
 	layer0.Keys[1].Double = "new_chat"
@@ -1273,17 +1273,17 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 		t.Fatalf("UpdateLayerKeymap(layer1): %v", err)
 	}
 
-	// 1. Hardware next_layer (K3 ShortPress on Layer 0) -> switches to Layer 1, re-syncs all 4 DoublePress slots, emits HUD!
-	st, err := svc.SimulateInput(int(au05.ControlKey3), "short_press")
+	// 1. Hardware next_layer (Knob LongPress on Layer 0) -> switches to Layer 1, re-syncs all 4 DoublePress slots, emits HUD!
+	st, err := svc.SimulateInput(int(au05.ControlKnobPress), "long_press")
 	if err != nil {
-		t.Fatalf("SimulateInput key3 short_press: %v", err)
+		t.Fatalf("SimulateInput knob long_press: %v", err)
 	}
 	if st.ActiveLayer != 1 {
 		t.Fatalf("expected ActiveLayer=1 after hardware next_layer, got %d", st.ActiveLayer)
 	}
 	huds := popHUD()
-	if len(huds) != 1 || huds[0] != "已切换：会话切换（旋转旋钮切上下会话 · 2/3）" {
-		t.Fatalf("expected hardware next_layer HUD \"已切换：会话切换（旋转旋钮切上下会话 · 2/3）\", got %v", huds)
+	if len(huds) != 1 || huds[0] != "已切换：切换（旋转旋钮切应用 · 2/3）" {
+		t.Fatalf("expected hardware next_layer HUD \"已切换：切换（旋转旋钮切应用 · 2/3）\", got %v", huds)
 	}
 
 	// 2. Drive real physical double-taps (Down/Up x2 through VirtualTransport + GestureRecognizer) on ALL 4 controls!
@@ -1319,23 +1319,16 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 		t.Fatalf("SetLayer(2): %v", err)
 	}
 	huds = popHUD()
-	if len(huds) != 1 || huds[0] != "已切换：应用切换（旋转旋钮切应用 · 3/3）" {
-		t.Fatalf("expected UI SetLayer(2) HUD \"已切换：应用切换（旋转旋钮切应用 · 3/3）\", got %v", huds)
+	if len(huds) != 1 || huds[0] != "已切换：工作区（旋转旋钮滚屏 · 3/3）" {
+		t.Fatalf("expected UI SetLayer(2) HUD \"已切换：工作区（旋转旋钮滚屏 · 3/3）\", got %v", huds)
 	}
 
 	if _, err := svc.SetLayer(0); err != nil {
 		t.Fatalf("SetLayer(0): %v", err)
 	}
 	huds = popHUD()
-	if len(huds) != 1 || huds[0] != "已切换：对话滚动（旋转旋钮滚屏 · 1/3）" {
-		t.Fatalf("expected UI SetLayer(0) HUD \"已切换：对话滚动（旋转旋钮滚屏 · 1/3）\", got %v", huds)
-	}
-
-	// Verify disabling Key 2 DoublePress on Layer 0 re-syncs to disabled (single tap fires immediately <200ms).
-	layer0 := svc.GetSnapshot().Layers[0]
-	layer0.Keys[1].Double = "none"
-	if _, err := svc.UpdateLayerKeymap(layer0); err != nil {
-		t.Fatalf("UpdateLayerKeymap(layer0 disable key2 double): %v", err)
+	if len(huds) != 1 || huds[0] != "已切换：助手（旋转旋钮滚屏 · 1/3）" {
+		t.Fatalf("expected UI SetLayer(0) HUD \"已切换：助手（旋转旋钮滚屏 · 1/3）\", got %v", huds)
 	}
 	svc.ClearActivities()
 	svc.au05Mgr.SimulateDown(au05.ControlKey2)
