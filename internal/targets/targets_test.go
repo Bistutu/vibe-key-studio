@@ -1271,3 +1271,61 @@ func TestBuiltinShortcutsPrevNextSessionAndScrollSteps(t *testing.T) {
 		t.Fatalf("expected batched scroll delta -16 (-4 * 4), got %d", scrollDelta)
 	}
 }
+
+func TestPhase2BugFixesHookAliasDisabledFrontmostAndFocusInputSkipActivate(t *testing.T) {
+	ctx := context.Background()
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	// Bug #3: /hook/<targetID> alias works identically to /v1/hook/<targetID>.
+	srv := NewHookServer(17865, mgr.UpdateStatus).WithTargetValidator(mgr.HasTarget)
+	req := httptest.NewRequest(http.MethodPost, "/hook/cursor", bytes.NewBufferString(`{"status":"waiting_approval","detail":"allow bash"}`))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /hook/cursor alias, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if st := mgr.GetStatus("cursor"); st.Status != StatusWaitingApproval || st.Source != "hook" {
+		t.Fatalf("expected waiting_approval from /hook/cursor alias, got %+v", st)
+	}
+
+	// Bug #4: IsFrontmostDisabledTarget returns (name, true) only for explicitly disabled registered targets.
+	cursorFront := macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}
+	chromeFront := macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
+	if name, disabled := mgr.IsFrontmostDisabledTarget(cursorFront); disabled || name != "" {
+		t.Fatalf("enabled Cursor must not be reported disabled, got (%q, %v)", name, disabled)
+	}
+	if err := mgr.SetTargetEnabled("cursor", false); err != nil {
+		t.Fatalf("SetTargetEnabled(cursor, false): %v", err)
+	}
+	if name, disabled := mgr.IsFrontmostDisabledTarget(cursorFront); !disabled || name != "Cursor" {
+		t.Fatalf("disabled Cursor must be detected, got (%q, %v)", name, disabled)
+	}
+	if name, disabled := mgr.IsFrontmostDisabledTarget(chromeFront); disabled || name != "" {
+		t.Fatalf("non-target Chrome must not be reported disabled, got (%q, %v)", name, disabled)
+	}
+
+	// Bug #10: ProfileAdapter ActionFocusInput honors skipActivate=true without calling ActivateApp.
+	if err := mgr.SetTargetEnabled("cursor", true); err != nil {
+		t.Fatalf("SetTargetEnabled(cursor, true): %v", err)
+	}
+	cursor, _ := mgr.Get("cursor")
+	mock.Frontmost = chromeFront
+	mock.ResetCalls()
+	if err := cursor.ExecuteAction(ctx, ActionFocusInput, map[string]any{"skipActivate": true}); err != nil {
+		t.Fatalf("ActionFocusInput with skipActivate: %v", err)
+	}
+	foundFocus := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("ActionFocusInput with skipActivate=true must NOT call ActivateApp; calls=%+v", mock.RecordedCalls())
+		}
+		if c.Method == "FocusInputBox" {
+			foundFocus = true
+		}
+	}
+	if !foundFocus {
+		t.Fatalf("expected FocusInputBox call, got %+v", mock.RecordedCalls())
+	}
+}

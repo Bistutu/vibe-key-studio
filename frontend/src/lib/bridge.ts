@@ -5,302 +5,228 @@ import {
   type CustomProfileInput as GeneratedCustomProfileInput,
   type LayerView as GeneratedLayerView,
 } from "../mygo";
-import {
-  ACTION_BY_ID,
-  getStatusMeta,
-  type ActionID,
-  type ActivityEntry,
-  type AgentStatus,
-  type ControlIndex,
-  type CustomProfileInput,
-  type GestureKind,
-  type HardwareSettings,
-  type LayerConfig,
-  type PTTConfig,
-  type RoutingMode,
-  type SelfCheckReport,
-  type StudioState,
-  type TargetSummary,
-  type ThemeMode,
-  type TransportMode,
-  type WindowStyle,
+import type {
+  ActionID,
+  AgentStatus,
+  ControlIndex,
+  CustomProfileInput,
+  GestureKind,
+  HardwareSettings,
+  LayerConfig,
+  PTTConfig,
+  RoutingMode,
+  SelfCheckReport,
+  StudioState,
+  ThemeMode,
+  TransportMode,
+  WindowStyle,
 } from "../types/studio";
-import { createDefaultLayers, createInitialMockState } from "./mockData";
-import { computeUsageStatsClient, resolveLayerPreviews } from "./studioHelpers";
+import type { BridgeMode, StudioBridge } from "./bridgeTypes";
+import { MockBridge } from "./mockBridge";
 
-export type BridgeMode = "mygo" | "http" | "mock";
-
-export interface StudioBridge {
-  readonly mode: BridgeMode;
-  getState(): Promise<StudioState>;
-  setTheme(theme: ThemeMode): Promise<StudioState>;
-  setWindowStyle(style: WindowStyle): Promise<StudioState>;
-  setHideDockOnClose(hide: boolean): Promise<StudioState>;
-  setReducedMotion(enabled: boolean): Promise<StudioState>;
-  setShowHud(enabled: boolean): Promise<StudioState>;
-  dismissOnboarding(): Promise<StudioState>;
-  setRoutingMode(mode: RoutingMode): Promise<StudioState>;
-  setAutoJumpOnKey(enabled: boolean): Promise<StudioState>;
-  setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState>;
-  setTargetActionShortcut(targetId: string, actionId: ActionID, keys: string[]): Promise<StudioState>;
-  resetTargetShortcuts(targetId: string): Promise<StudioState>;
-  setLockedTarget(targetId: string): Promise<StudioState>;
-  setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
-  setActiveLayer(layerIndex: number): Promise<StudioState>;
-  resetLayer(layerIndex: number): Promise<StudioState>;
-  updateLayer(layer: LayerConfig): Promise<StudioState>;
-  triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;
-  simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState>;
-  updatePTTConfig(ptt: PTTConfig): Promise<StudioState>;
-  executeAction(targetId: string, actionId: ActionID): Promise<StudioState>;
-  simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState>;
-  saveCustomProfile(profile: CustomProfileInput): Promise<StudioState>;
-  deleteCustomProfile(targetId: string): Promise<StudioState>;
-  installHook(targetId: string): Promise<StudioState>;
-  uninstallHook(targetId: string): Promise<StudioState>;
-  clearActivities(): Promise<StudioState>;
-  runSelfCheck(): Promise<SelfCheckReport>;
-  exportConfig(): Promise<string>;
-  importConfig(rawJson: string): Promise<StudioState>;
-  requestAccessibility(): Promise<StudioState>;
-  openSystemSettings(pane: "accessibility" | "input_monitoring"): Promise<void>;
-  setTransportMode(mode: TransportMode): Promise<StudioState>;
-  updateHardwareSettings(settings: HardwareSettings): Promise<StudioState>;
-  reconnectDevice(): Promise<StudioState>;
-  safeDisconnect(): Promise<StudioState>;
-  onStateUpdated(handler: (state: StudioState) => void): () => void;
-}
+export type { BridgeMode, StudioBridge } from "./bridgeTypes";
 
 const httpBaseUrl = (import.meta.env.VITE_BRIDGE_HTTP_URL as string | undefined)?.replace(/\/+$/, "");
 const httpBridgeToken = (import.meta.env.VITE_BRIDGE_HTTP_TOKEN as string | undefined)?.trim() || "";
 
-const CONTROL_NAMES: Record<ControlIndex, string> = {
-  0: "Key 1",
-  1: "Key 2",
-  2: "Key 3",
-  3: "Knob Press",
-  4: "Knob CW",
-  5: "Knob CCW",
-};
-
-const GESTURE_LABELS: Record<GestureKind, string> = {
-  short_press: "短按",
-  double_press: "双击",
-  long_press: "长按",
-  rotate_cw: "顺时针旋转",
-  rotate_ccw: "逆时针旋转",
-};
-
-const RESERVED_BUILTIN_IDS = new Set([
-  "antigravity",
-  "codex",
-  "claude-desktop",
-  "t3-code",
-  "claude-code",
-  "cursor",
-  "windsurf",
-  "zed",
-  "opencode",
-]);
-
-function cloneState(state: StudioState): StudioState {
-  return JSON.parse(JSON.stringify(state)) as StudioState;
-}
-
-function makeActivityId(): string {
-  return `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function normalizeProfileSlug(raw: string): string {
-  const s = raw.trim().toLowerCase();
-  let out = "";
-  let prevDash = false;
-  for (const ch of s) {
-    if ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch === "_") {
-      out += ch;
-      prevDash = false;
-    } else if (ch === "-" || ch === " " || ch === "." || ch === "/") {
-      if (out.length > 0 && !prevDash) {
-        out += "-";
-        prevDash = true;
-      }
-    }
-  }
-  return out.replace(/^-+|-+$/g, "").slice(0, 64);
-}
-
-function deterministicSlugFallback(seed: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `custom-${(hash >>> 0).toString(16).padStart(8, "0")}`;
-}
-
-/**
- * MyGoBridge calls the strongly-typed Go StudioService bindings generated by
- * `go tool mygo generate` inside the macOS WKWebView runtime.
- */
+// 原生 macOS WKWebView 运行时桥接层，直接调用 MyGo 强类型 Go RPC
 class MyGoBridge implements StudioBridge {
   readonly mode: BridgeMode = "mygo";
 
+  // 获取最新全量状态快照
   async getState(): Promise<StudioState> {
     return (await StudioService.getSnapshot()) as unknown as StudioState;
   }
 
+  // 更新应用主题模式
   async setTheme(theme: ThemeMode): Promise<StudioState> {
     return (await StudioService.setTheme(theme)) as unknown as StudioState;
   }
 
+  // 更新窗口材质样式
   async setWindowStyle(style: WindowStyle): Promise<StudioState> {
     return (await StudioService.setWindowStyle(style)) as unknown as StudioState;
   }
 
+  // 更新关闭窗口隐藏程序坞开关
   async setHideDockOnClose(hide: boolean): Promise<StudioState> {
     return (await StudioService.setHideDockOnClose(hide)) as unknown as StudioState;
   }
 
+  // 更新减少动效偏好
   async setReducedMotion(enabled: boolean): Promise<StudioState> {
     return (await StudioService.setReducedMotion(enabled)) as unknown as StudioState;
   }
 
+  // 更新切层浮层提示开关
   async setShowHud(enabled: boolean): Promise<StudioState> {
     return (await StudioService.setShowHUD(enabled)) as unknown as StudioState;
   }
 
+  // 关闭首次引导卡片
   async dismissOnboarding(): Promise<StudioState> {
     return (await StudioService.dismissOnboarding()) as unknown as StudioState;
   }
 
+  // 恢复指定层默认键位
   async resetLayer(layerIndex: number): Promise<StudioState> {
     return (await StudioService.resetLayer(layerIndex)) as unknown as StudioState;
   }
 
+  // 运行一键系统自检
   async runSelfCheck(): Promise<SelfCheckReport> {
     return (await StudioService.runSelfCheck()) as unknown as SelfCheckReport;
   }
 
+  // 导出便携 JSON 配置
   async exportConfig(): Promise<string> {
     return await StudioService.exportConfig();
   }
 
+  // 导入并应用 JSON 配置包
   async importConfig(rawJson: string): Promise<StudioState> {
     return (await StudioService.importConfig(rawJson)) as unknown as StudioState;
   }
 
+  // 切换自动跟随与锁定模式
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return (await StudioService.setRoutingMode(mode)) as unknown as StudioState;
   }
 
+  // 切换按键自动跳转目标应用开关
   async setAutoJumpOnKey(enabled: boolean): Promise<StudioState> {
     return (await StudioService.setAutoJumpOnKey(enabled)) as unknown as StudioState;
   }
 
+  // 开关单个 AI 应用生效状态
   async setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
     return (await StudioService.setTargetEnabled(targetId, enabled)) as unknown as StudioState;
   }
 
+  // 设置或恢复单条目标应用自定义快捷键
   async setTargetActionShortcut(
     targetId: string,
     actionId: ActionID,
     keys: string[]
   ): Promise<StudioState> {
-    return (await StudioService.setTargetActionShortcut(
-      targetId,
-      actionId,
-      keys
-    )) as unknown as StudioState;
+    return (await StudioService.setTargetActionShortcut(targetId, actionId, keys)) as unknown as StudioState;
   }
 
+  // 批量恢复目标应用默认快捷键
   async resetTargetShortcuts(targetId: string): Promise<StudioState> {
     return (await StudioService.resetTargetShortcuts(targetId)) as unknown as StudioState;
   }
 
+  // 仅在应用内锁定目标应用（不激活外部窗口）
   async setLockedTarget(targetId: string): Promise<StudioState> {
     return (await StudioService.setLockedTarget(targetId)) as unknown as StudioState;
   }
 
+  // 显式激活目标应用窗口并可选锁定
   async setActiveTarget(targetId: string, lock = false): Promise<StudioState> {
     return (await StudioService.focusTarget(targetId, lock)) as unknown as StudioState;
   }
 
+  // 切换当前按键层
   async setActiveLayer(layerIndex: number): Promise<StudioState> {
     return (await StudioService.setLayer(layerIndex)) as unknown as StudioState;
   }
 
+  // 保存单层按键与旋钮配置
   async updateLayer(layer: LayerConfig): Promise<StudioState> {
     return (await StudioService.updateLayerKeymap(
       layer as unknown as GeneratedLayerView
     )) as unknown as StudioState;
   }
 
+  // 触发单次模拟控件手势
   async triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState> {
     return (await StudioService.simulateInput(control, gesture)) as unknown as StudioState;
   }
 
+  // 触发模拟按住/松开按键（用于豆包 PTT 测试）
   async simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState> {
     return (await StudioService.simulateKeyHold(control, down)) as unknown as StudioState;
   }
 
+  // 更新豆包按住说话参数
   async updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
     return (await StudioService.updatePTTConfig(ptt)) as unknown as StudioState;
   }
 
+  // 直接触发指定应用的单条动作
   async executeAction(targetId: string, actionId: ActionID): Promise<StudioState> {
     return (await StudioService.triggerAction(targetId, actionId)) as unknown as StudioState;
   }
 
+  // 注入模拟 Agent 状态
   async simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState> {
     return (await StudioService.simulateStatus(targetId, status, detail ?? "")) as unknown as StudioState;
   }
 
+  // 保存自定义 AI 应用配置
   async saveCustomProfile(profile: CustomProfileInput): Promise<StudioState> {
     return (await StudioService.saveCustomProfile(
       profile as unknown as GeneratedCustomProfileInput
     )) as unknown as StudioState;
   }
 
+  // 删除自定义 AI 应用配置
   async deleteCustomProfile(targetId: string): Promise<StudioState> {
     return (await StudioService.deleteCustomProfile(targetId)) as unknown as StudioState;
   }
 
+  // 一键安装状态 Hook
   async installHook(targetId: string): Promise<StudioState> {
     return (await StudioService.installHook(targetId)) as unknown as StudioState;
   }
 
+  // 卸载状态 Hook
   async uninstallHook(targetId: string): Promise<StudioState> {
     return (await StudioService.uninstallHook(targetId)) as unknown as StudioState;
   }
 
+  // 清空近期活动日志
   async clearActivities(): Promise<StudioState> {
     return (await StudioService.clearActivities()) as unknown as StudioState;
   }
 
+  // 归零持久化使用统计计数器
+  async resetUsageStats(): Promise<StudioState> {
+    return (await StudioService.resetUsageStats()) as unknown as StudioState;
+  }
+
+  // 触发 macOS 辅助功能权限请求弹窗
   async requestAccessibility(): Promise<StudioState> {
     return (await StudioService.requestAccessibility()) as unknown as StudioState;
   }
 
+  // 打开 macOS 系统设置对应隐私面板
   async openSystemSettings(pane: "accessibility" | "input_monitoring"): Promise<void> {
     await StudioService.openSystemSettings(pane);
   }
 
+  // 切换 AU05 设备连接模式
   async setTransportMode(mode: TransportMode): Promise<StudioState> {
     return (await StudioService.setTransportMode(mode)) as unknown as StudioState;
   }
 
+  // 更新设备硬件与手势参数
   async updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
     return (await StudioService.updateDeviceSettings(settings)) as unknown as StudioState;
   }
 
+  // 重新连接 AU05 设备
   async reconnectDevice(): Promise<StudioState> {
     return (await StudioService.reconnectDevice()) as unknown as StudioState;
   }
 
+  // 安全断开 AU05 设备
   async safeDisconnect(): Promise<StudioState> {
     return (await StudioService.safeDisconnectDevice()) as unknown as StudioState;
   }
 
+  // 订阅 Go 端推送的状态快照事件
   onStateUpdated(handler: (state: StudioState) => void): () => void {
     return events.stateUpdated.on((payload) => {
       handler(payload as unknown as StudioState);
@@ -308,29 +234,32 @@ class MyGoBridge implements StudioBridge {
   }
 }
 
+// 无头测试与本地开发使用的 HTTP JSON + SSE 桥接实现
 class HttpBridge implements StudioBridge {
   readonly mode: BridgeMode = "http";
   private readonly baseUrl: string;
   private readonly token: string;
 
+  // 初始化桥接服务地址与可选 Bearer 鉴权令牌
   constructor(baseUrl: string, token = "") {
     this.baseUrl = baseUrl;
     this.token = token;
   }
 
+  // 发送统一的 JSON 请求并解析错误详情
   private async request<T>(path: string, body?: unknown): Promise<T> {
+    // Step 1: 组装请求头与 Bearer 令牌并发起 fetch 请求
     const headers: Record<string, string> = {};
-    if (body !== undefined) {
-      headers["Content-Type"] = "application/json";
-    }
-    if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
-    }
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: body === undefined ? "GET" : "POST",
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+
+    // Step 2: 失败响应提取结构化错误信息并抛出异常
     if (!res.ok) {
       let detail = "";
       try {
@@ -344,127 +273,169 @@ class HttpBridge implements StudioBridge {
           }
         }
       } catch {
-        // ignore body read error
+        // 忽略读取错误体失败
       }
       throw new Error(detail || `请求失败 (${res.status})`);
     }
-    if (res.status === 204) {
-      return undefined as T;
-    }
+
+    // Step 3: 204 无内容直接返回，其余按 JSON 解析
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }
 
+  // 获取最新全量状态快照
   getState(): Promise<StudioState> {
     return this.request<StudioState>("/api/state");
   }
+  // 更新主题模式
   setTheme(theme: ThemeMode): Promise<StudioState> {
     return this.request<StudioState>("/api/theme", { theme });
   }
+  // 更新窗口材质样式
   setWindowStyle(style: WindowStyle): Promise<StudioState> {
     return this.request<StudioState>("/api/window-style", { style });
   }
+  // 更新关闭窗口隐藏程序坞开关
   setHideDockOnClose(hide: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/hide-dock-on-close", { hide });
   }
+  // 更新减少动效偏好
   setReducedMotion(enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/reduced-motion", { enabled });
   }
+  // 更新切层浮层提示开关
   setShowHud(enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/show-hud", { enabled });
   }
+  // 关闭首次引导卡片
   dismissOnboarding(): Promise<StudioState> {
     return this.request<StudioState>("/api/onboarding/dismiss", {});
   }
+  // 恢复指定层默认键位
   resetLayer(layerIndex: number): Promise<StudioState> {
     return this.request<StudioState>("/api/layer/reset", { layerIndex });
   }
+  // 运行一键系统自检
   runSelfCheck(): Promise<SelfCheckReport> {
     return this.request<SelfCheckReport>("/api/self-check", {});
   }
+  // 导出 JSON 配置包
   async exportConfig(): Promise<string> {
     const res = await this.request<{ json: string }>("/api/config/export");
     return res.json;
   }
+  // 导入并应用 JSON 配置包
   importConfig(rawJson: string): Promise<StudioState> {
     return this.request<StudioState>("/api/config/import", { json: rawJson });
   }
+  // 切换路由模式
   setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return this.request<StudioState>("/api/routing-mode", { mode });
   }
+  // 切换按键自动跳转目标应用开关
   setAutoJumpOnKey(enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/auto-jump-on-key", { enabled });
   }
+  // 开关单个 AI 应用生效状态
   setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/target/enabled", { targetId, enabled });
   }
+  // 设置或恢复单条目标应用快捷键
   setTargetActionShortcut(targetId: string, actionId: ActionID, keys: string[]): Promise<StudioState> {
     return this.request<StudioState>("/api/target/shortcut", { targetId, actionId, keys });
   }
+  // 批量恢复目标应用默认快捷键
   resetTargetShortcuts(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/target/shortcut/reset", { targetId });
   }
+  // 仅在应用内锁定目标应用
   setLockedTarget(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/locked-target", { targetId });
   }
+  // 显式聚焦目标应用窗口
   setActiveTarget(targetId: string, lock = false): Promise<StudioState> {
     return this.request<StudioState>("/api/active-target", { targetId, lock });
   }
+  // 切换当前功能层
   setActiveLayer(layerIndex: number): Promise<StudioState> {
     return this.request<StudioState>("/api/active-layer", { layerIndex });
   }
+  // 保存单层键位配置
   updateLayer(layer: LayerConfig): Promise<StudioState> {
     return this.request<StudioState>("/api/layer", layer);
   }
+  // 触发单次模拟控件手势
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState> {
     return this.request<StudioState>("/api/trigger", { control, gesture });
   }
+  // 触发模拟按住/松开按键
   simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/key-hold", { control, down });
   }
+  // 更新豆包 PTT 配置
   updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
     return this.request<StudioState>("/api/ptt", ptt);
   }
+  // 执行指定目标单条动作
   executeAction(targetId: string, actionId: ActionID): Promise<StudioState> {
     return this.request<StudioState>("/api/execute", { targetId, actionId });
   }
+  // 注入模拟 Agent 状态
   simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState> {
     return this.request<StudioState>("/api/simulate-status", { targetId, status, detail });
   }
+  // 保存自定义 AI 应用配置
   saveCustomProfile(profile: CustomProfileInput): Promise<StudioState> {
     return this.request<StudioState>("/api/profiles", profile);
   }
+  // 删除自定义 AI 应用配置
   deleteCustomProfile(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/profiles/delete", { targetId });
   }
+  // 安装状态同步 Hook
   installHook(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/hooks/install", { targetId });
   }
+  // 卸载状态同步 Hook
   uninstallHook(targetId: string): Promise<StudioState> {
     return this.request<StudioState>("/api/hooks/uninstall", { targetId });
   }
+  // 清空近期活动日志
   clearActivities(): Promise<StudioState> {
     return this.request<StudioState>("/api/activities/clear", {});
   }
+  // 归零持久化使用统计计数器
+  resetUsageStats(): Promise<StudioState> {
+    return this.request<StudioState>("/api/stats/reset", {});
+  }
+  // 请求 macOS 辅助功能权限
   requestAccessibility(): Promise<StudioState> {
     return this.request<StudioState>("/api/permissions/accessibility", {});
   }
+  // 打开 macOS 系统设置对应面板
   async openSystemSettings(pane: "accessibility" | "input_monitoring"): Promise<void> {
     await this.request<void>("/api/permissions/open-settings", { pane });
   }
+  // 切换 AU05 连接模式
   setTransportMode(mode: TransportMode): Promise<StudioState> {
     return this.request<StudioState>("/api/device/transport", { mode });
   }
+  // 更新设备硬件与手势参数
   updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
     return this.request<StudioState>("/api/device/settings", settings);
   }
+  // 重新连接 AU05 设备
   reconnectDevice(): Promise<StudioState> {
     return this.request<StudioState>("/api/device/reconnect", {});
   }
+  // 安全断开 AU05 设备
   safeDisconnect(): Promise<StudioState> {
     return this.request<StudioState>("/api/device/disconnect", {});
   }
 
+  // 建立带指数退避重连与断线补同步的 SSE 状态订阅流
   onStateUpdated(handler: (state: StudioState) => void): () => void {
+    // Step 1: 初始化重连状态与安全清理辅助函数
     let closed = false;
     let es: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -475,7 +446,7 @@ class HttpBridge implements StudioBridge {
       try {
         handler(JSON.parse(ev.data) as StudioState);
       } catch {
-        // ignore malformed SSE event
+        // 忽略格式异常的 SSE 载荷
       }
     };
 
@@ -488,6 +459,7 @@ class HttpBridge implements StudioBridge {
       es = null;
     };
 
+    // Step 2: 定义指数退避重连与打开后补拉全量快照逻辑
     const scheduleReconnect = () => {
       if (closed || retryTimer !== null) return;
       const delay = backoffMs;
@@ -511,13 +483,7 @@ class HttpBridge implements StudioBridge {
         backoffMs = 500;
         if (needsResync) {
           needsResync = false;
-          this.getState()
-            .then((st) => {
-              if (!closed) handler(st);
-            })
-            .catch(() => {
-              // ignore transient resync error; SSE will deliver next snapshot
-            });
+          this.getState().then((st) => { if (!closed) handler(st); }).catch(() => {});
         }
       };
       source.onerror = () => {
@@ -527,717 +493,21 @@ class HttpBridge implements StudioBridge {
       };
     };
 
+    // Step 3: 立即建立连接并返回卸载清理函数
     connect();
-
     return () => {
       closed = true;
-      if (retryTimer !== null) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = null;
       cleanupSource();
     };
   }
 }
 
-/**
- * Rich deterministic MockBridge for standalone Vite development and unit testing.
- * Mirrors Go StudioService ConfigBundle format, NormalizeProfileID, context-smart
- * action resolution, layer cycling, target routing, custom profile CRUD, hook install,
- * and hardware settings mutation.
- */
-class MockBridge implements StudioBridge {
-  readonly mode: BridgeMode = "mock";
-  private state: StudioState = createInitialMockState();
-  private readonly listeners = new Set<(state: StudioState) => void>();
-
-  private emit(): StudioState {
-    this.state.revision = (this.state.revision ?? 0) + 1;
-    this.state.updatedAt = new Date().toISOString();
-    const layer = this.state.layers[this.state.activeLayer] ?? this.state.layers[0];
-    const target = this.getTarget(this.state.activeTargetId);
-    if (layer && target) {
-      this.state.keyPreviews = resolveLayerPreviews(layer, target.status, this.state.ptt, this.state.pttActive);
-    }
-    this.state.usageStats = computeUsageStatsClient(this.state.activities);
-    const snapshot = cloneState(this.state);
-    for (const listener of this.listeners) {
-      listener(snapshot);
-    }
-    return snapshot;
-  }
-
-  private pushActivity(entry: Omit<ActivityEntry, "id" | "timestamp">) {
-    const full: ActivityEntry = {
-      ...entry,
-      id: makeActivityId(),
-      timestamp: new Date().toISOString(),
-    };
-    this.state.activities = [full, ...this.state.activities].slice(0, 80);
-  }
-
-  private getTarget(targetId: string): TargetSummary {
-    return (
-      this.state.targets.find((t) => t.id === targetId) ??
-      this.state.targets.find((t) => t.id === this.state.activeTargetId) ??
-      this.state.targets[0]
-    );
-  }
-
-  private resolveAction(target: TargetSummary, actionId: ActionID): { resolved: ActionID; note: string } {
-    if (actionId === "smart_confirm") {
-      if (target.status === "waiting_approval") {
-        target.status = "running";
-        target.statusDetail = "已批准待确认操作，继续执行";
-        return { resolved: "approve", note: `智能确认 -> 批准 ${target.name} 权限请求` };
-      }
-      return { resolved: "send", note: `智能确认 -> 发送消息到 ${target.name}` };
-    }
-    if (actionId === "smart_cancel") {
-      if (target.status === "waiting_approval") {
-        target.status = "idle";
-        target.statusDetail = "已拒绝当前待确认操作";
-        return { resolved: "reject", note: `智能取消 -> 拒绝 ${target.name} 请求` };
-      }
-      if (target.status === "running") {
-        target.status = "idle";
-        target.statusDetail = "已中断当前生成";
-        return { resolved: "stop", note: `智能取消 -> 停止 ${target.name} 生成` };
-      }
-      return { resolved: "new_chat", note: `智能取消 -> 在 ${target.name} 新建会话` };
-    }
-    return {
-      resolved: actionId,
-      note: `已在 ${target.name} 执行「${ACTION_BY_ID[actionId]?.label ?? actionId}」`,
-    };
-  }
-
-  async getState(): Promise<StudioState> {
-    return cloneState(this.state);
-  }
-
-  async setTheme(theme: ThemeMode): Promise<StudioState> {
-    this.state.theme = theme;
-    return this.emit();
-  }
-
-  async setWindowStyle(style: WindowStyle): Promise<StudioState> {
-    this.state.windowStyle = style;
-    return this.emit();
-  }
-
-  async setHideDockOnClose(hide: boolean): Promise<StudioState> {
-    this.state.hideDockOnClose = hide;
-    return this.emit();
-  }
-
-  async setReducedMotion(enabled: boolean): Promise<StudioState> {
-    this.state.reducedMotion = enabled;
-    return this.emit();
-  }
-
-  async setShowHud(enabled: boolean): Promise<StudioState> {
-    this.state.showHud = enabled;
-    return this.emit();
-  }
-
-  async dismissOnboarding(): Promise<StudioState> {
-    this.state.onboardingDismissed = true;
-    return this.emit();
-  }
-
-  async resetLayer(layerIndex: number): Promise<StudioState> {
-    const defaults = createDefaultLayers();
-    if (layerIndex >= 0 && layerIndex < defaults.length && layerIndex < this.state.layers.length) {
-      this.state.layers[layerIndex] = defaults[layerIndex];
-    }
-    return this.emit();
-  }
-
-  async runSelfCheck(): Promise<SelfCheckReport> {
-    return {
-      checkedAt: new Date().toISOString(),
-      frontmostLatencyUs: 42,
-      runningLatencyUs: 180,
-      items: [
-        {
-          id: "accessibility",
-          label: "辅助功能权限",
-          status: this.state.permissions.accessibility ? "pass" : "warn",
-          detail: this.state.permissions.accessibility ? "已授权，可发送快捷键与豆包右 Option" : "尚未授权",
-        },
-        {
-          id: "doubao_ime",
-          label: "豆包语音输入法",
-          status: "pass",
-          detail: "已检测到 com.bytedance.inputmethod.doubaoime.pinyin",
-        },
-        {
-          id: "hook_server",
-          label: "状态同步服务",
-          status: this.state.hookServerRunning ? "pass" : "warn",
-          detail: this.state.hookServerUrl,
-        },
-        {
-          id: "au05_device",
-          label: "AU05 硬件连接",
-          status: this.state.device.connected ? "pass" : "warn",
-          detail: this.state.device.connectionHint || "已就绪",
-        },
-      ],
-    };
-  }
-
-  async exportConfig(): Promise<string> {
-    const customProfiles = this.state.targets
-      .filter((t) => t.kind === "custom")
-      .map((t) => ({
-        id: t.id,
-        name: t.name,
-        accentColor: t.accentColor,
-        match: {
-          bundleIds: t.bundleIds,
-          processNames: t.processNames,
-        },
-        actions: t.actions,
-      }));
-    return JSON.stringify(
-      {
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        config: {
-          version: 1,
-          theme: this.state.theme,
-          reducedMotion: this.state.reducedMotion,
-          showHud: this.state.showHud,
-          onboardingDismissed: this.state.onboardingDismissed,
-          routingMode: this.state.routingMode,
-          activeLayer: this.state.activeLayer,
-          ptt: this.state.ptt,
-          layers: this.state.layers,
-        },
-        profiles: customProfiles,
-      },
-      null,
-      2
-    );
-  }
-
-  async importConfig(rawJson: string): Promise<StudioState> {
-    const parsed = JSON.parse(rawJson) as {
-      config?: Partial<StudioState>;
-      profiles?: Array<{
-        id?: string;
-        name: string;
-        accentColor?: string;
-        match?: { bundleIds?: string[]; processNames?: string[] };
-        bundleIds?: string[];
-        processNames?: string[];
-        actions?: TargetSummary["actions"];
-      }>;
-      theme?: ThemeMode;
-      reducedMotion?: boolean;
-      showHud?: boolean;
-      onboardingDismissed?: boolean;
-      routingMode?: RoutingMode;
-      activeLayer?: number;
-      ptt?: PTTConfig;
-      layers?: LayerConfig[];
-    };
-    const cfg = parsed.config ?? parsed;
-    if (cfg.theme) this.state.theme = cfg.theme;
-    if (typeof cfg.reducedMotion === "boolean") this.state.reducedMotion = cfg.reducedMotion;
-    if (typeof cfg.showHud === "boolean") this.state.showHud = cfg.showHud;
-    if (typeof cfg.onboardingDismissed === "boolean") this.state.onboardingDismissed = cfg.onboardingDismissed;
-    if (cfg.routingMode) this.state.routingMode = cfg.routingMode;
-    if (typeof cfg.activeLayer === "number") this.state.activeLayer = cfg.activeLayer;
-    if (cfg.ptt) this.state.ptt = cfg.ptt;
-    if (Array.isArray(cfg.layers) && cfg.layers.length > 0) this.state.layers = cfg.layers;
-
-    if (Array.isArray(parsed.profiles)) {
-      this.state.targets = this.state.targets.filter((t) => t.kind === "builtin");
-      for (const p of parsed.profiles) {
-        if (!p.name) continue;
-        await this.saveCustomProfile({
-          id: p.id,
-          name: p.name,
-          accentColor: p.accentColor || "#324e78",
-          bundleIds: p.match?.bundleIds ?? p.bundleIds ?? [],
-          processNames: p.match?.processNames ?? p.processNames ?? [p.name],
-          actions: p.actions ?? {},
-        });
-      }
-    }
-    return this.emit();
-  }
-
-  async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
-    this.state.routingMode = mode;
-    const target = this.getTarget(this.state.activeTargetId);
-    this.pushActivity({
-      source: "ui",
-      control: "路由模式",
-      gesture: mode === "auto_follow" ? "自动跟随" : "锁定目标",
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: "toggle_follow_mode",
-      actionLabel: mode === "auto_follow" ? "切换为自动跟随前景应用" : `锁定目标: ${target.name}`,
-      ok: true,
-      message: mode === "auto_follow" ? "将根据当前前景 AI 应用自动切换" : `已锁定到 ${target.name}`,
-    });
-    return this.emit();
-  }
-
-  async setAutoJumpOnKey(enabled: boolean): Promise<StudioState> {
-    this.state.autoJumpOnKey = enabled;
-    return this.emit();
-  }
-
-  async setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
-    const target = this.state.targets.find((t) => t.id === targetId);
-    if (!target) return this.emit();
-    target.enabled = enabled;
-    if (!enabled && this.state.activeTargetId === target.id) {
-      const fallback =
-        this.state.targets.find((t) => t.enabled && t.running) ??
-        this.state.targets.find((t) => t.enabled);
-      if (fallback) {
-        this.state.activeTargetId = fallback.id;
-      }
-      if (this.state.routingMode === "locked") {
-        this.state.routingMode = "auto_follow";
-      }
-    }
-    return this.emit();
-  }
-
-  async setTargetActionShortcut(
-    targetId: string,
-    actionId: ActionID,
-    keys: string[]
-  ): Promise<StudioState> {
-    const target = this.state.targets.find((t) => t.id === targetId);
-    if (!target) return this.emit();
-    const cleaned = keys.map((k) => k.trim().toLowerCase()).filter(Boolean);
-    const overridden = new Set(target.overriddenActions ?? []);
-    if (cleaned.length === 0) {
-      overridden.delete(actionId);
-      const defaults = createInitialMockState().targets.find((t) => t.id === targetId);
-      if (defaults?.actions[actionId]) {
-        target.actions[actionId] = defaults.actions[actionId];
-      } else {
-        delete target.actions[actionId];
-      }
-    } else {
-      target.actions[actionId] = { type: "shortcut", keys: cleaned };
-      overridden.add(actionId);
-    }
-    target.overriddenActions = Array.from(overridden);
-    return this.emit();
-  }
-
-  async resetTargetShortcuts(targetId: string): Promise<StudioState> {
-    const target = this.state.targets.find((t) => t.id === targetId);
-    if (!target) return this.emit();
-    const defaults = createInitialMockState().targets.find((t) => t.id === targetId);
-    if (defaults) {
-      target.actions = JSON.parse(JSON.stringify(defaults.actions));
-    }
-    target.overriddenActions = [];
-    return this.emit();
-  }
-
-  async setLockedTarget(targetId: string): Promise<StudioState> {
-    const target = this.getTarget(targetId);
-    this.state.activeTargetId = target.id;
-    this.state.routingMode = "locked";
-    this.pushActivity({
-      source: "ui",
-      control: "路由模式",
-      gesture: "锁定",
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: "lock_target",
-      actionLabel: `锁定目标: ${target.name}`,
-      ok: true,
-      message: `已锁定控制目标到 ${target.name}`,
-    });
-    return this.emit();
-  }
-
-  async setActiveTarget(targetId: string, lock = false): Promise<StudioState> {
-    const target = this.getTarget(targetId);
-    this.state.activeTargetId = target.id;
-    if (lock) {
-      this.state.routingMode = "locked";
-    }
-    target.running = true;
-    if (target.status === "offline") {
-      target.status = "idle";
-      target.statusDetail = "已激活窗口";
-    }
-    this.pushActivity({
-      source: "ui",
-      control: "目标选择",
-      gesture: lock ? "锁定" : "聚焦",
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: "focus",
-      actionLabel: lock ? `锁定目标: ${target.name}` : `聚焦 ${target.name}`,
-      ok: true,
-      message: `当前控制目标已切换为 ${target.name}`,
-    });
-    return this.emit();
-  }
-
-  async setActiveLayer(layerIndex: number): Promise<StudioState> {
-    const clamped = ((layerIndex % this.state.layers.length) + this.state.layers.length) % this.state.layers.length;
-    this.state.activeLayer = clamped;
-    return this.emit();
-  }
-
-  async updateLayer(layer: LayerConfig): Promise<StudioState> {
-    const idx = this.state.layers.findIndex((item) => item.index === layer.index);
-    if (idx >= 0) {
-      this.state.layers[idx] = JSON.parse(JSON.stringify(layer)) as LayerConfig;
-    }
-    return this.emit();
-  }
-
-  async triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState> {
-    const layer = this.state.layers[this.state.activeLayer] ?? this.state.layers[0];
-    let actionId: ActionID = "focus";
-    let targetOverride: string | undefined;
-
-    if (control === 0 || control === 1 || control === 2) {
-      const slot = layer.keys[control];
-      if (gesture === "double_press") {
-        const dp = slot.double;
-        if (!dp || dp === "none") return this.emit();
-        actionId = dp;
-        targetOverride = slot.doubleTarget || slot.targetOverride;
-      } else {
-        actionId = gesture === "long_press" ? slot.long : slot.short;
-        targetOverride = slot.targetOverride;
-      }
-    } else if (control === 3) {
-      if (gesture === "double_press") {
-        const dp = layer.knob.doublePress;
-        if (!dp || dp === "none") {
-          return this.emit();
-        }
-        actionId = dp;
-      } else {
-        actionId = gesture === "long_press" ? layer.knob.longPress : layer.knob.press;
-      }
-    } else if (control === 4) {
-      actionId = layer.knob.cw;
-    } else if (control === 5) {
-      actionId = layer.knob.ccw;
-    }
-
-    if (actionId === "next_layer") {
-      this.state.activeLayer = (this.state.activeLayer + 1) % this.state.layers.length;
-      const nextLayer = this.state.layers[this.state.activeLayer];
-      const activeTarget = this.getTarget(this.state.activeTargetId);
-      this.pushActivity({
-        source: "simulator",
-        control: CONTROL_NAMES[control],
-        gesture: GESTURE_LABELS[gesture],
-        layerIndex: this.state.activeLayer,
-        targetId: activeTarget.id,
-        targetName: activeTarget.name,
-        actionId: "next_layer",
-        actionLabel: `切换到 ${nextLayer.name}`,
-        ok: true,
-        message: nextLayer.subtitle,
-      });
-      return this.emit();
-    }
-
-    if (actionId === "prev_layer") {
-      this.state.activeLayer = (this.state.activeLayer - 1 + this.state.layers.length) % this.state.layers.length;
-      return this.emit();
-    }
-
-    if (actionId === "toggle_follow_mode") {
-      return this.setRoutingMode(this.state.routingMode === "auto_follow" ? "locked" : "auto_follow");
-    }
-
-    if (actionId === "cycle_target") {
-      const currentIdx = this.state.targets.findIndex((t) => t.id === this.state.activeTargetId);
-      const nextTarget = this.state.targets[(currentIdx + 1) % this.state.targets.length];
-      return this.setActiveTarget(nextTarget.id, this.state.routingMode === "locked");
-    }
-
-    if (actionId === "prev_target") {
-      const currentIdx = this.state.targets.findIndex((t) => t.id === this.state.activeTargetId);
-      const prevIdx = (currentIdx - 1 + this.state.targets.length) % this.state.targets.length;
-      return this.setActiveTarget(this.state.targets[prevIdx].id, this.state.routingMode === "locked");
-    }
-
-    if (actionId === "lock_target") {
-      const target = this.getTarget(targetOverride ?? this.state.activeTargetId);
-      return this.setActiveTarget(target.id, true);
-    }
-
-    const target = this.getTarget(targetOverride ?? this.state.activeTargetId);
-    if (targetOverride) {
-      this.state.activeTargetId = target.id;
-    }
-    const { resolved, note } = this.resolveAction(target, actionId);
-    this.pushActivity({
-      source: "simulator",
-      control: CONTROL_NAMES[control],
-      gesture: GESTURE_LABELS[gesture],
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: resolved,
-      actionLabel: ACTION_BY_ID[resolved]?.label ?? resolved,
-      ok: true,
-      message: note,
-    });
-    return this.emit();
-  }
-
-  async simulateKeyHold(control: ControlIndex, down: boolean): Promise<StudioState> {
-    const target = this.getTarget(this.state.activeTargetId);
-    const triggers = this.state.ptt.triggerKeys.join("+") || "right_opt";
-    this.state.pttActive = down;
-    this.pushActivity({
-      source: "simulator",
-      control: CONTROL_NAMES[control],
-      gesture: down ? "ptt_start" : "ptt_stop",
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: "push_to_talk",
-      actionLabel: down ? "按住说话开始" : "按住说话结束",
-      ok: true,
-      message: down
-        ? `已按住 ${triggers} (${this.state.ptt.autoFocusInput ? "自动聚焦输入框" : "直接触发"})`
-        : `已松开 ${triggers}${this.state.ptt.autoSendOnRelease ? " 并自动回车发送" : ""}`,
-    });
-    return this.emit();
-  }
-
-  async updatePTTConfig(ptt: PTTConfig): Promise<StudioState> {
-    this.state.ptt = {
-      ...ptt,
-      triggerKeys: ptt.triggerKeys.length > 0 ? [...ptt.triggerKeys] : ["right_opt"],
-    };
-    return this.emit();
-  }
-
-  async executeAction(targetId: string, actionId: ActionID): Promise<StudioState> {
-    const target = this.getTarget(targetId);
-    const { resolved, note } = this.resolveAction(target, actionId);
-    this.pushActivity({
-      source: "ui",
-      control: "快捷测试",
-      gesture: "点击",
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: resolved,
-      actionLabel: ACTION_BY_ID[resolved]?.label ?? resolved,
-      ok: true,
-      message: note,
-    });
-    return this.emit();
-  }
-
-  async simulateStatus(targetId: string, status: AgentStatus, detail?: string): Promise<StudioState> {
-    const target = this.getTarget(targetId);
-    const meta = getStatusMeta(status);
-    target.status = status;
-    target.running = status !== "offline";
-    target.statusSource = "hook";
-    target.statusDetail = detail || `模拟状态: ${meta.label}`;
-    target.updatedAt = new Date().toISOString();
-
-    const hook = this.state.hooks.find((h) => h.targetId === target.id);
-    if (hook) {
-      hook.lastEventAt = target.updatedAt;
-    }
-
-    this.pushActivity({
-      source: "hook",
-      control: "Hook",
-      gesture: status,
-      layerIndex: this.state.activeLayer,
-      targetId: target.id,
-      targetName: target.name,
-      actionId: "custom",
-      actionLabel: `状态变更 -> ${meta.label}`,
-      ok: status !== "error",
-      message: target.statusDetail,
-    });
-    return this.emit();
-  }
-
-  async saveCustomProfile(profile: CustomProfileInput): Promise<StudioState> {
-    const explicitId = profile.id?.trim() || "";
-    let slug =
-      normalizeProfileSlug(explicitId || profile.name.trim()) ||
-      normalizeProfileSlug(profile.bundleIds[0] ?? "") ||
-      deterministicSlugFallback(profile.name.trim() || String(Date.now()));
-    if (RESERVED_BUILTIN_IDS.has(slug)) {
-      if (explicitId) {
-        throw new Error(`不能覆盖内置应用 ID: ${slug}`);
-      }
-      slug = `custom-${slug}`;
-    }
-    const existingIdx = this.state.targets.findIndex((t) => t.id === slug);
-    const now = new Date().toISOString();
-    const record: TargetSummary = {
-      id: slug,
-      name: profile.name.trim(),
-      kind: "custom",
-      accentColor: profile.accentColor || "#324e78",
-      bundleIds: profile.bundleIds.filter(Boolean),
-      processNames: profile.processNames.filter(Boolean),
-      enabled: existingIdx >= 0 ? this.state.targets[existingIdx].enabled : true,
-      running: false,
-      status: "idle",
-      statusDetail: "自定义应用配置已就绪",
-      statusSource: "custom",
-      updatedAt: now,
-      capabilities: { hooks: true, localApi: false, builtinDictation: false, nativeApprove: false, customEditable: true },
-      actions: profile.actions,
-    };
-    if (existingIdx >= 0) {
-      this.state.targets[existingIdx] = record;
-    } else {
-      this.state.targets.push(record);
-    }
-    this.pushActivity({
-      source: "ui",
-      control: "目标扩展",
-      gesture: existingIdx >= 0 ? "更新" : "新增",
-      layerIndex: this.state.activeLayer,
-      targetId: record.id,
-      targetName: record.name,
-      actionId: "custom",
-      actionLabel: existingIdx >= 0 ? `已更新配置 ${record.name}` : `已添加应用 ${record.name}`,
-      ok: true,
-      message: `Bundle ID: ${record.bundleIds.join(", ") || "按进程名匹配"}`,
-    });
-    return this.emit();
-  }
-
-  async deleteCustomProfile(targetId: string): Promise<StudioState> {
-    this.state.targets = this.state.targets.filter((t) => !(t.id === targetId && t.kind === "custom"));
-    if (this.state.activeTargetId === targetId && this.state.targets.length > 0) {
-      this.state.activeTargetId = this.state.targets[0].id;
-    }
-    return this.emit();
-  }
-
-  async installHook(targetId: string): Promise<StudioState> {
-    const hook = this.state.hooks.find((h) => h.targetId === targetId);
-    if (hook) {
-      hook.installed = true;
-      hook.lastEventAt = new Date().toISOString();
-      this.pushActivity({
-        source: "ui",
-        control: "Hook 安装器",
-        gesture: "一键配置",
-        layerIndex: this.state.activeLayer,
-        targetId: hook.targetId,
-        targetName: hook.name,
-        actionId: "custom",
-        actionLabel: `已安装 ${hook.name} Hook`,
-        ok: true,
-        message: `已安全备份并合并至 ${hook.configPath}`,
-      });
-    }
-    return this.emit();
-  }
-
-  async uninstallHook(targetId: string): Promise<StudioState> {
-    const hook = this.state.hooks.find((h) => h.targetId === targetId);
-    if (hook) {
-      hook.installed = false;
-      this.pushActivity({
-        source: "ui",
-        control: "Hook 安装器",
-        gesture: "卸载",
-        layerIndex: this.state.activeLayer,
-        targetId: hook.targetId,
-        targetName: hook.name,
-        actionId: "custom",
-        actionLabel: `已卸载 ${hook.name} Hook`,
-        ok: true,
-        message: `已从 ${hook.configPath} 移除同步配置`,
-      });
-    }
-    return this.emit();
-  }
-
-  async clearActivities(): Promise<StudioState> {
-    this.state.activities = [];
-    return this.emit();
-  }
-
-  async requestAccessibility(): Promise<StudioState> {
-    this.state.permissions.accessibility = true;
-    this.state.permissions.details = "辅助功能与输入监控权限均已就绪，全部按键、滚轮与窗口控制可用。";
-    return this.emit();
-  }
-
-  async openSystemSettings(_pane: "accessibility" | "input_monitoring"): Promise<void> {
-    // No-op in standalone browser mock.
-  }
-
-  async setTransportMode(mode: TransportMode): Promise<StudioState> {
-    this.state.device.transportMode = mode;
-    this.state.device.connected = true;
-    this.state.device.bodyOnline = true;
-    this.state.device.serialNumber = mode === "virtual" ? "AU05-SIM-2026" : "AU05-HID-0210";
-    return this.emit();
-  }
-
-  async updateHardwareSettings(settings: HardwareSettings): Promise<StudioState> {
-    this.state.device.settings = {
-      ...this.state.device.settings,
-      ...settings,
-      micNoiseReduction: Math.max(0, Math.min(2, settings.micNoiseReduction)),
-    };
-    return this.emit();
-  }
-
-  async reconnectDevice(): Promise<StudioState> {
-    this.state.device.connected = true;
-    this.state.device.bodyOnline = true;
-    return this.emit();
-  }
-
-  async safeDisconnect(): Promise<StudioState> {
-    this.state.device.connected = false;
-    this.state.device.bodyOnline = false;
-    return this.emit();
-  }
-
-  onStateUpdated(handler: (state: StudioState) => void): () => void {
-    this.listeners.add(handler);
-    return () => {
-      this.listeners.delete(handler);
-    };
-  }
-}
-
+// 按运行环境自动创建 MyGo / HTTP / Mock 状态桥接实例
 export function createStudioBridge(): StudioBridge {
-  if (isMyGo()) {
-    return new MyGoBridge();
-  }
-  if (httpBaseUrl) {
-    return new HttpBridge(httpBaseUrl, httpBridgeToken);
-  }
+  if (isMyGo()) return new MyGoBridge();
+  if (httpBaseUrl) return new HttpBridge(httpBaseUrl, httpBridgeToken);
   return new MockBridge();
 }
 

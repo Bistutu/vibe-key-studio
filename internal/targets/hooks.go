@@ -9,13 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -27,8 +23,7 @@ const (
 
 var validHookTargetIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// HookServer runs a lightweight loopback HTTP server receiving real-time status webhooks
-// from Antigravity, Codex, Claude Code, Cursor, Windsurf, and custom apps.
+// HookServer 运行仅监听回环地址的轻量 HTTP 服务，接收各 AI 编程助手的实时状态回调。
 type HookServer struct {
 	mu              sync.RWMutex
 	port            int
@@ -38,7 +33,7 @@ type HookServer struct {
 	targetValidator func(string) bool
 }
 
-// NewHookServer creates a HookServer bound to preferredPort (0 -> ephemeral).
+// NewHookServer 创建绑定到首选端口（0 表示系统分配临时端口）的 HookServer 实例。
 func NewHookServer(preferredPort int, onStatus func(StatusSnapshot)) *HookServer {
 	return &HookServer{
 		port:     preferredPort,
@@ -46,8 +41,7 @@ func NewHookServer(preferredPort int, onStatus func(StatusSnapshot)) *HookServer
 	}
 }
 
-// WithTargetValidator restricts accepted webhook target IDs (e.g. TargetManager.HasTarget)
-// to prevent unbounded status-map growth from arbitrary/unregistered target paths.
+// WithTargetValidator 设置目标 ID 白名单校验器（如 TargetManager.HasTarget），防止非法路径污染状态表。
 func (h *HookServer) WithTargetValidator(fn func(string) bool) *HookServer {
 	h.mu.Lock()
 	h.targetValidator = fn
@@ -55,30 +49,31 @@ func (h *HookServer) WithTargetValidator(fn func(string) bool) *HookServer {
 	return h
 }
 
-// Handler returns the HTTP handler serving /health, /v1/hook/{targetId}, and /hooks/{targetId}.
+// Handler 返回挂载 /health、/v1/hook/、/hooks/ 与 /hook/（兼容别名，Bug #3 修复）的路由处理器。
 func (h *HookServer) Handler() http.Handler {
+	// Step 1: 注册健康检查以及三组 Webhook 路径前缀。
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", h.handleHealth)
 	mux.HandleFunc("/v1/hook/", h.handleHook)
 	mux.HandleFunc("/hooks/", h.handleHook)
+	mux.HandleFunc("/hook/", h.handleHook)
 	return mux
 }
 
-// Start binds 127.0.0.1:<port> with graceful fallback (preferred..preferred+10, then :0)
-// and begins serving /health, /v1/hook/{targetId}, and /hooks/{targetId}.
+// Start 在 127.0.0.1 上绑定端口（冲突时顺延回退至 :0）并异步启动 HTTP 服务。
 func (h *HookServer) Start() error {
+	// Step 1: 幂等检查并绑定本地回环监听套接字。
 	h.mu.Lock()
 	if h.srv != nil {
 		h.mu.Unlock()
 		return nil
 	}
-
 	ln, actualPort, err := listenLoopbackWithFallback(h.port)
 	if err != nil {
 		h.mu.Unlock()
 		return err
 	}
-
+	// Step 2: 配置安全超时参数并在后台协程开始服务。
 	srv := &http.Server{
 		Handler:           h.Handler(),
 		ReadHeaderTimeout: 3 * time.Second,
@@ -90,15 +85,15 @@ func (h *HookServer) Start() error {
 	h.port = actualPort
 	h.srv = srv
 	h.mu.Unlock()
-
 	go func(s *http.Server, l net.Listener) {
 		_ = s.Serve(l)
 	}(srv, ln)
 	return nil
 }
 
-// Stop shuts down the loopback HTTP hook server gracefully.
+// Stop 优雅关闭本地回环 HookServer 并释放监听句柄。
 func (h *HookServer) Stop(ctx context.Context) error {
+	// Step 1: 在锁内摘除服务器指针后于锁外执行 Shutdown。
 	h.mu.Lock()
 	srv := h.srv
 	h.srv = nil
@@ -110,36 +105,38 @@ func (h *HookServer) Stop(ctx context.Context) error {
 	return srv.Shutdown(ctx)
 }
 
-// Port returns the active listening TCP port.
+// Port 返回当前实际监听的 TCP 端口号。
 func (h *HookServer) Port() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.port
 }
 
-// BaseURL returns "http://127.0.0.1:<port>".
+// BaseURL 返回本地回环基础地址（形如 http://127.0.0.1:<port>）。
 func (h *HookServer) BaseURL() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", h.Port())
 }
 
-// EndpointFor returns the full webhook URL for a given target ID.
+// EndpointFor 返回指定目标对应的标准 Webhook 完整地址。
 func (h *HookServer) EndpointFor(targetID string) string {
 	return fmt.Sprintf("%s/v1/hook/%s", h.BaseURL(), targetID)
 }
 
+// listenLoopbackWithFallback 尝试在 preferred..preferred+10 依次绑定 127.0.0.1，失败则回退到随机端口 :0。
 func listenLoopbackWithFallback(preferred int) (net.Listener, int, error) {
+	// Step 1: 尝试首选端口及后续 10 个连续偏移端口。
 	if preferred > 0 {
 		for offset := 0; offset <= 10; offset++ {
 			p := preferred + offset
 			if p > 65535 {
 				break
 			}
-			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
-			if err == nil {
+			if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
 				return ln, p, nil
 			}
 		}
 	}
+	// Step 2: 全部被占用时回退系统临时端口并解析实际端口号。
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, 0, fmt.Errorf("listen loopback hook server: %w", err)
@@ -152,11 +149,14 @@ func listenLoopbackWithFallback(preferred int) (net.Listener, int, error) {
 	return ln, tcpAddr.Port, nil
 }
 
+// handleHealth 响应 /health 健康检查并拦截浏览器跨源探测请求。
 func (h *HookServer) handleHealth(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 拒绝携带跨源请求头的浏览器请求。
 	if isCrossOriginBrowserRequest(r) {
 		http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
 		return
 	}
+	// Step 2: 返回当前监听端口与服务标识 JSON。
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":      true,
@@ -165,7 +165,9 @@ func (h *HookServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// isCrossOriginBrowserRequest 检测请求是否来自浏览器的跨源或跨站上下文（防御本地 CSRF）。
 func isCrossOriginBrowserRequest(r *http.Request) bool {
+	// Step 1: 拒绝携带 Origin 或跨站 Sec-Fetch-Site 的浏览器请求。
 	if strings.TrimSpace(r.Header.Get("Origin")) != "" {
 		return true
 	}
@@ -176,40 +178,48 @@ func isCrossOriginBrowserRequest(r *http.Request) bool {
 	return false
 }
 
+// extractHookTargetID 从 /v1/hook/、/hooks/ 或 /hook/ 路径中提取并校验目标 ID。
+func extractHookTargetID(path string) (string, bool) {
+	// Step 1: 剥离支持的路径前缀并取首段作为 targetID。
+	raw := ""
+	switch {
+	case strings.HasPrefix(path, "/v1/hook/"):
+		raw = strings.TrimPrefix(path, "/v1/hook/")
+	case strings.HasPrefix(path, "/hooks/"):
+		raw = strings.TrimPrefix(path, "/hooks/")
+	case strings.HasPrefix(path, "/hook/"):
+		raw = strings.TrimPrefix(path, "/hook/")
+	}
+	targetID := strings.ToLower(strings.Trim(strings.Split(raw, "/")[0], " "))
+	// Step 2: 按合法字符正则校验目标 ID 格式。
+	return targetID, targetID != "" && validHookTargetIDRe.MatchString(targetID)
+}
+
+// handleHook 校验并接收 Webhook 负载，转换为标准状态快照后始终返回 fail-open 200 {}。
 func (h *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 校验 HTTP 方法、防跨源 CSRF 及路径目标 ID 合法性。
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	// Block browser CORS simple-request CSRF (e.g. fetch(..., {mode: "no-cors"})).
 	if isCrossOriginBrowserRequest(r) {
 		http.Error(w, "cross-origin hook request forbidden", http.StatusForbidden)
 		return
 	}
-
-	targetID := ""
-	switch {
-	case strings.HasPrefix(r.URL.Path, "/v1/hook/"):
-		targetID = strings.TrimPrefix(r.URL.Path, "/v1/hook/")
-	case strings.HasPrefix(r.URL.Path, "/hooks/"):
-		targetID = strings.TrimPrefix(r.URL.Path, "/hooks/")
-	}
-	targetID = strings.ToLower(strings.Trim(strings.Split(targetID, "/")[0], " "))
-	if targetID == "" || !validHookTargetIDRe.MatchString(targetID) {
+	targetID, ok := extractHookTargetID(r.URL.Path)
+	if !ok {
 		http.Error(w, "invalid target id", http.StatusBadRequest)
 		return
 	}
-
+	// Step 2: 校验目标是否在白名单中，并按 256KB 上限读取请求体。
 	h.mu.RLock()
 	validator := h.targetValidator
 	onStatus := h.onStatus
 	h.mu.RUnlock()
-
 	if validator != nil && !validator(targetID) {
 		http.Error(w, "unknown target id", http.StatusNotFound)
 		return
 	}
-
 	r.Body = http.MaxBytesReader(w, r.Body, maxHookBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -221,42 +231,35 @@ func (h *HookServer) handleHook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read body failed", http.StatusBadRequest)
 		return
 	}
-
+	// Step 3: 解析并派发状态快照，随后返回 200 {} 确保不阻塞外部 AI 工具。
 	snap := ParseHookPayload(targetID, body)
 	if onStatus != nil {
 		onStatus(snap)
 	}
-
-	// Always return fail-open 200 {} so agent hooks never block or stall.
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("{}"))
 }
 
-// ParseHookPayload normalizes payloads from Claude Code, Antigravity, Codex,
-// Cursor, Windsurf, and generic custom webhooks into a unified StatusSnapshot.
-// Source is always forced to "hook" and Detail is safely truncated by UTF-8 runes.
+// ParseHookPayload 将各类 AI 工具或自定义 Webhook 的 JSON 负载标准化为统一 StatusSnapshot。
 func ParseHookPayload(targetID string, body []byte) StatusSnapshot {
-	now := time.Now()
+	// Step 1: 构造默认 running 快照并校验非空合法 JSON。
 	snap := StatusSnapshot{
 		TargetID:  targetID,
 		Status:    StatusRunning,
 		Source:    "hook",
-		UpdatedAt: now,
+		UpdatedAt: time.Now(),
 	}
-
 	trimmed := bytesTrimSpace(body)
 	if len(trimmed) == 0 {
 		return snap
 	}
-
 	var payload map[string]any
 	if err := json.Unmarshal(trimmed, &payload); err != nil {
 		snap.Detail = truncateRunes(string(trimmed), 120)
 		return snap
 	}
-
-	// 1. Direct normalized status field (custom webhooks / UI simulator / manual triggers).
+	// Step 2: 优先解析直接上报的规范化 status/state 字段。
 	if rawStatus := firstString(payload, "status", "state"); rawStatus != "" {
 		if st := normalizeAgentStatus(rawStatus); st != "" {
 			snap.Status = st
@@ -265,20 +268,25 @@ func ParseHookPayload(targetID string, body []byte) StatusSnapshot {
 			return snap
 		}
 	}
+	// Step 3: 按生命周期事件名分类映射为最终状态并强制固定来源为 hook。
+	applyHookLifecycleEvent(&snap, payload)
+	snap.Source = "hook"
+	return snap
+}
 
-	// 2. Lifecycle event names across Claude Code, Antigravity, Codex, Cursor, Windsurf.
-	event := firstString(payload, "hook_event_name", "hookEventName", "event", "type")
-	toolName := extractToolName(payload)
+// applyHookLifecycleEvent 根据 Claude Code、Antigravity、Codex、Cursor 等钩子事件名推导状态。
+func applyHookLifecycleEvent(snap *StatusSnapshot, payload map[string]any) {
+	// Step 1: 提取事件名与摘要详情。
+	event := strings.ToLower(strings.TrimSpace(firstString(payload, "hook_event_name", "hookEventName", "event", "type")))
 	detail := firstString(payload, "detail", "message", "notification", "title")
 	if detail == "" {
-		detail = toolName
+		detail = extractToolName(payload)
 	}
-
-	switch strings.ToLower(strings.TrimSpace(event)) {
+	// Step 2: 分发到对应生命周期分支。
+	switch event {
 	case "sessionstart", "session_start", "sessionend", "session_end":
 		snap.Status = StatusIdle
 		snap.Detail = truncateRunes(detail, 120)
-
 	case "userpromptsubmit", "user_prompt_submit", "beforesubmitprompt",
 		"preinvocation", "postinvocation",
 		"pretooluse", "pre_tool_use", "posttooluse", "post_tool_use",
@@ -287,7 +295,6 @@ func ParseHookPayload(targetID string, body []byte) StatusSnapshot {
 		if detail != "" {
 			snap.Detail = truncateRunes(detail, 120)
 		}
-
 	case "permissionrequest", "permission_request":
 		snap.Status = StatusWaitingApproval
 		if detail != "" {
@@ -295,46 +302,10 @@ func ParseHookPayload(targetID string, body []byte) StatusSnapshot {
 		} else {
 			snap.Detail = "等待授权确认"
 		}
-
 	case "notification":
-		msg := strings.ToLower(strings.Join([]string{
-			firstString(payload, "notification_type"),
-			firstString(payload, "type"),
-			firstString(payload, "title"),
-			firstString(payload, "message"),
-			firstString(payload, "detail"),
-		}, " "))
-		switch {
-		case isApprovalNotification(msg):
-			snap.Status = StatusWaitingApproval
-		case strings.Contains(msg, "error") || strings.Contains(msg, "fail") || strings.Contains(msg, "错误") || strings.Contains(msg, "失败"):
-			snap.Status = StatusError
-		default:
-			snap.Status = StatusIdle
-		}
-		if detail != "" {
-			snap.Detail = truncateRunes(detail, 120)
-		}
-
+		classifyNotificationHook(snap, payload, detail)
 	case "stop", "afteragentresponse", "agent-turn-complete", "turn_completed", "subagentstop":
-		term := strings.ToUpper(firstString(payload, "terminationReason", "termination_reason", "reason"))
-		errStr := firstString(payload, "error", "errorMessage")
-		switch {
-		case errStr != "" || term == "ERROR" || term == "FAILED":
-			snap.Status = StatusError
-			if errStr != "" {
-				snap.Detail = truncateRunes(errStr, 120)
-			} else {
-				snap.Detail = truncateRunes(term, 120)
-			}
-		case term == "USER_CANCELED" || term == "CANCELED" || term == "ABORTED":
-			snap.Status = StatusIdle
-			snap.Detail = "已取消"
-		default:
-			snap.Status = StatusDone
-			snap.Detail = truncateRunes(detail, 120)
-		}
-
+		classifyStopHook(snap, payload, detail)
 	default:
 		if errStr := firstString(payload, "error", "errorMessage"); errStr != "" {
 			snap.Status = StatusError
@@ -343,12 +314,58 @@ func ParseHookPayload(targetID string, body []byte) StatusSnapshot {
 			snap.Detail = truncateRunes(detail, 120)
 		}
 	}
-
-	snap.Source = "hook"
-	return snap
 }
 
+// classifyNotificationHook 解析 notification 类回调，区分待审批、错误与普通空闲通知。
+func classifyNotificationHook(snap *StatusSnapshot, payload map[string]any, detail string) {
+	// Step 1: 拼接通知相关文本字段用于关键词匹配。
+	msg := strings.ToLower(strings.Join([]string{
+		firstString(payload, "notification_type"),
+		firstString(payload, "type"),
+		firstString(payload, "title"),
+		firstString(payload, "message"),
+		firstString(payload, "detail"),
+	}, " "))
+	// Step 2: 依据审批与错误关键词归类状态。
+	switch {
+	case isApprovalNotification(msg):
+		snap.Status = StatusWaitingApproval
+	case strings.Contains(msg, "error") || strings.Contains(msg, "fail") || strings.Contains(msg, "错误") || strings.Contains(msg, "失败"):
+		snap.Status = StatusError
+	default:
+		snap.Status = StatusIdle
+	}
+	if detail != "" {
+		snap.Detail = truncateRunes(detail, 120)
+	}
+}
+
+// classifyStopHook 解析回合结束回调，区分错误终止、用户取消与正常完成。
+func classifyStopHook(snap *StatusSnapshot, payload map[string]any, detail string) {
+	// Step 1: 读取终止原因与错误信息。
+	term := strings.ToUpper(firstString(payload, "terminationReason", "termination_reason", "reason"))
+	errStr := firstString(payload, "error", "errorMessage")
+	// Step 2: 映射为 error、idle 或 done。
+	switch {
+	case errStr != "" || term == "ERROR" || term == "FAILED":
+		snap.Status = StatusError
+		if errStr != "" {
+			snap.Detail = truncateRunes(errStr, 120)
+		} else {
+			snap.Detail = truncateRunes(term, 120)
+		}
+	case term == "USER_CANCELED" || term == "CANCELED" || term == "ABORTED":
+		snap.Status = StatusIdle
+		snap.Detail = "已取消"
+	default:
+		snap.Status = StatusDone
+		snap.Detail = truncateRunes(detail, 120)
+	}
+}
+
+// isApprovalNotification 判断小写通知文案是否包含等待用户审批或确认的关键词。
 func isApprovalNotification(lowerMsg string) bool {
+	// Step 1: 遍历中英文审批关键词表执行子串匹配。
 	keywords := []string{
 		"permission", "approv", "confirm", "allow", "authorize",
 		"needs_input", "needs input", "user_input", "user input",
@@ -362,7 +379,9 @@ func isApprovalNotification(lowerMsg string) bool {
 	return false
 }
 
+// normalizeAgentStatus 将常见外部状态字符串映射为标准 AgentStatus 枚举。
 func normalizeAgentStatus(raw string) AgentStatus {
+	// Step 1: 按小写状态同义词归类。
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "offline":
 		return StatusOffline
@@ -381,7 +400,9 @@ func normalizeAgentStatus(raw string) AgentStatus {
 	}
 }
 
+// extractToolName 从顶层或嵌套 toolCall 对象中提取当前调用工具名称。
 func extractToolName(payload map[string]any) string {
+	// Step 1: 优先读取顶层字段，缺失时回退嵌套 toolCall 对象。
 	if s := firstString(payload, "tool_name", "toolName", "tool"); s != "" {
 		return s
 	}
@@ -393,7 +414,9 @@ func extractToolName(payload map[string]any) string {
 	return ""
 }
 
+// firstString 按候选键顺序返回 map 中首个非空字符串值。
 func firstString(m map[string]any, keys ...string) string {
+	// Step 1: 按优先级遍历候选键并裁剪首尾空白。
 	for _, k := range keys {
 		if v, ok := m[k]; ok {
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
@@ -404,10 +427,13 @@ func firstString(m map[string]any, keys ...string) string {
 	return ""
 }
 
+// truncateRunes 按 UTF-8 字符数安全截断长文本，避免截断多字节中文字符。
 func truncateRunes(s string, maxRunes int) string {
+	// Step 1: 字节长度已小于上限时零分配直接返回。
 	if maxRunes <= 0 || len(s) <= maxRunes {
 		return s
 	}
+	// Step 2: 转为 rune 切片按字符数截断。
 	runes := []rune(s)
 	if len(runes) <= maxRunes {
 		return s
@@ -415,601 +441,7 @@ func truncateRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes])
 }
 
+// bytesTrimSpace 去除字节切片首尾空白字符。
 func bytesTrimSpace(b []byte) []byte {
 	return bytes.TrimSpace(b)
-}
-
-// HookTargetStatus describes whether Vibe Key hooks are installed for a given AI tool.
-type HookTargetStatus struct {
-	TargetID    string `json:"targetId"`
-	Name        string `json:"name"`
-	ConfigPath  string `json:"configPath"`
-	Installed   bool   `json:"installed"`
-	ConfigFound bool   `json:"configFound"`
-	HookURL     string `json:"hookUrl"`
-	Method      string `json:"method"` // "http" | "command"
-	Notes       string `json:"notes,omitempty"`
-}
-
-// HookInstaller safely checks, installs, and uninstalls Vibe Key status hooks
-// into Antigravity, Codex, Claude Code, and Cursor config files with .bak backups.
-type HookInstaller struct {
-	mu      sync.Mutex
-	homeDir string
-	baseURL func() string
-}
-
-var backupSeq atomic.Uint64
-
-// NewHookInstaller constructs a HookInstaller rooted at homeDir (or os.UserHomeDir if empty).
-func NewHookInstaller(homeDir string, baseURL func() string) (*HookInstaller, error) {
-	if strings.TrimSpace(homeDir) == "" {
-		var err error
-		homeDir, err = os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("resolve home dir: %w", err)
-		}
-	}
-	if baseURL == nil {
-		baseURL = func() string { return "http://127.0.0.1:17865" }
-	}
-	return &HookInstaller{homeDir: homeDir, baseURL: baseURL}, nil
-}
-
-type hookSpecDef struct {
-	TargetID string
-	Name     string
-	RelPath  string
-	Method   string // "http" | "command"
-	Notes    string
-}
-
-func (hi *HookInstaller) specs() []hookSpecDef {
-	return []hookSpecDef{
-		{
-			TargetID: "antigravity",
-			Name:     "Antigravity",
-			RelPath:  filepath.Join(".gemini", "config", "hooks.json"),
-			Method:   "command",
-			Notes:    "全局 Hooks（fail-open，2s 超时），实时上报 running / waiting_approval / done / error",
-		},
-		{
-			TargetID: "codex",
-			Name:     "Codex",
-			RelPath:  filepath.Join(".codex", "hooks.json"),
-			Method:   "command",
-			Notes:    "Codex Hooks（首次需在 Codex 中执行 /hooks 信任）",
-		},
-		{
-			TargetID: "claude-code",
-			Name:     "Claude Code / Desktop Code Tab",
-			RelPath:  filepath.Join(".claude", "settings.json"),
-			Method:   "http",
-			Notes:    "原生异步 HTTP Hooks（零子进程开销，同时覆盖 Claude Code CLI 与 Claude Desktop Code Tab）",
-		},
-		{
-			TargetID: "cursor",
-			Name:     "Cursor",
-			RelPath:  filepath.Join(".cursor", "hooks.json"),
-			Method:   "command",
-			Notes:    "Cursor Agent Lifecycle Hooks（beforeSubmitPrompt / preToolUse / afterAgentResponse / stop）",
-		},
-	}
-}
-
-func (hi *HookInstaller) findSpec(targetID string) (hookSpecDef, bool) {
-	for _, s := range hi.specs() {
-		if s.TargetID == targetID {
-			return s, true
-		}
-	}
-	return hookSpecDef{}, false
-}
-
-// CheckHooks inspects installation status for all supported built-in hook targets.
-// Validates JSON structure and exact current hookURL (including port).
-func (hi *HookInstaller) CheckHooks() []HookTargetStatus {
-	hi.mu.Lock()
-	defer hi.mu.Unlock()
-
-	base := strings.TrimRight(hi.baseURL(), "/")
-	specs := hi.specs()
-	out := make([]HookTargetStatus, 0, len(specs))
-
-	for _, s := range specs {
-		cfgPath := filepath.Join(hi.homeDir, s.RelPath)
-		hookURL := fmt.Sprintf("%s/v1/hook/%s", base, s.TargetID)
-		st := HookTargetStatus{
-			TargetID:   s.TargetID,
-			Name:       s.Name,
-			ConfigPath: cfgPath,
-			HookURL:    hookURL,
-			Method:     s.Method,
-			Notes:      s.Notes,
-		}
-		root, _, existed, err := readJSONObjectOrEmpty(cfgPath)
-		st.ConfigFound = existed
-		if existed && err == nil {
-			if hooksVal, ok := root["hooks"]; ok {
-				st.Installed = entryContainsMarker(hooksVal, hookURL)
-			}
-		}
-		out = append(out, st)
-	}
-	return out
-}
-
-// InstallHook idempotently merges Vibe Key status hooks into the target's config file,
-// preserving symlink targets & file permissions and creating a unique timestamped .bak backup.
-func (hi *HookInstaller) InstallHook(targetID string) (HookTargetStatus, error) {
-	hi.mu.Lock()
-	defer hi.mu.Unlock()
-
-	spec, ok := hi.findSpec(targetID)
-	if !ok {
-		return HookTargetStatus{}, fmt.Errorf("hook installer does not support target %q", targetID)
-	}
-	cfgPath := filepath.Join(hi.homeDir, spec.RelPath)
-	hookURL := fmt.Sprintf("%s/v1/hook/%s", strings.TrimRight(hi.baseURL(), "/"), spec.TargetID)
-	marker := vibeKeyHookMarker + spec.TargetID
-
-	writePath, perm, err := resolveSymlinkTarget(cfgPath)
-	if err != nil {
-		return HookTargetStatus{}, fmt.Errorf("resolve %s: %w", cfgPath, err)
-	}
-
-	root, rawBytes, existed, err := readJSONObjectOrEmpty(writePath)
-	if err != nil {
-		return HookTargetStatus{}, fmt.Errorf("read existing %s: %w", cfgPath, err)
-	}
-
-	// Refuse clobbering a non-object root["hooks"] value.
-	if existingHooks, present := root["hooks"]; present && existingHooks != nil {
-		if _, isMap := existingHooks.(map[string]any); !isMap {
-			return HookTargetStatus{}, fmt.Errorf("cannot install hooks into %s: existing \"hooks\" field is not a JSON object", cfgPath)
-		}
-	}
-
-	if existed && len(rawBytes) > 0 {
-		if err := createBackupFromBytes(writePath, rawBytes); err != nil {
-			return HookTargetStatus{}, fmt.Errorf("backup %s: %w", cfgPath, err)
-		}
-	}
-
-	switch targetID {
-	case "claude-code":
-		mergeMatcherHooks(root,
-			[]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"},
-			marker,
-			map[string]any{
-				"matcher": "",
-				"hooks": []any{
-					map[string]any{
-						"type":    "http",
-						"url":     hookURL,
-						"async":   true,
-						"timeout": 2,
-					},
-				},
-			},
-		)
-
-	case "antigravity":
-		cmd := buildFailOpenCurlCommand(hookURL)
-		mergeMatcherHooks(root,
-			[]string{"SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "PostInvocation", "PermissionRequest", "Stop"},
-			marker,
-			map[string]any{
-				"matcher": "*",
-				"hooks": []any{
-					map[string]any{
-						"type":    "command",
-						"command": cmd,
-						"timeout": 2,
-					},
-				},
-			},
-		)
-
-	case "codex":
-		cmd := buildFailOpenCurlCommand(hookURL)
-		mergeMatcherHooks(root,
-			[]string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop"},
-			marker,
-			map[string]any{
-				"matcher": "",
-				"hooks": []any{
-					map[string]any{
-						"type":    "command",
-						"command": cmd,
-						"timeout": 2,
-					},
-				},
-			},
-		)
-
-	case "cursor":
-		if _, ok := root["version"]; !ok {
-			root["version"] = 1
-		}
-		cmd := buildFailOpenCurlCommand(hookURL)
-		mergeCursorHooks(root,
-			[]string{"beforeSubmitPrompt", "preToolUse", "afterAgentResponse", "stop"},
-			marker,
-			map[string]any{
-				"command":    cmd,
-				"failClosed": false,
-				"timeout":    2,
-			},
-		)
-	}
-
-	if err := writeJSONObjectAtomic(writePath, root, perm); err != nil {
-		return HookTargetStatus{}, err
-	}
-
-	return HookTargetStatus{
-		TargetID:    spec.TargetID,
-		Name:        spec.Name,
-		ConfigPath:  cfgPath,
-		Installed:   true,
-		ConfigFound: true,
-		HookURL:     hookURL,
-		Method:      spec.Method,
-		Notes:       spec.Notes,
-	}, nil
-}
-
-// UninstallHook removes only Vibe Key's hook entries from the target's config file,
-// preserving shared outer matchers, unrelated user hooks, symlinks, and file permissions.
-func (hi *HookInstaller) UninstallHook(targetID string) (HookTargetStatus, error) {
-	hi.mu.Lock()
-	defer hi.mu.Unlock()
-
-	spec, ok := hi.findSpec(targetID)
-	if !ok {
-		return HookTargetStatus{}, fmt.Errorf("hook installer does not support target %q", targetID)
-	}
-	cfgPath := filepath.Join(hi.homeDir, spec.RelPath)
-	hookURL := fmt.Sprintf("%s/v1/hook/%s", strings.TrimRight(hi.baseURL(), "/"), spec.TargetID)
-	marker := vibeKeyHookMarker + spec.TargetID
-
-	writePath, perm, err := resolveSymlinkTarget(cfgPath)
-	if err != nil {
-		return HookTargetStatus{}, err
-	}
-
-	root, rawBytes, existed, err := readJSONObjectOrEmpty(writePath)
-	if err != nil {
-		return HookTargetStatus{}, err
-	}
-	if !existed {
-		return HookTargetStatus{
-			TargetID:    spec.TargetID,
-			Name:        spec.Name,
-			ConfigPath:  cfgPath,
-			Installed:   false,
-			ConfigFound: false,
-			HookURL:     hookURL,
-			Method:      spec.Method,
-			Notes:       spec.Notes,
-		}, nil
-	}
-
-	if existingHooks, present := root["hooks"]; present && existingHooks != nil {
-		if _, isMap := existingHooks.(map[string]any); !isMap {
-			return HookTargetStatus{}, fmt.Errorf("cannot uninstall hooks from %s: existing \"hooks\" field is not a JSON object", cfgPath)
-		}
-	}
-
-	if len(rawBytes) > 0 {
-		if err := createBackupFromBytes(writePath, rawBytes); err != nil {
-			return HookTargetStatus{}, err
-		}
-	}
-
-	if hooksMap, ok := root["hooks"].(map[string]any); ok {
-		for ev, rawList := range hooksMap {
-			list, ok := rawList.([]any)
-			if !ok {
-				continue
-			}
-			filtered := make([]any, 0, len(list))
-			for _, entry := range list {
-				if matcherObj, isMap := entry.(map[string]any); isMap {
-					if innerHooks, hasInner := matcherObj["hooks"].([]any); hasInner {
-						keptInner := make([]any, 0, len(innerHooks))
-						for _, ih := range innerHooks {
-							if !entryContainsMarker(ih, marker) {
-								keptInner = append(keptInner, ih)
-							}
-						}
-						if len(keptInner) > 0 {
-							matcherObj["hooks"] = keptInner
-							filtered = append(filtered, matcherObj)
-						}
-						continue
-					}
-				}
-				if !entryContainsMarker(entry, marker) {
-					filtered = append(filtered, entry)
-				}
-			}
-			if len(filtered) == 0 {
-				delete(hooksMap, ev)
-			} else {
-				hooksMap[ev] = filtered
-			}
-		}
-	}
-
-	if err := writeJSONObjectAtomic(writePath, root, perm); err != nil {
-		return HookTargetStatus{}, err
-	}
-
-	return HookTargetStatus{
-		TargetID:    spec.TargetID,
-		Name:        spec.Name,
-		ConfigPath:  cfgPath,
-		Installed:   false,
-		ConfigFound: true,
-		HookURL:     hookURL,
-		Method:      spec.Method,
-		Notes:       spec.Notes,
-	}, nil
-}
-
-func buildFailOpenCurlCommand(hookURL string) string {
-	return fmt.Sprintf(`curl -sS --max-time 1 -X POST -H "Content-Type: application/json" --data-binary @- %q >/dev/null 2>&1 || true; printf '{}'`, hookURL)
-}
-
-func mergeMatcherHooks(root map[string]any, events []string, marker string, entry map[string]any) {
-	hooksMap, ok := root["hooks"].(map[string]any)
-	if !ok || hooksMap == nil {
-		hooksMap = map[string]any{}
-		root["hooks"] = hooksMap
-	}
-	replacementHooks, _ := entry["hooks"].([]any)
-
-	for _, ev := range events {
-		var list []any
-		if existing, ok := hooksMap[ev].([]any); ok {
-			list = existing
-		}
-
-		// Scan ALL matcher entries and ALL inner hooks so any duplicate legacy Vibe Key
-		// entries are deduplicated cleanly while preserving unrelated user hooks.
-		replaced := false
-		deduped := make([]any, 0, len(list)+1)
-		for _, item := range list {
-			if matcherObj, isMap := item.(map[string]any); isMap {
-				if innerHooks, hasInner := matcherObj["hooks"].([]any); hasInner {
-					keptInner := make([]any, 0, len(innerHooks))
-					for _, ih := range innerHooks {
-						if entryContainsMarker(ih, marker) {
-							if !replaced && len(replacementHooks) > 0 {
-								keptInner = append(keptInner, deepCopyAny(replacementHooks[0]))
-								replaced = true
-							}
-							continue
-						}
-						keptInner = append(keptInner, ih)
-					}
-					if len(keptInner) > 0 {
-						matcherObj["hooks"] = keptInner
-						deduped = append(deduped, matcherObj)
-					}
-					continue
-				}
-			}
-			if entryContainsMarker(item, marker) {
-				if !replaced {
-					deduped = append(deduped, deepCopyMap(entry))
-					replaced = true
-				}
-				continue
-			}
-			deduped = append(deduped, item)
-		}
-		if !replaced {
-			deduped = append(deduped, deepCopyMap(entry))
-		}
-		hooksMap[ev] = deduped
-	}
-}
-
-func mergeCursorHooks(root map[string]any, events []string, marker string, entry map[string]any) {
-	hooksMap, ok := root["hooks"].(map[string]any)
-	if !ok || hooksMap == nil {
-		hooksMap = map[string]any{}
-		root["hooks"] = hooksMap
-	}
-	for _, ev := range events {
-		var list []any
-		if existing, ok := hooksMap[ev].([]any); ok {
-			list = existing
-		}
-		replaced := false
-		for i, item := range list {
-			if entryContainsMarker(item, marker) {
-				list[i] = deepCopyMap(entry)
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			list = append(list, deepCopyMap(entry))
-		}
-		hooksMap[ev] = list
-	}
-}
-
-func entryContainsMarker(entry any, marker string) bool {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return false
-	}
-	return strings.Contains(string(raw), marker)
-}
-
-func deepCopyMap(in map[string]any) map[string]any {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return in
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var out map[string]any
-	if err := dec.Decode(&out); err != nil {
-		return in
-	}
-	return out
-}
-
-func deepCopyAny(in any) any {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return in
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var out any
-	if err := dec.Decode(&out); err != nil {
-		return in
-	}
-	return out
-}
-
-func resolveSymlinkTarget(path string) (string, os.FileMode, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return path, 0o600, nil
-		}
-		return "", 0, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		resolved, evalErr := filepath.EvalSymlinks(path)
-		if evalErr == nil {
-			perm := os.FileMode(0o600)
-			if targetInfo, statErr := os.Stat(resolved); statErr == nil {
-				perm = targetInfo.Mode().Perm()
-			}
-			return resolved, perm, nil
-		}
-		// Dangling symlink: resolve one link hop so writing creates the target file rather than replacing the symlink.
-		linkDest, readErr := os.Readlink(path)
-		if readErr != nil {
-			return "", 0, readErr
-		}
-		if !filepath.IsAbs(linkDest) {
-			linkDest = filepath.Join(filepath.Dir(path), linkDest)
-		}
-		return filepath.Clean(linkDest), 0o600, nil
-	}
-	return path, info.Mode().Perm(), nil
-}
-
-func readJSONObjectOrEmpty(path string) (map[string]any, []byte, bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return map[string]any{}, nil, false, nil
-		}
-		return nil, nil, false, err
-	}
-	if len(bytesTrimSpace(data)) == 0 {
-		return map[string]any{}, data, true, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil {
-		return nil, data, true, fmt.Errorf("invalid JSON in %s: %w", path, err)
-	}
-	if obj == nil {
-		obj = map[string]any{}
-	}
-	return obj, data, true, nil
-}
-
-func createBackupFromBytes(path string, data []byte) error {
-	seq := backupSeq.Add(1)
-	bakPath := fmt.Sprintf("%s.vibe-key.%s-%04d.bak", path, time.Now().Format("20060102-150405.000000000"), seq%10000)
-	if err := os.WriteFile(bakPath, data, 0o600); err != nil {
-		return err
-	}
-	pruneBackups(path, maxHookBackupsKept)
-	return nil
-}
-
-func pruneBackups(path string, keep int) {
-	if keep <= 0 {
-		return
-	}
-	dir := filepath.Dir(path)
-	prefix := filepath.Base(path) + ".vibe-key."
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	var backups []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".bak") {
-			backups = append(backups, e.Name())
-		}
-	}
-	if len(backups) <= keep {
-		return
-	}
-	sort.Strings(backups)
-	for _, old := range backups[:len(backups)-keep] {
-		_ = os.Remove(filepath.Join(dir, old))
-	}
-}
-
-func writeJSONObjectAtomic(path string, obj map[string]any, perm os.FileMode) error {
-	if perm == 0 {
-		perm = 0o600
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create dir %s: %w", dir, err)
-	}
-	data, err := json.MarshalIndent(obj, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal json: %w", err)
-	}
-	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, ".vibe-key-hook-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

@@ -933,7 +933,7 @@ async function main() {
       'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
 
-    // 7. Recipes & Stats views.
+    // 7. Recipes & Stats views (verify UsageStats survives ClearActivities and resets via stats-reset-btn).
     await driver.click("nav-recipes");
     await driver.waitVisible("recipes-view");
     await driver.click("nav-stats");
@@ -941,6 +941,34 @@ async function main() {
     await driver.waitVisible("activity-feed");
     const statsText = await driver.innerText("activity-feed");
     assert.match(statsText, /批准/, `expected stats activity-feed to display 批准, got: ${statsText}`);
+    const statsBeforeClear = await getBackendState();
+    assert.ok(
+      (statsBeforeClear.usageStats?.todayTaps || 0) >= 2 && (statsBeforeClear.usageStats?.totalActions || 0) >= 2,
+      `expected usageStats >= 2 before clear, got ${JSON.stringify(statsBeforeClear.usageStats)}`
+    );
+    await driver.click("activity-clear-btn");
+    await driver.sleep(160);
+    const statsAfterClear = await getBackendState();
+    assert.equal(
+      (statsAfterClear.activities || []).length,
+      0,
+      "clear-activities-btn must clear activity feed"
+    );
+    assert.equal(
+      statsAfterClear.usageStats?.totalActions,
+      statsBeforeClear.usageStats?.totalActions,
+      "clearing activities must NOT reset persisted UsageStats"
+    );
+    await driver.click("stats-reset-btn");
+    await driver.waitExpr(
+      '(document.querySelector(\'[data-testid="stats-total-actions"]\')?.textContent || "").trim() === "0"'
+    );
+    const statsAfterReset = await getBackendState();
+    assert.equal(
+      statsAfterReset.usageStats?.totalActions,
+      0,
+      "stats-reset-btn must reset persisted UsageStats to 0"
+    );
 
     // 8. Custom App Profile CRUD inside AppsView Hub (`nav-apps` -> `add-custom-app-btn` -> delete).
     await driver.click("nav-apps");
@@ -950,6 +978,9 @@ async function main() {
     await driver.fill("custom-app-name", "Qoder E2E");
     await driver.fill("custom-app-bundle-id", "com.qoder.e2e");
     await driver.click("custom-app-submit");
+    await driver.waitVisible("app-profile-view");
+    await driver.click("nav-apps");
+    await driver.waitVisible("apps-view");
     await driver.waitVisible("app-row-qoder-e2e");
     await driver.click("app-row-qoder-e2e");
     await driver.waitVisible("app-profile-view");
@@ -1214,7 +1245,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.4.0 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.0 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {

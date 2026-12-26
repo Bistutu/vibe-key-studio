@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   captureShortcutFromKeyEvent,
-  computeUsageStatsClient,
   formatCleanStatusDetail,
   formatCompactDeviceBadge,
   formatDeviceStatusPill,
@@ -14,6 +13,7 @@ import {
   getTimeGreeting,
   resolveKeyPreviewClient,
   resolveLayerPreviews,
+  resolveUsageStats,
   shouldApplyRevision,
   shouldShowReadinessStrip,
 } from "../src/lib/studioHelpers.ts";
@@ -278,76 +278,28 @@ describe("studioHelpers", () => {
       label: "晚上好",
     });
 
-    const refNow = new Date(2026, 11, 26, 15, 0, 0);
-    const entries: ActivityEntry[] = [
-      {
-        id: "u1",
-        timestamp: new Date(2026, 11, 26, 10, 5, 0).toISOString(),
-        source: "hardware",
-        control: "key1",
-        gesture: "ptt_stop",
-        layerIndex: 0,
-        targetId: "antigravity",
-        targetName: "Antigravity",
-        actionId: "push_to_talk",
-        actionLabel: "按住说话",
-        ok: true,
-        message: "ok",
-      },
-      {
-        id: "u2",
-        timestamp: new Date(2026, 11, 26, 14, 20, 0).toISOString(),
-        source: "simulator",
-        control: "Key 2",
-        gesture: "短按",
-        layerIndex: 0,
-        targetId: "antigravity",
-        targetName: "Antigravity",
-        actionId: "send",
-        actionLabel: "发送消息",
-        ok: true,
-        message: "ok",
-      },
-      {
-        id: "u3",
-        timestamp: new Date(2026, 11, 26, 14, 25, 0).toISOString(),
-        source: "hook",
-        control: "Hook",
-        gesture: "PreToolUse",
-        layerIndex: 0,
-        targetId: "codex",
-        targetName: "Codex",
-        actionId: "approve",
-        actionLabel: "状态更新",
-        ok: true,
-        message: "ignored hook",
-      },
-      {
-        id: "u4",
-        timestamp: new Date(2026, 11, 25, 9, 0, 0).toISOString(),
-        source: "hardware",
-        control: "Key 2",
-        gesture: "短按",
-        layerIndex: 0,
-        targetId: "codex",
-        targetName: "Codex",
-        actionId: "send",
-        actionLabel: "发送消息",
-        ok: true,
-        message: "yesterday",
-      },
-    ];
-
-    const stats = computeUsageStatsClient(entries, refNow);
-    assert.equal(stats.todayTaps, 2);
-    assert.equal(stats.todayVoice, 1);
-    assert.equal(stats.totalActions, 3);
+    const stats = resolveUsageStats({
+      todayDate: "2026-12-26",
+      todayTaps: 248,
+      todayVoice: 64,
+      totalActions: 1520,
+      hourlyActivity: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 19],
+    });
+    assert.equal(stats.todayTaps, 248);
+    assert.equal(stats.todayVoice, 64);
+    assert.equal(stats.totalActions, 1520);
     assert.equal(stats.hourlyActivity.length, 24);
-    assert.equal(stats.hourlyActivity[10], 1);
-    assert.equal(stats.hourlyActivity[14], 1);
+    assert.equal(stats.hourlyActivity[10], 12);
+    assert.equal(stats.hourlyActivity[14], 19);
+    assert.equal(stats.hourlyActivity[23], 0);
+
+    const emptyStats = resolveUsageStats(undefined);
+    assert.equal(emptyStats.todayTaps, 0);
+    assert.equal(emptyStats.hourlyActivity.length, 24);
 
     assert.equal(formatShortcutGlyphs(["cmd", "shift", "o"]), "⌘ ⇧ O");
     assert.equal(formatShortcutGlyphs(["opt", "return"]), "⌥ ↩");
+    assert.equal(formatShortcutGlyphs(["forwarddelete"]), "⌦");
     assert.equal(formatShortcutGlyphs([]), "—");
   });
 
@@ -394,6 +346,10 @@ describe("studioHelpers", () => {
     assert.deepEqual(
       captureShortcutFromKeyEvent({ key: "Enter", code: "Enter" }),
       { kind: "recorded", keys: ["return"] }
+    );
+    assert.deepEqual(
+      captureShortcutFromKeyEvent({ key: "Delete", code: "Delete" }),
+      { kind: "recorded", keys: ["forwarddelete"] }
     );
     assert.deepEqual(
       captureShortcutFromKeyEvent({ key: "a", code: "KeyA" }),

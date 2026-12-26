@@ -16,6 +16,7 @@ const emit = defineEmits<{
   "update:modelValue": [value: boolean];
 }>();
 
+// 同步原生 checkbox 变更事件并向外派发开关布尔值
 function onChange(ev: Event) {
   const checked = (ev.target as HTMLInputElement).checked;
   emit("update:modelValue", checked);

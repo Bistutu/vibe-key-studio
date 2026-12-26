@@ -7,11 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -21,15 +18,14 @@ import (
 )
 
 const (
-	maxCLIOutputBytes     = 64 * 1024
-	httpStatusCacheTTL    = 3 * time.Second
-	t3SQLiteRowSeparator  = "\x1f"
+	maxCLIOutputBytes  = 64 * 1024
+	httpStatusCacheTTL = 3 * time.Second
 )
 
-// StatusProbeFunc allows a ProfileAdapter to customize live status probing.
+// StatusProbeFunc 允许 ProfileAdapter 注入自定义的实时状态探测逻辑。
 type StatusProbeFunc func(ctx context.Context, running bool) (StatusSnapshot, bool)
 
-// ProfileAdapter implements TargetAdapter driven by a declarative config.ProfileSpec.
+// ProfileAdapter 由声明式 config.ProfileSpec 驱动，实现统一的 TargetAdapter 接口。
 type ProfileAdapter struct {
 	spec           config.ProfileSpec
 	kind           string // "builtin" | "custom"
@@ -48,11 +44,13 @@ type ProfileAdapter struct {
 	hasHTTPStatusSnap bool
 }
 
-// NewProfileAdapter creates a ProfileAdapter from a validated ProfileSpec.
+// NewProfileAdapter 根据已校验的 ProfileSpec 创建 ProfileAdapter 并配置安全重定向策略。
 func NewProfileAdapter(spec config.ProfileSpec, kind string, caps AdapterCaps, executor macos.Executor) *ProfileAdapter {
+	// Step 1: 缺省类型归类为 custom。
 	if kind == "" {
 		kind = "custom"
 	}
+	// Step 2: 初始化禁止跨主机重定向的受限 HTTP 客户端。
 	return &ProfileAdapter{
 		spec: spec,
 		kind: kind,
@@ -64,7 +62,6 @@ func NewProfileAdapter(spec config.ProfileSpec, kind string, caps AdapterCaps, e
 				if len(via) >= 3 {
 					return errors.New("too many redirects")
 				}
-				// Disallow cross-host redirects to prevent SSRF pivots from loopback URLs.
 				if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 					return http.ErrUseLastResponse
 				}
@@ -75,19 +72,19 @@ func NewProfileAdapter(spec config.ProfileSpec, kind string, caps AdapterCaps, e
 	}
 }
 
-// WithStatusProbe attaches an optional custom live-status probe.
+// WithStatusProbe 为适配器挂载自定义状态探测函数。
 func (a *ProfileAdapter) WithStatusProbe(fn StatusProbeFunc) *ProfileAdapter {
 	a.probeFn = fn
 	return a
 }
 
-// WithRunningProbe attaches an optional extra liveness check (e.g. T3 Code :3773 TCP check).
+// WithRunningProbe 为适配器挂载额外的存活探测函数（如本地端口检测）。
 func (a *ProfileAdapter) WithRunningProbe(fn func(ctx context.Context) bool) *ProfileAdapter {
 	a.runningProbeFn = fn
 	return a
 }
 
-// WithHTTPClient overrides the HTTP client used for http actions and polling (useful for tests).
+// WithHTTPClient 覆盖适配器使用的 HTTP 客户端（主要用于单元测试注入）。
 func (a *ProfileAdapter) WithHTTPClient(c *http.Client) *ProfileAdapter {
 	if c != nil {
 		a.httpClient = c
@@ -95,17 +92,31 @@ func (a *ProfileAdapter) WithHTTPClient(c *http.Client) *ProfileAdapter {
 	return a
 }
 
-func (a *ProfileAdapter) ID() string          { return a.spec.ID }
-func (a *ProfileAdapter) Name() string        { return a.spec.Name }
+// ID 返回目标唯一标识。
+func (a *ProfileAdapter) ID() string { return a.spec.ID }
+
+// Name 返回目标展示名称。
+func (a *ProfileAdapter) Name() string { return a.spec.Name }
+
+// Description 返回目标简介描述。
 func (a *ProfileAdapter) Description() string { return a.spec.Description }
-func (a *ProfileAdapter) Kind() string        { return a.kind }
-func (a *ProfileAdapter) Icon() string        { return a.spec.Icon }
+
+// Kind 返回目标类型（builtin 或 custom）。
+func (a *ProfileAdapter) Kind() string { return a.kind }
+
+// Icon 返回目标图标标识。
+func (a *ProfileAdapter) Icon() string { return a.spec.Icon }
+
+// AccentColor 返回目标主题强调色。
 func (a *ProfileAdapter) AccentColor() string { return a.spec.AccentColor }
-func (a *ProfileAdapter) MatchRule() MatchRule {
-	return a.spec.Match
-}
+
+// MatchRule 返回目标应用进程与 BundleID 匹配规则。
+func (a *ProfileAdapter) MatchRule() MatchRule { return a.spec.Match }
+
+// Capabilities 返回目标能力矩阵。
 func (a *ProfileAdapter) Capabilities() AdapterCaps { return a.caps }
 
+// DefaultKeymap 返回目标专属默认层配置，未定义时回退全局默认层。
 func (a *ProfileAdapter) DefaultKeymap() []config.LayerConfig {
 	if len(a.spec.Layers) > 0 {
 		out := make([]config.LayerConfig, len(a.spec.Layers))
@@ -115,17 +126,17 @@ func (a *ProfileAdapter) DefaultKeymap() []config.LayerConfig {
 	return config.DefaultLayers()
 }
 
-// ProfileSpec returns a fast direct deep copy of the backing declarative ProfileSpec (zero JSON reflection).
+// ProfileSpec 返回底层声明式 ProfileSpec 的深拷贝（零 JSON 反射开销）。
 func (a *ProfileAdapter) ProfileSpec() *config.ProfileSpec {
 	return config.CloneProfileSpec(a.spec)
 }
 
-// ReadOnlyActions implements ReadOnlyActionsProvider for zero-clone snapshot serialization.
+// ReadOnlyActions 返回不可变动作映射表供快照序列化零拷贝读取。
 func (a *ProfileAdapter) ReadOnlyActions() map[string]config.ActionSpec {
 	return a.spec.Actions
 }
 
-// FocusInputShortcut returns the profile's native focus-input shortcut keys if configured.
+// FocusInputShortcut 返回目标配置的原生聚焦输入框快捷键副本。
 func (a *ProfileAdapter) FocusInputShortcut() []string {
 	spec, ok := a.spec.Actions[string(ActionFocusInput)]
 	if !ok || strings.ToLower(strings.TrimSpace(spec.Type)) != "shortcut" || len(spec.Keys) == 0 {
@@ -136,11 +147,13 @@ func (a *ProfileAdapter) FocusInputShortcut() []string {
 	return out
 }
 
-// DetectRunningFromSnapshot checks running state in memory against a bulk RunningSnapshot.
+// DetectRunningFromSnapshot 基于批量进程快照在内存中判断目标是否运行。
 func (a *ProfileAdapter) DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool {
+	// Step 1: 优先检查内存进程快照匹配。
 	if matchRuleRunningFromSnapshot(a.spec.Match, snap) {
 		return true
 	}
+	// Step 2: 再依次检查自定义存活探针与本地 HTTP 轮询端点。
 	if a.runningProbeFn != nil && a.runningProbeFn(ctx) {
 		return true
 	}
@@ -150,52 +163,44 @@ func (a *ProfileAdapter) DetectRunningFromSnapshot(ctx context.Context, snap mac
 	return false
 }
 
-// GetStatusFromSnapshot resolves status using a pre-fetched bulk RunningSnapshot (zero extra process scans).
+// GetStatusFromSnapshot 基于批量进程快照计算目标实时状态（避免额外进程扫描）。
 func (a *ProfileAdapter) GetStatusFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) (StatusSnapshot, error) {
 	running := a.DetectRunningFromSnapshot(ctx, snap)
 	return a.statusForRunning(ctx, running), nil
 }
 
-// DetectRunning checks whether the target app/process (or its local server) is running.
+// DetectRunning 检测目标桌面应用、CLI 进程或本地服务当前是否存活。
 func (a *ProfileAdapter) DetectRunning(ctx context.Context) (bool, error) {
-	// If RequireProcess is set (e.g. CLI tools hosted inside iTerm2/Terminal like claude-code),
-	// ONLY report running when that actual CLI process (or its local API) is alive — NEVER
-	// just because a generic terminal emulator bundle is open.
+	// Step 1: 对 RequireProcess 类 CLI 目标仅认实际 CLI 进程或本地 API，避免空终端误判。
 	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" {
 		if a.exec != nil {
-			running, err := a.exec.IsAppRunning(ctx, nil, []string{reqProc})
-			if err == nil && running {
+			if running, err := a.exec.IsAppRunning(ctx, nil, []string{reqProc}); err == nil && running {
 				return true, nil
 			}
 		}
-		if a.spec.Status.PollURL != "" {
-			if ok := a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL); ok {
-				return true, nil
-			}
+		if a.spec.Status.PollURL != "" && a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL) {
+			return true, nil
 		}
 		return false, nil
 	}
-
+	// Step 2: 对普通 GUI 目标按 BundleID/进程名、自定义探针与 HTTP 端点依次判定。
 	if a.exec != nil && (len(a.spec.Match.BundleIDs) > 0 || len(a.spec.Match.ProcessNames) > 0) {
-		running, err := a.exec.IsAppRunning(ctx, a.spec.Match.BundleIDs, a.spec.Match.ProcessNames)
-		if err == nil && running {
+		if running, err := a.exec.IsAppRunning(ctx, a.spec.Match.BundleIDs, a.spec.Match.ProcessNames); err == nil && running {
 			return true, nil
 		}
 	}
 	if a.runningProbeFn != nil && a.runningProbeFn(ctx) {
 		return true, nil
 	}
-	// If the profile defines an HTTP poll endpoint (e.g. OpenCode serve on :4096), probe it as liveness.
-	if a.spec.Status.PollURL != "" {
-		if ok := a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL); ok {
-			return true, nil
-		}
+	if a.spec.Status.PollURL != "" && a.probeHTTPAliveCached(ctx, a.spec.Status.PollURL) {
+		return true, nil
 	}
 	return false, nil
 }
 
-// GetStatus resolves the target's live status via custom probe, SQLite/HTTP probe, or process liveness.
+// GetStatus 综合存活状态、自定义探针与 HTTP 状态接口获取目标最新快照。
 func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) {
+	// Step 1: 先探测运行态，失败时返回离线快照。
 	running, err := a.DetectRunning(ctx)
 	if err != nil {
 		return StatusSnapshot{
@@ -205,10 +210,13 @@ func (a *ProfileAdapter) GetStatus(ctx context.Context) (StatusSnapshot, error) 
 			UpdatedAt: time.Now(),
 		}, err
 	}
+	// Step 2: 基于运行态进一步解析细粒度状态。
 	return a.statusForRunning(ctx, running), nil
 }
 
+// statusForRunning 根据运行布尔值组合自定义探针与 HTTP 轮询结果。
 func (a *ProfileAdapter) statusForRunning(ctx context.Context, running bool) StatusSnapshot {
+	// Step 1: 优先采用自定义状态探针（如 T3 Code SQLite）。
 	if a.probeFn != nil {
 		if snap, ok := a.probeFn(ctx, running); ok {
 			if snap.TargetID == "" {
@@ -220,6 +228,7 @@ func (a *ProfileAdapter) statusForRunning(ctx context.Context, running bool) Sta
 			return snap
 		}
 	}
+	// Step 2: 离线时直接返回 offline 快照。
 	if !running {
 		return StatusSnapshot{
 			TargetID:  a.spec.ID,
@@ -228,6 +237,7 @@ func (a *ProfileAdapter) statusForRunning(ctx context.Context, running bool) Sta
 			UpdatedAt: time.Now(),
 		}
 	}
+	// Step 3: 若配置了 http_poll 则尝试拉取状态，否则返回 idle。
 	if a.spec.Status.Source == "http_poll" && a.spec.Status.PollURL != "" {
 		if snap, ok := a.probeHTTPStatusCached(ctx, a.spec.Status.PollURL); ok {
 			return snap
@@ -241,6 +251,7 @@ func (a *ProfileAdapter) statusForRunning(ctx context.Context, running bool) Sta
 	}
 }
 
+// matchRuleRunningFromSnapshot 在内存运行快照中检查匹配规则是否命中。
 func matchRuleRunningFromSnapshot(rule config.MatchRule, snap macos.RunningSnapshot) bool {
 	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" {
 		return snap.HasMatch(nil, []string{reqProc})
@@ -251,68 +262,26 @@ func matchRuleRunningFromSnapshot(rule config.MatchRule, snap macos.RunningSnaps
 	return snap.HasMatch(rule.BundleIDs, rule.ProcessNames)
 }
 
-// ExecuteAction runs the requested canonical action using the profile's declarative binding or sensible fallback.
+// ExecuteAction 执行标准动作，支持智能上下文解析、聚焦输入框与声明式回退。
 func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, params map[string]any) error {
+	// Step 1: 校验执行器并对 CLI 目标实施未运行保护（允许 focus 与原地滚动跳过）。
 	if a.exec == nil {
 		return errors.New("macos executor is nil")
 	}
-
 	skipActivate := SkipActivateFromParams(params)
 	isScroll := action == ActionScrollUp || action == ActionScrollDown
-
-	// For CLI-hosted targets (RequireProcess != ""), do not blindly pop open a blank terminal
-	// window when the CLI process isn't running (unless explicitly asked to focus or scrolling in place).
 	if reqProc := strings.TrimSpace(a.spec.Match.RequireProcess); reqProc != "" && action != ActionFocus && !(isScroll && skipActivate) {
-		running, _ := a.DetectRunning(ctx)
-		if !running {
+		if running, _ := a.DetectRunning(ctx); !running {
 			return fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", a.spec.Name, reqProc)
 		}
 	}
-
-	// Resolve smart actions against current status passed via params (or live probe fallback).
-	if action == ActionSmartConfirm || action == ActionSmartCancel {
-		curStatus := statusFromParams(params)
-		if curStatus == "" {
-			if snap, err := a.GetStatus(ctx); err == nil {
-				curStatus = snap.Status
-			}
-		}
-		if action == ActionSmartConfirm {
-			if curStatus == StatusWaitingApproval {
-				action = ActionApprove
-			} else {
-				action = ActionSend
-			}
-		} else {
-			switch curStatus {
-			case StatusWaitingApproval:
-				action = ActionReject
-			case StatusRunning:
-				action = ActionStop
-			default:
-				action = ActionNewChat
-			}
-		}
-	}
-
-	// Handle ActionFocusInput via 3-tier FocusInputBox unless profile overrides with a custom non-shortcut action.
+	// Step 2: 解析 smart_confirm 与 smart_cancel 为具体原子动作。
+	action = a.resolveSmartAction(ctx, action, params)
+	// Step 3: 处理 focus_input 专有分支（遵守 skipActivate 标志，Bug #10 修复）。
 	if action == ActionFocusInput {
-		if customSpec, hasCustom := a.spec.Actions[string(ActionFocusInput)]; hasCustom && strings.ToLower(strings.TrimSpace(customSpec.Type)) != "shortcut" {
-			return a.executeSpecDepth(ctx, customSpec, true, 0, params)
-		}
-		if a.spec.Activation.ActivateBeforeAction {
-			if err := a.ensureActivated(ctx); err != nil {
-				return err
-			}
-		}
-		bundleID := ""
-		if len(a.spec.Match.BundleIDs) > 0 {
-			bundleID = a.spec.Match.BundleIDs[0]
-		}
-		_, err := a.exec.FocusInputBox(ctx, bundleID, a.FocusInputShortcut())
-		return err
+		return a.executeFocusInput(ctx, skipActivate, params)
 	}
-
+	// Step 4: 查找声明式动作或通用回退规格并派发执行。
 	spec, ok := a.spec.Actions[string(action)]
 	if !ok {
 		spec, ok = fallbackActionSpec(action)
@@ -320,103 +289,179 @@ func (a *ProfileAdapter) ExecuteAction(ctx context.Context, action ActionID, par
 			return fmt.Errorf("target %q does not support action %q", a.spec.ID, action)
 		}
 	}
-
 	return a.executeSpecDepth(ctx, spec, action != ActionFocus && !skipActivate, 0, params)
 }
 
+// resolveSmartAction 将上下文智能动作映射为具体执行动作。
+func (a *ProfileAdapter) resolveSmartAction(ctx context.Context, action ActionID, params map[string]any) ActionID {
+	// Step 1: 非智能动作直接原样返回。
+	if action != ActionSmartConfirm && action != ActionSmartCancel {
+		return action
+	}
+	// Step 2: 读取调用方传入状态或实时探测状态。
+	curStatus := statusFromParams(params)
+	if curStatus == "" {
+		if snap, err := a.GetStatus(ctx); err == nil {
+			curStatus = snap.Status
+		}
+	}
+	// Step 3: 根据当前状态映射到具体确认/取消动作。
+	if action == ActionSmartConfirm {
+		if curStatus == StatusWaitingApproval {
+			return ActionApprove
+		}
+		return ActionSend
+	}
+	switch curStatus {
+	case StatusWaitingApproval:
+		return ActionReject
+	case StatusRunning:
+		return ActionStop
+	default:
+		return ActionNewChat
+	}
+}
+
+// executeFocusInput 执行 3 层渐进式输入框聚焦，并严格遵守 skipActivate 参数。
+func (a *ProfileAdapter) executeFocusInput(ctx context.Context, skipActivate bool, params map[string]any) error {
+	// Step 1: 若配置覆盖为非快捷键自定义动作（如 AppleScript/Sequence），按通用规格执行。
+	if customSpec, hasCustom := a.spec.Actions[string(ActionFocusInput)]; hasCustom && strings.ToLower(strings.TrimSpace(customSpec.Type)) != "shortcut" {
+		return a.executeSpecDepth(ctx, customSpec, !skipActivate, 0, params)
+	}
+	// Step 2: 未请求跳过激活时按需唤醒目标窗口。
+	if !skipActivate && a.spec.Activation.ActivateBeforeAction {
+		if err := a.ensureActivated(ctx); err != nil {
+			return err
+		}
+	}
+	// Step 3: 调用 macOS 三层聚焦输入框能力。
+	bundleID := ""
+	if len(a.spec.Match.BundleIDs) > 0 {
+		bundleID = a.spec.Match.BundleIDs[0]
+	}
+	_, err := a.exec.FocusInputBox(ctx, bundleID, a.FocusInputShortcut())
+	return err
+}
+
+// executeSpecDepth 按声明式动作类型递归执行动作规格，并强制校验嵌套深度。
 func (a *ProfileAdapter) executeSpecDepth(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool, depth int, params map[string]any) error {
+	// Step 1: 限制 sequence 最大递归深度以防配置循环。
 	if depth > config.MaxSequenceDepth {
 		return fmt.Errorf("sequence action exceeded max recursion depth (%d)", config.MaxSequenceDepth)
 	}
-
+	// Step 2: 按动作类型分发到对应执行器。
 	switch strings.ToLower(strings.TrimSpace(spec.Type)) {
 	case "activate":
 		return a.activate(ctx)
-
 	case "shortcut":
-		if len(spec.Keys) == 0 {
-			return errors.New("shortcut action has empty keys")
-		}
-		if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
-			if err := a.ensureActivated(ctx); err != nil {
-				return err
-			}
-		}
-		return a.exec.SendShortcut(ctx, spec.Keys)
-
+		return a.executeShortcutSpec(ctx, spec, allowAutoActivate)
 	case "scroll":
-		delta := spec.DeltaY
-		if delta == 0 {
-			delta = -4
-		}
-		delta = ScrollDeltaFromParams(params, delta)
-		if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
-			if err := a.ensureActivated(ctx); err != nil {
-				return err
-			}
-		}
-		return a.exec.SendScroll(ctx, delta)
-
+		return a.executeScrollSpec(ctx, spec, allowAutoActivate, params)
 	case "dictation":
-		if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
-			if err := a.ensureActivated(ctx); err != nil {
-				return err
-			}
-		}
-		return a.exec.TriggerDictation(ctx)
-
+		return a.executeDictationSpec(ctx, allowAutoActivate)
 	case "applescript":
 		if strings.TrimSpace(spec.Script) == "" {
 			return errors.New("applescript action has empty script")
 		}
 		_, err := a.exec.RunAppleScript(ctx, spec.Script)
 		return err
-
 	case "url":
 		if strings.TrimSpace(spec.URL) == "" {
 			return errors.New("url action has empty url")
 		}
 		return a.exec.OpenURL(ctx, spec.URL)
-
 	case "cli":
-		if strings.TrimSpace(spec.Command) == "" {
-			return errors.New("cli action has empty command")
-		}
-		cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
-		outBuf := &limitedBuffer{max: maxCLIOutputBytes}
-		cmd.Stdout = outBuf
-		cmd.Stderr = outBuf
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("cli %q failed: %w (%s)", spec.Command, err, strings.TrimSpace(outBuf.String()))
-		}
-		return nil
-
+		return a.executeCLI(ctx, spec)
 	case "http":
 		return a.executeHTTP(ctx, spec)
-
 	case "sequence":
-		if len(spec.Steps) > config.MaxSequenceSteps {
-			return fmt.Errorf("sequence action exceeded max steps (%d > %d)", len(spec.Steps), config.MaxSequenceSteps)
-		}
-		for i, step := range spec.Steps {
-			if err := a.executeSpecDepth(ctx, step, allowAutoActivate && i == 0, depth+1, params); err != nil {
-				return fmt.Errorf("sequence step %d: %w", i, err)
-			}
-			delayMs := step.DelayMs
-			if delayMs > config.MaxActionDelayMs {
-				delayMs = config.MaxActionDelayMs
-			}
-			if delayMs > 0 {
-				if err := sleepCtx(ctx, time.Duration(delayMs)*time.Millisecond); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-
+		return a.executeSequence(ctx, spec, allowAutoActivate, depth, params)
 	default:
 		return fmt.Errorf("unsupported action spec type %q", spec.Type)
 	}
+}
+
+// executeShortcutSpec 按需激活窗口并发送快捷键组合。
+func (a *ProfileAdapter) executeShortcutSpec(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool) error {
+	// Step 1: 校验快捷键列表非空。
+	if len(spec.Keys) == 0 {
+		return errors.New("shortcut action has empty keys")
+	}
+	// Step 2: 按需唤醒目标窗口后派发组合键。
+	if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
+		if err := a.ensureActivated(ctx); err != nil {
+			return err
+		}
+	}
+	return a.exec.SendShortcut(ctx, spec.Keys)
+}
+
+// executeScrollSpec 计算有效滚动步长并向目标发送平滑滚轮事件。
+func (a *ProfileAdapter) executeScrollSpec(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool, params map[string]any) error {
+	// Step 1: 计算基准步长并结合外部步数或方向覆盖参数。
+	delta := spec.DeltaY
+	if delta == 0 {
+		delta = -4
+	}
+	delta = ScrollDeltaFromParams(params, delta)
+	// Step 2: 按需唤醒目标窗口后发送滚动。
+	if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
+		if err := a.ensureActivated(ctx); err != nil {
+			return err
+		}
+	}
+	return a.exec.SendScroll(ctx, delta)
+}
+
+// executeDictationSpec 按需激活窗口并触发 macOS 系统听写。
+func (a *ProfileAdapter) executeDictationSpec(ctx context.Context, allowAutoActivate bool) error {
+	if allowAutoActivate && a.spec.Activation.ActivateBeforeAction {
+		if err := a.ensureActivated(ctx); err != nil {
+			return err
+		}
+	}
+	return a.exec.TriggerDictation(ctx)
+}
+
+// executeCLI 以有界输出缓冲区运行声明式命令行动作。
+func (a *ProfileAdapter) executeCLI(ctx context.Context, spec config.ActionSpec) error {
+	// Step 1: 校验命令非空并构造带上下文的子进程。
+	if strings.TrimSpace(spec.Command) == "" {
+		return errors.New("cli action has empty command")
+	}
+	cmd := exec.CommandContext(ctx, spec.Command, spec.Args...)
+	outBuf := &limitedBuffer{max: maxCLIOutputBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	// Step 2: 执行并在失败时附带截断后的输出诊断信息。
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("cli %q failed: %w (%s)", spec.Command, err, strings.TrimSpace(outBuf.String()))
+	}
+	return nil
+}
+
+// executeSequence 顺序执行组合动作步骤并遵守步数与延时上限。
+func (a *ProfileAdapter) executeSequence(ctx context.Context, spec config.ActionSpec, allowAutoActivate bool, depth int, params map[string]any) error {
+	// Step 1: 校验步骤数量未超过最大限制。
+	if len(spec.Steps) > config.MaxSequenceSteps {
+		return fmt.Errorf("sequence action exceeded max steps (%d > %d)", len(spec.Steps), config.MaxSequenceSteps)
+	}
+	// Step 2: 依次执行每个步骤并按需等待延时。
+	for i, step := range spec.Steps {
+		if err := a.executeSpecDepth(ctx, step, allowAutoActivate && i == 0, depth+1, params); err != nil {
+			return fmt.Errorf("sequence step %d: %w", i, err)
+		}
+		delayMs := step.DelayMs
+		if delayMs > config.MaxActionDelayMs {
+			delayMs = config.MaxActionDelayMs
+		}
+		if delayMs > 0 {
+			if err := sleepCtx(ctx, time.Duration(delayMs)*time.Millisecond); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type limitedBuffer struct {
@@ -424,10 +469,13 @@ type limitedBuffer struct {
 	max int
 }
 
+// Write 将字节写入有界缓冲区，超出容量后静默丢弃尾部数据。
 func (lb *limitedBuffer) Write(p []byte) (int, error) {
+	// Step 1: 上限非正时直接丢弃。
 	if lb.max <= 0 {
 		return len(p), nil
 	}
+	// Step 2: 仅保留尚未写满的剩余空间。
 	rem := lb.max - lb.buf.Len()
 	if rem > 0 {
 		if len(p) > rem {
@@ -439,15 +487,17 @@ func (lb *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// String 返回缓冲区当前累积的字符串内容。
 func (lb *limitedBuffer) String() string {
 	return lb.buf.String()
 }
 
+// activate 优先选择已在运行的多宿主终端或主 BundleID 激活目标窗口。
 func (a *ProfileAdapter) activate(ctx context.Context) error {
+	// Step 1: 选取首个（或正在运行的）目标 BundleID。
 	var bundleID, appName string
 	if len(a.spec.Match.BundleIDs) > 0 {
 		bundleID = a.spec.Match.BundleIDs[0]
-		// For multi-host targets (e.g. terminal emulators), prefer a host that is already running.
 		if len(a.spec.Match.BundleIDs) > 1 && a.exec != nil {
 			for _, bid := range a.spec.Match.BundleIDs {
 				if ok, err := a.exec.IsAppRunning(ctx, []string{bid}, nil); err == nil && ok {
@@ -457,6 +507,7 @@ func (a *ProfileAdapter) activate(ctx context.Context) error {
 			}
 		}
 	}
+	// Step 2: 选取展示进程名并执行 macOS 窗口激活。
 	if len(a.spec.Match.ProcessNames) > 0 {
 		appName = a.spec.Match.ProcessNames[0]
 	} else {
@@ -465,13 +516,15 @@ func (a *ProfileAdapter) activate(ctx context.Context) error {
 	return a.exec.ActivateApp(ctx, bundleID, appName)
 }
 
+// ensureActivated 确保目标位于前台，若已在前台则立即跳过激活与延时。
 func (a *ProfileAdapter) ensureActivated(ctx context.Context) error {
-	// Skip activation if the target is already frontmost.
+	// Step 1: 已在前台时直接返回零开销。
 	if fm, err := a.exec.FrontmostApp(ctx); err == nil {
 		if matchesFrontmost(a.spec.Match, fm) {
 			return nil
 		}
 	}
+	// Step 2: 激活目标并按配置等待短暂稳定期。
 	if err := a.activate(ctx); err != nil {
 		return err
 	}
@@ -484,7 +537,9 @@ func (a *ProfileAdapter) ensureActivated(ctx context.Context) error {
 	return sleepCtx(ctx, time.Duration(delay)*time.Millisecond)
 }
 
+// executeHTTP 执行声明式本地 HTTP 回调动作并拦截跨主机重定向与错误状态码。
 func (a *ProfileAdapter) executeHTTP(ctx context.Context, spec config.ActionSpec) error {
+	// Step 1: 规范化请求方法、请求体与默认请求头。
 	if strings.TrimSpace(spec.URL) == "" {
 		return errors.New("http action has empty url")
 	}
@@ -506,6 +561,7 @@ func (a *ProfileAdapter) executeHTTP(ctx context.Context, spec config.ActionSpec
 	if spec.Body != "" && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	// Step 2: 发起请求并校验 HTTP 状态码。
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("http action %s %s: %w", method, spec.URL, err)
@@ -523,7 +579,9 @@ func (a *ProfileAdapter) executeHTTP(ctx context.Context, spec config.ActionSpec
 	return nil
 }
 
+// probeHTTPAliveCached 带短 TTL 缓存地检测本地 HTTP 端点是否存活。
 func (a *ProfileAdapter) probeHTTPAliveCached(ctx context.Context, rawURL string) bool {
+	// Step 1: 命中有效缓存时直接返回。
 	ttl := a.httpAliveTTL
 	if ttl <= 0 {
 		ttl = 5 * time.Second
@@ -535,9 +593,8 @@ func (a *ProfileAdapter) probeHTTPAliveCached(ctx context.Context, rawURL string
 		return alive
 	}
 	a.httpAliveMu.Unlock()
-
+	// Step 2: 发起轻量探测并回写缓存。
 	alive := a.probeHTTPAlive(ctx, rawURL)
-
 	a.httpAliveMu.Lock()
 	a.lastHTTPCheck = time.Now()
 	a.lastHTTPAlive = alive
@@ -545,7 +602,9 @@ func (a *ProfileAdapter) probeHTTPAliveCached(ctx context.Context, rawURL string
 	return alive
 }
 
+// probeHTTPAlive 向本地健康检查接口发起短超时 GET 探测。
 func (a *ProfileAdapter) probeHTTPAlive(ctx context.Context, rawURL string) bool {
+	// Step 1: 构造 800ms 超时上下文并发送 GET 请求。
 	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
@@ -560,10 +619,13 @@ func (a *ProfileAdapter) probeHTTPAlive(ctx context.Context, rawURL string) bool
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
 	}()
+	// Step 2: 非 5xx 响应视为本地服务存活。
 	return resp.StatusCode < 500
 }
 
+// probeHTTPStatusCached 带短缓存地拉取并解析 HTTP 状态轮询接口。
 func (a *ProfileAdapter) probeHTTPStatusCached(ctx context.Context, rawURL string) (StatusSnapshot, bool) {
+	// Step 1: 命中缓存窗口时直接复用状态快照。
 	a.httpAliveMu.Lock()
 	if !a.lastHTTPStatusAt.IsZero() && time.Since(a.lastHTTPStatusAt) < httpStatusCacheTTL {
 		snap := a.lastHTTPStatus
@@ -572,9 +634,8 @@ func (a *ProfileAdapter) probeHTTPStatusCached(ctx context.Context, rawURL strin
 		return snap, ok
 	}
 	a.httpAliveMu.Unlock()
-
+	// Step 2: 发起实时拉取并更新缓存。
 	snap, ok := a.probeHTTPStatus(ctx, rawURL)
-
 	a.httpAliveMu.Lock()
 	a.lastHTTPStatusAt = time.Now()
 	a.lastHTTPStatus = snap
@@ -583,7 +644,9 @@ func (a *ProfileAdapter) probeHTTPStatusCached(ctx context.Context, rawURL strin
 	return snap, ok
 }
 
+// probeHTTPStatus 拉取目标 HTTP 轮询接口并按 statusMap 映射为标准状态快照。
 func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (StatusSnapshot, bool) {
+	// Step 1: 发起 1.2s 超时 GET 请求并读取受限响应体。
 	probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, rawURL, nil)
@@ -605,6 +668,7 @@ func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (St
 	if err != nil {
 		return StatusSnapshot{}, false
 	}
+	// Step 2: 解析 JSON 中的 status/detail 字段，缺省回退为 idle。
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err == nil {
 		if stStr, ok := payload["status"].(string); ok {
@@ -632,7 +696,9 @@ func (a *ProfileAdapter) probeHTTPStatus(ctx context.Context, rawURL string) (St
 	}, true
 }
 
+// fallbackActionSpec 为未显式定义某动作的自定义或内置档案提供通用 macOS 快捷键回退。
 func fallbackActionSpec(action ActionID) (config.ActionSpec, bool) {
+	// Step 1: 按标准动作 ID 匹配通用 macOS 默认动作规格。
 	switch action {
 	case ActionFocus:
 		return config.ActionSpec{Type: "activate"}, true
@@ -665,7 +731,9 @@ func fallbackActionSpec(action ActionID) (config.ActionSpec, bool) {
 	}
 }
 
+// statusFromParams 从动作参数中读取可选的当前 AgentStatus。
 func statusFromParams(params map[string]any) AgentStatus {
+	// Step 1: 兼容 AgentStatus 与字符串两种参数形式。
 	if params == nil {
 		return ""
 	}
@@ -679,10 +747,13 @@ func statusFromParams(params map[string]any) AgentStatus {
 	}
 }
 
+// sleepCtx 可取消地等待指定时长。
 func sleepCtx(ctx context.Context, d time.Duration) error {
+	// Step 1: 非正时长立即返回。
 	if d <= 0 {
 		return nil
 	}
+	// Step 2: 等待定时器或上下文取消信号。
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -691,596 +762,4 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-func expandHomePath(p string) string {
-	if p == "" || !strings.HasPrefix(p, "~/") {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return p
-	}
-	return filepath.Join(home, p[2:])
-}
-
-// t3CodeProbeCache eliminates repeated sqlite3 subprocess forks and TCP dials
-// when T3 Code's SQLite database + WAL + SHM files have not changed.
-// Transient query errors (e.g. SQLITE_BUSY) are never negative-cached.
-type t3CodeProbeCache struct {
-	mu             sync.Mutex
-	dbPath         string
-	resolvedDBPath string
-	addr           string
-	tcpCooldown    time.Duration
-	nowFn          func() time.Time
-	queryFn        func(ctx context.Context, dbPath string) (StatusSnapshot, bool, bool) // (snap, ok, transientErr)
-	tcpProbeFn     func(ctx context.Context, addr string, timeout time.Duration) bool
-
-	lastTCPCheck time.Time
-	lastTCPAlive bool
-
-	hasDBStat    bool
-	lastDBMod    time.Time
-	lastDBSize   int64
-	lastWALMod   time.Time
-	lastWALSize  int64
-	lastSHMMod   time.Time
-	lastSHMSize  int64
-	hasDBSnap    bool
-	cachedDBSnap StatusSnapshot
-}
-
-func newT3CodeProbeCache(dbPath, addr string) *t3CodeProbeCache {
-	return &t3CodeProbeCache{
-		dbPath:         dbPath,
-		resolvedDBPath: expandHomePath(dbPath),
-		addr:           addr,
-		tcpCooldown:    5 * time.Second,
-		nowFn:          time.Now,
-		queryFn:        queryT3CodeSQLiteWithRetrySignal,
-		tcpProbeFn:     probeTCPAlive,
-	}
-}
-
-func (c *t3CodeProbeCache) isServerAlive(ctx context.Context) bool {
-	return c.checkTCPCached(ctx, c.nowFn())
-}
-
-func (c *t3CodeProbeCache) probe(ctx context.Context, running bool) (StatusSnapshot, bool) {
-	now := c.nowFn()
-	serverAlive := c.checkTCPCached(ctx, now)
-	if !running && !serverAlive {
-		return StatusSnapshot{
-			TargetID:  "t3-code",
-			Status:    StatusOffline,
-			Source:    "process",
-			UpdatedAt: now,
-		}, true
-	}
-
-	resolved := c.resolvedDBPath
-	if resolved == "" && c.dbPath != "" {
-		resolved = expandHomePath(c.dbPath)
-	}
-	if resolved != "" {
-		if snap, ok := c.queryDBIfChanged(ctx, resolved, now); ok {
-			return snap, true
-		}
-	}
-
-	detail := ""
-	if serverAlive {
-		detail = "Local server " + c.addr
-	}
-	return StatusSnapshot{
-		TargetID:  "t3-code",
-		Status:    StatusIdle,
-		Detail:    detail,
-		Source:    "process",
-		UpdatedAt: now,
-	}, true
-}
-
-func (c *t3CodeProbeCache) checkTCPCached(ctx context.Context, now time.Time) bool {
-	c.mu.Lock()
-	if !c.lastTCPCheck.IsZero() && now.Sub(c.lastTCPCheck) < c.tcpCooldown {
-		alive := c.lastTCPAlive
-		c.mu.Unlock()
-		return alive
-	}
-	c.mu.Unlock()
-
-	alive := c.tcpProbeFn(ctx, c.addr, 250*time.Millisecond)
-
-	c.mu.Lock()
-	c.lastTCPCheck = now
-	c.lastTCPAlive = alive
-	c.mu.Unlock()
-	return alive
-}
-
-func (c *t3CodeProbeCache) queryDBIfChanged(ctx context.Context, resolvedPath string, now time.Time) (StatusSnapshot, bool) {
-	dbInfo, err := os.Stat(resolvedPath)
-	if err != nil {
-		return StatusSnapshot{}, false
-	}
-	var walMod, shmMod time.Time
-	var walSize, shmSize int64
-	if walInfo, err := os.Stat(resolvedPath + "-wal"); err == nil {
-		walMod = walInfo.ModTime()
-		walSize = walInfo.Size()
-	}
-	if shmInfo, err := os.Stat(resolvedPath + "-shm"); err == nil {
-		shmMod = shmInfo.ModTime()
-		shmSize = shmInfo.Size()
-	}
-
-	c.mu.Lock()
-	if c.hasDBStat &&
-		dbInfo.ModTime().Equal(c.lastDBMod) &&
-		dbInfo.Size() == c.lastDBSize &&
-		walMod.Equal(c.lastWALMod) &&
-		walSize == c.lastWALSize &&
-		shmMod.Equal(c.lastSHMMod) &&
-		shmSize == c.lastSHMSize {
-		snap := c.cachedDBSnap
-		ok := c.hasDBSnap
-		c.mu.Unlock()
-		if ok {
-			snap.UpdatedAt = now
-			return snap, true
-		}
-		return StatusSnapshot{}, false
-	}
-	c.mu.Unlock()
-
-	snap, ok, transientErr := c.queryFn(ctx, resolvedPath)
-
-	// Never negative-cache transient SQLITE_BUSY / timeout errors; retry cleanly next tick.
-	if transientErr {
-		return StatusSnapshot{}, false
-	}
-
-	c.mu.Lock()
-	c.hasDBStat = true
-	c.lastDBMod = dbInfo.ModTime()
-	c.lastDBSize = dbInfo.Size()
-	c.lastWALMod = walMod
-	c.lastWALSize = walSize
-	c.lastSHMMod = shmMod
-	c.lastSHMSize = shmSize
-	c.hasDBSnap = ok
-	if ok {
-		snap.UpdatedAt = now
-		c.cachedDBSnap = snap
-	}
-	c.mu.Unlock()
-	return snap, ok
-}
-
-// probeT3CodeStatus inspects T3 Code's local SQLite state (read-only via /usr/bin/sqlite3,
-// zero CGO) and local 127.0.0.1:3773 server liveness.
-func probeT3CodeStatus(ctx context.Context, running bool, dbPath string, addr string) (StatusSnapshot, bool) {
-	return newT3CodeProbeCache(dbPath, addr).probe(ctx, running)
-}
-
-func probeTCPAlive(ctx context.Context, addr string, timeout time.Duration) bool {
-	if addr == "" {
-		return false
-	}
-	d := net.Dialer{Timeout: timeout}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
-}
-
-func queryT3CodeSQLite(ctx context.Context, dbPath string) (StatusSnapshot, bool) {
-	snap, ok, _ := queryT3CodeSQLiteWithRetrySignal(ctx, dbPath)
-	return snap, ok
-}
-
-// queryT3CodeSQLiteWithRetrySignal runs a single read-only sqlite3 invocation with `--`
-// combining pending-approval count and latest thread session status.
-// Returns (snapshot, ok, transientErr).
-func queryT3CodeSQLiteWithRetrySignal(ctx context.Context, dbPath string) (StatusSnapshot, bool, bool) {
-	sqliteBin := "/usr/bin/sqlite3"
-	if _, err := os.Stat(sqliteBin); err != nil {
-		var lookErr error
-		sqliteBin, lookErr = exec.LookPath("sqlite3")
-		if lookErr != nil {
-			return StatusSnapshot{}, false, false
-		}
-	}
-
-	qCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-	defer cancel()
-
-	// Single combined read-only SQL query (1 fork instead of 2) with `--` separator.
-	combinedSQL := `SELECT COALESCE((SELECT COUNT(*) FROM projection_pending_approvals), 0), COALESCE((SELECT status FROM projection_thread_sessions ORDER BY updated_at DESC LIMIT 1), ''), COALESCE((SELECT provider_name FROM projection_thread_sessions ORDER BY updated_at DESC LIMIT 1), '');`
-	cmd := exec.CommandContext(qCtx, sqliteBin, "-readonly", "-separator", t3SQLiteRowSeparator, "--", dbPath, combinedSQL)
-	var stdout, stderr limitedBuffer
-	stdout.max = 4096
-	stderr.max = 4096
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		errMsg := strings.ToLower(stderr.String() + " " + err.Error())
-		if qCtx.Err() != nil || strings.Contains(errMsg, "locked") || strings.Contains(errMsg, "busy") {
-			return StatusSnapshot{}, false, true
-		}
-		return StatusSnapshot{}, false, false
-	}
-
-	line := strings.TrimSpace(stdout.String())
-	if line == "" {
-		return StatusSnapshot{}, false, false
-	}
-	parts := strings.SplitN(line, t3SQLiteRowSeparator, 3)
-	if len(parts) < 3 {
-		return StatusSnapshot{}, false, false
-	}
-
-	pendingCnt := strings.TrimSpace(parts[0])
-	rawState := strings.ToLower(strings.TrimSpace(parts[1]))
-	provider := strings.TrimSpace(parts[2])
-
-	if pendingCnt != "" && pendingCnt != "0" {
-		return StatusSnapshot{
-			TargetID:  "t3-code",
-			Status:    StatusWaitingApproval,
-			Detail:    fmt.Sprintf("%s pending approval(s)", pendingCnt),
-			Source:    "sqlite",
-			UpdatedAt: time.Now(),
-		}, true, false
-	}
-	if rawState == "" {
-		return StatusSnapshot{}, false, false
-	}
-
-	switch rawState {
-	case "running", "working", "streaming", "busy", "in_progress":
-		return StatusSnapshot{
-			TargetID:  "t3-code",
-			Status:    StatusRunning,
-			Detail:    provider,
-			Source:    "sqlite",
-			UpdatedAt: time.Now(),
-		}, true, false
-	case "waiting_approval", "approval", "pending_approval":
-		return StatusSnapshot{
-			TargetID:  "t3-code",
-			Status:    StatusWaitingApproval,
-			Detail:    provider,
-			Source:    "sqlite",
-			UpdatedAt: time.Now(),
-		}, true, false
-	case "error", "failed":
-		return StatusSnapshot{
-			TargetID:  "t3-code",
-			Status:    StatusError,
-			Detail:    provider,
-			Source:    "sqlite",
-			UpdatedAt: time.Now(),
-		}, true, false
-	default:
-		return StatusSnapshot{
-			TargetID:  "t3-code",
-			Status:    StatusIdle,
-			Detail:    provider,
-			Source:    "sqlite",
-			UpdatedAt: time.Now(),
-		}, true, false
-	}
-}
-
-var commonTerminalBundleIDs = []string{
-	"com.googlecode.iterm2",
-	"com.apple.Terminal",
-	"com.mitchellh.ghostty",
-	"dev.warp.Warp-Stable",
-	"org.tabby",
-	"org.alacritty",
-	"io.alacritty",
-	"com.github.wez.wezterm",
-	"net.kovidgoyal.kitty",
-}
-
-// BuiltinProfileSpecs returns the verified built-in AI app presets
-// (Antigravity & Codex are registered separately as rich adapters in internal/engine,
-// while these 7 cover Claude Desktop, T3 Code, Claude Code CLI, Cursor, Windsurf, Zed, OpenCode).
-func BuiltinProfileSpecs() []config.ProfileSpec {
-	return []config.ProfileSpec{
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "claude-desktop",
-			Name:        "Claude Desktop",
-			Description: "Anthropic Claude macOS 桌面端（Chat / Code Tab / Cowork）",
-			Icon:        "sparkles",
-			AccentColor: "#D97757",
-			Match: config.MatchRule{
-				BundleIDs:    []string{"com.anthropic.claudefordesktop"},
-				ProcessNames: []string{"Claude"},
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
-			Actions: map[string]config.ActionSpec{
-				"focus":          {Type: "activate"},
-				"voice_toggle":   {Type: "dictation"},
-				"dictation":      {Type: "dictation"},
-				"send":           {Type: "shortcut", Keys: []string{"return"}},
-				"approve":        {Type: "shortcut", Keys: []string{"return"}},
-				"reject":         {Type: "shortcut", Keys: []string{"escape"}},
-				"stop":           {Type: "shortcut", Keys: []string{"escape"}},
-				"new_chat":       {Type: "shortcut", Keys: []string{"cmd", "shift", "o"}},
-				"prev_session":   {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-				"next_session":   {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"quick_switcher": {Type: "shortcut", Keys: []string{"cmd", "k"}},
-				"toggle_sidebar": {Type: "shortcut", Keys: []string{"cmd", "b"}},
-				"scroll_up":      {Type: "scroll", DeltaY: 4},
-				"scroll_down":    {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "http_hook",
-				HookEndpoint:   "/v1/hook/claude-desktop",
-				IdleTimeoutSec: 300,
-			},
-		},
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "t3-code",
-			Name:        "T3 Code",
-			Description: "T3 Code Agent Harness 桌面端（内置 Apple Speech 听写与多线程切换）",
-			Icon:        "terminal",
-			AccentColor: "#A855F7",
-			Match: config.MatchRule{
-				BundleIDs:    []string{"com.t3tools.t3code"},
-				ProcessNames: []string{"T3 Code (Beta)", "T3 Code"},
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
-			Actions: map[string]config.ActionSpec{
-				"focus":           {Type: "activate"},
-				"voice_toggle":    {Type: "shortcut", Keys: []string{"cmd", "shift", "d"}},
-				"dictation":       {Type: "dictation"},
-				"send":            {Type: "shortcut", Keys: []string{"return"}},
-				"approve":         {Type: "shortcut", Keys: []string{"return"}},
-				"reject":          {Type: "shortcut", Keys: []string{"escape"}},
-				"stop":            {Type: "shortcut", Keys: []string{"escape"}},
-				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "n"}},
-				"next_session":    {Type: "shortcut", Keys: []string{"ctrl", "tab"}},
-				"prev_session":    {Type: "shortcut", Keys: []string{"ctrl", "shift", "tab"}},
-				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "k"}},
-				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
-				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
-				"command_palette": {Type: "shortcut", Keys: []string{"cmd", "k"}},
-				"toggle_mode":     {Type: "shortcut", Keys: []string{"cmd", "shift", "a"}},
-				"toggle_diff":     {Type: "shortcut", Keys: []string{"cmd", "d"}},
-				"scroll_up":       {Type: "scroll", DeltaY: 4},
-				"scroll_down":     {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "sqlite",
-				SQLitePath:     "~/.t3/userdata/statev2.sqlite",
-				HookEndpoint:   "/v1/hook/t3-code",
-				IdleTimeoutSec: 300,
-			},
-		},
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "claude-code",
-			Name:        "Claude Code (CLI)",
-			Description: "Anthropic Claude Code 终端 Agent（支持原生 HTTP Hooks 实时状态）",
-			Icon:        "command",
-			AccentColor: "#EA580C",
-			Match: config.MatchRule{
-				BundleIDs:      append([]string(nil), commonTerminalBundleIDs...),
-				ProcessNames:   []string{"claude"},
-				RequireProcess: "claude",
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 50},
-			Actions: map[string]config.ActionSpec{
-				"focus":        {Type: "activate"},
-				"voice_toggle": {Type: "dictation"},
-				"dictation":    {Type: "dictation"},
-				"send":         {Type: "shortcut", Keys: []string{"return"}},
-				"approve":      {Type: "shortcut", Keys: []string{"return"}},
-				"reject":       {Type: "shortcut", Keys: []string{"escape"}},
-				"stop":         {Type: "shortcut", Keys: []string{"escape"}},
-				"toggle_mode":  {Type: "shortcut", Keys: []string{"shift", "tab"}},
-				"toggle_diff":  {Type: "shortcut", Keys: []string{"ctrl", "o"}},
-				"new_chat":     {Type: "shortcut", Keys: []string{"escape"}},
-				"prev_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-				"next_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"scroll_up":    {Type: "scroll", DeltaY: 4},
-				"scroll_down":  {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "http_hook",
-				HookEndpoint:   "/v1/hook/claude-code",
-				IdleTimeoutSec: 300,
-			},
-		},
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "cursor",
-			Name:        "Cursor",
-			Description: "Cursor AI IDE（Composer / Agent 面板与 ~/.cursor/hooks.json）",
-			Icon:        "code",
-			AccentColor: "#38BDF8",
-			Match: config.MatchRule{
-				BundleIDs:    []string{"com.todesktop.230313mzl4w4u92"},
-				ProcessNames: []string{"Cursor"},
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
-			Actions: map[string]config.ActionSpec{
-				"focus":           {Type: "activate"},
-				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "l"}},
-				"voice_toggle":    {Type: "dictation"},
-				"dictation":       {Type: "dictation"},
-				"send":            {Type: "shortcut", Keys: []string{"return"}},
-				"approve":         {Type: "shortcut", Keys: []string{"cmd", "return"}},
-				"reject":          {Type: "shortcut", Keys: []string{"cmd", "backspace"}},
-				"stop":            {Type: "shortcut", Keys: []string{"cmd", "shift", "backspace"}},
-				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "shift", "l"}},
-				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "["}},
-				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "]"}},
-				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "opt", "'"}},
-				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
-				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
-				"command_palette": {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
-				"toggle_mode":     {Type: "shortcut", Keys: []string{"cmd", "."}},
-				"scroll_up":       {Type: "scroll", DeltaY: 4},
-				"scroll_down":     {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "http_hook",
-				HookEndpoint:   "/v1/hook/cursor",
-				IdleTimeoutSec: 300,
-			},
-		},
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "windsurf",
-			Name:        "Windsurf",
-			Description: "Windsurf (Codeium) Cascade Agent IDE",
-			Icon:        "wind",
-			AccentColor: "#14B8A6",
-			Match: config.MatchRule{
-				BundleIDs:    []string{"com.codeium.windsurf"},
-				ProcessNames: []string{"Windsurf"},
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
-			Actions: map[string]config.ActionSpec{
-				"focus":           {Type: "activate"},
-				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "l"}},
-				"voice_toggle":    {Type: "dictation"},
-				"dictation":       {Type: "dictation"},
-				"send":            {Type: "shortcut", Keys: []string{"return"}},
-				"approve":         {Type: "shortcut", Keys: []string{"cmd", "return"}},
-				"reject":          {Type: "shortcut", Keys: []string{"cmd", "backspace"}},
-				"stop":            {Type: "shortcut", Keys: []string{"escape"}},
-				"new_chat":        {Type: "shortcut", Keys: []string{"cmd", "shift", "l"}},
-				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "l"}},
-				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
-				"toggle_terminal": {Type: "shortcut", Keys: []string{"cmd", "j"}},
-				"command_palette": {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
-				"scroll_up":       {Type: "scroll", DeltaY: 4},
-				"scroll_down":     {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "http_hook",
-				HookEndpoint:   "/v1/hook/windsurf",
-				IdleTimeoutSec: 300,
-			},
-		},
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "zed",
-			Name:        "Zed",
-			Description: "Zed 高性能编辑器与内置 Agent Panel",
-			Icon:        "zap",
-			AccentColor: "#F59E0B",
-			Match: config.MatchRule{
-				BundleIDs:    []string{"dev.zed.Zed"},
-				ProcessNames: []string{"Zed"},
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
-			Actions: map[string]config.ActionSpec{
-				"focus":           {Type: "activate"},
-				"focus_input":     {Type: "shortcut", Keys: []string{"cmd", "\\"}},
-				"voice_toggle":    {Type: "dictation"},
-				"dictation":       {Type: "dictation"},
-				"send":            {Type: "shortcut", Keys: []string{"cmd", "return"}},
-				"approve":         {Type: "shortcut", Keys: []string{"cmd", "return"}},
-				"reject":          {Type: "shortcut", Keys: []string{"escape"}},
-				"stop":            {Type: "shortcut", Keys: []string{"escape"}},
-				"new_chat":        {Type: "shortcut", Keys: []string{"ctrl", "n"}},
-				"prev_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-				"next_session":    {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"quick_switcher":  {Type: "shortcut", Keys: []string{"cmd", "\\"}},
-				"toggle_diff":     {Type: "shortcut", Keys: []string{"ctrl", "shift", "r"}},
-				"toggle_sidebar":  {Type: "shortcut", Keys: []string{"cmd", "b"}},
-				"toggle_terminal": {Type: "shortcut", Keys: []string{"ctrl", "`"}},
-				"command_palette": {Type: "shortcut", Keys: []string{"cmd", "shift", "p"}},
-				"scroll_up":       {Type: "scroll", DeltaY: 4},
-				"scroll_down":     {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "process",
-				HookEndpoint:   "/v1/hook/zed",
-				IdleTimeoutSec: 300,
-			},
-		},
-		{
-			Version:     config.CurrentProfileVersion,
-			ID:          "opencode",
-			Name:        "OpenCode",
-			Description: "OpenCode 终端 Agent 与本地 HTTP/SSE 服务 (:4096)",
-			Icon:        "cpu",
-			AccentColor: "#10B981",
-			Match: config.MatchRule{
-				BundleIDs:      append([]string(nil), commonTerminalBundleIDs...),
-				ProcessNames:   []string{"opencode"},
-				RequireProcess: "opencode",
-			},
-			Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 50},
-			Actions: map[string]config.ActionSpec{
-				"focus":        {Type: "activate"},
-				"voice_toggle": {Type: "dictation"},
-				"dictation":    {Type: "dictation"},
-				"send":         {Type: "shortcut", Keys: []string{"return"}},
-				"approve":      {Type: "shortcut", Keys: []string{"return"}},
-				"reject":       {Type: "shortcut", Keys: []string{"escape"}},
-				"stop":         {Type: "shortcut", Keys: []string{"escape"}},
-				"prev_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "["}},
-				"next_session": {Type: "shortcut", Keys: []string{"cmd", "shift", "]"}},
-				"scroll_up":    {Type: "scroll", DeltaY: 4},
-				"scroll_down":  {Type: "scroll", DeltaY: -4},
-			},
-			Status: config.StatusConfig{
-				Source:         "http_poll",
-				PollURL:        "http://127.0.0.1:4096/global/health",
-				HookEndpoint:   "/v1/hook/opencode",
-				IdleTimeoutSec: 300,
-			},
-		},
-	}
-}
-
-// NewBuiltinProfileAdapters constructs ProfileAdapters for all built-in declarative targets.
-func NewBuiltinProfileAdapters(executor macos.Executor) []TargetAdapter {
-	specs := BuiltinProfileSpecs()
-	adapters := make([]TargetAdapter, 0, len(specs))
-	for _, spec := range specs {
-		caps := AdapterCaps{
-			Hooks:          spec.Status.Source == "http_hook",
-			LocalAPI:       spec.Status.Source == "http_poll" || spec.ID == "t3-code",
-			CustomEditable: false,
-		}
-		switch spec.ID {
-		case "t3-code":
-			caps.BuiltinDictation = true
-			caps.Hooks = true
-		case "cursor", "windsurf":
-			caps.NativeApprove = true
-		case "claude-desktop":
-			caps.BuiltinDictation = true
-		}
-
-		adapter := NewProfileAdapter(spec, "builtin", caps, executor)
-		if spec.ID == "t3-code" {
-			if _, isMock := executor.(*macos.MockExecutor); !isMock {
-				cache := newT3CodeProbeCache(spec.Status.SQLitePath, "127.0.0.1:3773")
-				adapter.WithStatusProbe(cache.probe)
-				adapter.WithRunningProbe(cache.isServerAlive)
-			}
-		}
-		adapters = append(adapters, adapter)
-	}
-	return adapters
 }

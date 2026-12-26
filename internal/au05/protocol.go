@@ -4,26 +4,26 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
-// ControlID identifies one of the 6 physical controls on the Ulanzi AU05 Vibe Key.
+// ControlID 标识 Ulanzi AU05 Vibe Key 上的 6 个物理输入控件。
 type ControlID uint8
 
 const (
-	ControlKey1      ControlID = 0 // Top / Voice key
-	ControlKey2      ControlID = 1 // Middle / Confirm key
-	ControlKey3      ControlID = 2 // Bottom / Cancel key
-	ControlKnobPress ControlID = 3 // Rotary encoder click
-	ControlKnobCW    ControlID = 4 // Rotary encoder clockwise (right)
-	ControlKnobCCW   ControlID = 5 // Rotary encoder counter-clockwise (left)
+	ControlKey1      ControlID = 0 // 顶部 / 语音键
+	ControlKey2      ControlID = 1 // 中间 / 确认键
+	ControlKey3      ControlID = 2 // 底部 / 取消键
+	ControlKnobPress ControlID = 3 // 旋钮按压
+	ControlKnobCW    ControlID = 4 // 旋钮顺时针（右旋）
+	ControlKnobCCW   ControlID = 5 // 旋钮逆时针（左旋）
 
 	controlCount = 6
 )
 
-// String returns the canonical snake_case identifier for the control.
+// String 返回控件的规范 snake_case 名称。
 func (c ControlID) String() string {
+	// Step 1: 按物理控件编号映射为可读标识符。
 	switch c {
 	case ControlKey1:
 		return "key1"
@@ -42,18 +42,19 @@ func (c ControlID) String() string {
 	}
 }
 
-// IsValid reports whether c is one of the 6 known AU05 physical controls.
+// IsValid 判断 c 是否为 6 个合法 AU05 物理控件之一。
 func (c ControlID) IsValid() bool {
 	return c <= ControlKnobCCW
 }
 
-// IsRotary reports whether c is a rotational detent (4 or 5), which only emits press pulses.
+// IsRotary 判断 c 是否为仅上报按下脉冲的旋钮旋转事件（4 或 5）。
 func (c ControlID) IsRotary() bool {
 	return c == ControlKnobCW || c == ControlKnobCCW
 }
 
-// ParseControlID parses a canonical control name into a ControlID.
+// ParseControlID 将规范或常用别名字符串解析为 ControlID。
 func ParseControlID(s string) (ControlID, bool) {
+	// Step 1: 规范化输入字符串并匹配已知控件别名。
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "key1", "key_1", "top", "voice":
 		return ControlKey1, true
@@ -72,8 +73,7 @@ func ParseControlID(s string) (ControlID, bool) {
 	}
 }
 
-// GestureType represents both raw edges (for live UI highlight & push-to-talk) and
-// high-level gestures (for ActionEngine dispatch).
+// GestureType 表示原始按压边沿（用于 UI 高亮与 PTT）及识别后的高级手势。
 type GestureType string
 
 const (
@@ -86,7 +86,7 @@ const (
 	GestureRotateCCW   GestureType = "rotate_ccw"
 )
 
-// InputEvent is emitted by the GestureRecognizer / Manager for every raw edge or recognized gesture.
+// InputEvent 为手势识别器或 Manager 向外分发的单次硬件输入事件。
 type InputEvent struct {
 	Control       ControlID   `json:"control"`
 	ControlName   string      `json:"controlName"`
@@ -97,7 +97,7 @@ type InputEvent struct {
 	Timestamp     time.Time   `json:"timestamp"`
 }
 
-// Protocol command header types (pt[0] & 0x1F).
+// 协议帧头命令类型（pt[0] & 0x1F）。
 const (
 	CmdDevice    uint8 = 0x01
 	CmdUSB       uint8 = 0x06
@@ -106,26 +106,26 @@ const (
 	CmdDeviceFWU uint8 = 0x1F
 )
 
-// Notice subtypes (pt[1] when cmd == CmdNotice).
+// 异步通知子类型（当 cmd == CmdNotice 时的 pt[1]）。
 const (
 	NoticeKeyEvent  uint8 = 0x10
 	NoticeHeartbeat uint8 = 0x7B
 )
 
-// Config access codes (pt[3] low nibble on request; +0x10 on reply).
+// 配置读写访问码（请求位于 pt[3] 低半字节，回复为请求值 + 0x10）。
 const (
 	AccessRead        uint8 = 0x01
 	AccessWrite       uint8 = 0x02
 	AccessWriteConfig uint8 = 0x04
 )
 
-// OpKey identifies a (group, opcode) pair from the AU05 vendor protocol table.
+// OpKey 标识 AU05 厂商协议命令表中的一组（分组, 操作码）。
 type OpKey struct {
 	Group uint8
 	Op    uint8
 }
 
-// Known AU05 vendor operations verified from MrCroxx/olanzi and elliclee/ulanzi-au05-keys.
+// 经实机与逆向资料核验的 AU05 厂商通道操作码表。
 var (
 	OpBattery           = OpKey{0x01, 0x02}
 	OpDeviceUUID        = OpKey{0x01, 0x0A}
@@ -156,7 +156,7 @@ var (
 	OpHooksMode    = OpKey{0x0B, 0x89}
 )
 
-// LEDMode represents the AU05 indicator LED operating mode.
+// LEDMode 表示 AU05 状态指示灯的工作模式。
 type LEDMode string
 
 const (
@@ -166,14 +166,14 @@ const (
 	LEDModeUnknown   LEDMode = "unknown"
 )
 
-// RawKeyEvent represents a decoded 0x0B / 0x10 asynchronous key or knob notice.
+// RawKeyEvent 表示解密后的 0x0B / 0x10 按键或旋钮异步通知。
 type RawKeyEvent struct {
 	LogicalAction uint8
 	Pressed       bool
 	Control       ControlID
 }
 
-// ParsedFrame holds the structured decode of a 64-byte decrypted AU05 frame.
+// ParsedFrame 保存解密后 64 字节明文帧的结构化解析结果。
 type ParsedFrame struct {
 	Cmd              uint8
 	IsReply          bool
@@ -188,12 +188,12 @@ type ParsedFrame struct {
 	Raw              [PlaintextSize]byte
 }
 
-// MatchesReply reports whether f is a reply to a query/write for key.
+// MatchesReply 判断当前帧是否为指定操作码的回复报文。
 func (f ParsedFrame) MatchesReply(key OpKey) bool {
 	return f.IsReply && f.Group == key.Group && f.Op == key.Op
 }
 
-// BuildSoftwareOnline builds the host-online handoff frame (01 01 10 00 03).
+// BuildSoftwareOnline 构造软件上线握手帧（01 01 10 00 03）。
 func BuildSoftwareOnline() [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
@@ -204,7 +204,7 @@ func BuildSoftwareOnline() [PlaintextSize]byte {
 	return pt
 }
 
-// BuildSoftwareOffline builds the host-offline handoff frame (01 01 10 00 00).
+// BuildSoftwareOffline 构造软件下线归还控制权帧（01 01 10 00 00）。
 func BuildSoftwareOffline() [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
@@ -215,7 +215,7 @@ func BuildSoftwareOffline() [PlaintextSize]byte {
 	return pt
 }
 
-// BuildHeartbeat builds Ulanzi Studio's ~1 Hz heartbeat frame (06 01 23 00 01).
+// BuildHeartbeat 构造 Ulanzi Studio 1Hz 设备心跳帧（06 01 23 00 01）。
 func BuildHeartbeat() [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdUSB
@@ -226,12 +226,12 @@ func BuildHeartbeat() [PlaintextSize]byte {
 	return pt
 }
 
-// BuildHooksPoll builds the hooks-mode read frame (01 0b 89 01).
+// BuildHooksPoll 构造 Hooks 模式轮询帧（01 0b 89 01）。
 func BuildHooksPoll() [PlaintextSize]byte {
 	return BuildReadOp(OpHooksMode)
 }
 
-// BuildReadOp builds a read-only config/status query frame (01 <grp> <op> 01).
+// BuildReadOp 构造只读配置与状态查询帧（01 <grp> <op> 01）。
 func BuildReadOp(key OpKey) [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
@@ -241,7 +241,7 @@ func BuildReadOp(key OpKey) [PlaintextSize]byte {
 	return pt
 }
 
-// BuildSetStandbyTime builds the standby timeout write frame (01 01 2c 02 <u32le>).
+// BuildSetStandbyTime 构造待机时间写入帧（01 01 2c 02 <u32le>）。
 func BuildSetStandbyTime(seconds uint32) [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
@@ -252,7 +252,7 @@ func BuildSetStandbyTime(seconds uint32) [PlaintextSize]byte {
 	return pt
 }
 
-// BuildSetSleepTime builds the sleep timeout write frame (01 01 42 02 <u32le>).
+// BuildSetSleepTime 构造休眠时间写入帧（01 01 42 02 <u32le>）。
 func BuildSetSleepTime(seconds uint32) [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
@@ -263,7 +263,7 @@ func BuildSetSleepTime(seconds uint32) [PlaintextSize]byte {
 	return pt
 }
 
-// BuildWriteOpRaw builds a write frame with arbitrary payload bytes starting at offset 4.
+// BuildWriteOpRaw 构造自定义载荷写入帧（载荷从偏移 4 开始拷贝）。
 func BuildWriteOpRaw(key OpKey, access uint8, payload []byte) [PlaintextSize]byte {
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
@@ -274,24 +274,29 @@ func BuildWriteOpRaw(key OpKey, access uint8, payload []byte) [PlaintextSize]byt
 	return pt
 }
 
-// BuildReadButtonMapping builds a button mapping read frame: 01 06 50 01 <idx> 00*10 <type>.
+// BuildReadButtonMapping 构造板载按键映射读取帧（01 06 50 01 <idx> 00*10 <type>）。
 func BuildReadButtonMapping(idx ControlID, mapType uint8) [PlaintextSize]byte {
+	// Step 1: 写入设备命令头与板载映射查询操作码。
 	var pt [PlaintextSize]byte
 	pt[0] = CmdDevice
 	pt[1] = OpButtonMapping.Group
 	pt[2] = OpButtonMapping.Op
 	pt[3] = AccessRead
+	// Step 2: 填入物理控件索引与映射类型偏移字节。
 	pt[4] = uint8(idx)
 	pt[15] = mapType
 	return pt
 }
 
-// BuildKeyNotice builds a synthetic 0x0B / 0x10 key notice frame (used by VirtualTransport & tests).
+// BuildKeyNotice 构造合成的 0x0B / 0x10 按键通知帧（供模拟器与单测使用）。
 func BuildKeyNotice(ctrl ControlID, pressed bool, logicalAction uint8) [PlaintextSize]byte {
+	// Step 1: 写入通知命令字、按键子类型与逻辑动作编号。
 	var pt [PlaintextSize]byte
 	pt[0] = CmdNotice
 	pt[1] = NoticeKeyEvent
 	pt[2] = logicalAction
+
+	// Step 2: 写入按压边沿标志与物理控件索引。
 	if pressed {
 		pt[3] = 0x01
 	} else {
@@ -301,12 +306,13 @@ func BuildKeyNotice(ctrl ControlID, pressed bool, logicalAction uint8) [Plaintex
 	return pt
 }
 
-// ParseInputNotice decodes a 0x0B / 0x10 key/knob notice directly from a plaintext frame
-// with zero heap allocations. Returns ok=false if pt is not a key/knob notice.
+// ParseInputNotice 零分配解析 0x0B / 0x10 按键与旋钮异步通知帧。
 func ParseInputNotice(pt *[PlaintextSize]byte) (RawKeyEvent, bool) {
+	// Step 1: 校验命令字与按键通知子类型标志。
 	if (pt[0]&0x1F) != CmdNotice || pt[1] != NoticeKeyEvent {
 		return RawKeyEvent{}, false
 	}
+	// Step 2: 提取逻辑动作、按下边沿标志与物理控件编号。
 	return RawKeyEvent{
 		LogicalAction: pt[2],
 		Pressed:       (pt[3] & 0x01) != 0,
@@ -314,14 +320,16 @@ func ParseInputNotice(pt *[PlaintextSize]byte) (RawKeyEvent, bool) {
 	}, true
 }
 
-// ParseFrame decodes a decrypted 64-byte plaintext frame.
+// ParseFrame 解析解密后的 64 字节明文协议帧。
 func ParseFrame(pt [PlaintextSize]byte) ParsedFrame {
+	// Step 1: 提取公共命令字与回复标志。
 	f := ParsedFrame{
 		Cmd:     pt[0] & 0x1F,
 		IsReply: (pt[0] & 0x80) != 0,
 		Raw:     pt,
 	}
 
+	// Step 2: 若为异步通知帧，按子类型解析按键事件或心跳计数。
 	if f.Cmd == CmdNotice {
 		f.NoticeSub = pt[1]
 		switch pt[1] {
@@ -340,6 +348,7 @@ func ParseFrame(pt [PlaintextSize]byte) ParsedFrame {
 		return f
 	}
 
+	// Step 3: 若为读写请求/回复帧，提取分组、操作码、访问码与有效载荷。
 	f.Group = pt[1] & 0x0F
 	f.SubGroup = pt[1] >> 4
 	f.Op = pt[2]
@@ -348,7 +357,7 @@ func ParseFrame(pt [PlaintextSize]byte) ParsedFrame {
 	return f
 }
 
-// ParseDeviceOnline parses a (0x03, 0x0A) reply.
+// ParseDeviceOnline 解析 (0x03, 0x0A) 设备机身在线状态回复。
 func ParseDeviceOnline(pt [PlaintextSize]byte) (online bool, ok bool) {
 	f := ParseFrame(pt)
 	if !f.MatchesReply(OpDeviceOnline) {
@@ -357,9 +366,7 @@ func ParseDeviceOnline(pt [PlaintextSize]byte) (online bool, ok bool) {
 	return (pt[4] & 0x01) != 0, true
 }
 
-// BatteryReading holds the decoded AU05 (0x01, 0x02) battery reply.
-// Real hardware returns: pt[4:6]=u16le millivolts (e.g. 0x1015 = 4117 mV),
-// pt[6]=percentage (0..100, e.g. 0x64 = 100%), pt[7]=status/charging flag.
+// BatteryReading 保存解码后的 AU05 (0x01, 0x02) 电量与电压信息。
 type BatteryReading struct {
 	Percent   int
 	VoltageMV int
@@ -367,19 +374,19 @@ type BatteryReading struct {
 	HasCharge bool
 }
 
-// ParseBatteryReading decodes an AU05 (0x01, 0x02) battery reply, supporting both
-// real hardware [mv_lo, mv_hi, pct, chg] frames and legacy single-byte [pct] frames.
+// ParseBatteryReading 解析 AU05 (0x01, 0x02) 电量回复（兼容实机 [mV_lo, mV_hi, pct, chg] 与单字节格式）。
 func ParseBatteryReading(pt [PlaintextSize]byte) (BatteryReading, bool) {
+	// Step 1: 校验回复帧是否匹配 OpBattery。
 	f := ParseFrame(pt)
 	if !f.MatchesReply(OpBattery) {
 		return BatteryReading{Percent: -1}, false
 	}
 
+	// Step 2: 优先识别实机毫伏+百分比格式（2800..4600 mV）。
 	mv := int(binary.LittleEndian.Uint16(pt[4:6]))
 	if mv >= 2800 && mv <= 4600 {
 		pct := int(pt[6])
 		if pct > 100 {
-			// Voltage-curve fallback (1S Li-ion 3300mV..4150mV -> 0..100%).
 			pct = (mv - 3300) * 100 / (4150 - 3300)
 			if pct < 0 {
 				pct = 0
@@ -395,16 +402,14 @@ func ParseBatteryReading(pt [PlaintextSize]byte) (BatteryReading, bool) {
 		}, true
 	}
 
-	// Legacy single-byte test/fallback frame: pt[4]=percent (0..100), pt[5]==0, pt[6]==0.
+	// Step 3: 兼容单字节百分比回退格式（pt[4]=0..100 且 pt[5]==0, pt[6]==0）。
 	if pt[4] <= 100 && pt[5] == 0 && pt[6] == 0 {
-		return BatteryReading{
-			Percent: int(pt[4]),
-		}, true
+		return BatteryReading{Percent: int(pt[4])}, true
 	}
 	return BatteryReading{Percent: -1}, false
 }
 
-// ParseBatteryReply parses a (0x01, 0x02) battery reply and returns battery percentage (0..100).
+// ParseBatteryReply 解析 (0x01, 0x02) 电量回复并返回百分比（0..100）。
 func ParseBatteryReply(pt [PlaintextSize]byte) (percent int, ok bool) {
 	r, ok := ParseBatteryReading(pt)
 	if !ok {
@@ -413,7 +418,7 @@ func ParseBatteryReply(pt [PlaintextSize]byte) (percent int, ok bool) {
 	return r.Percent, true
 }
 
-// ParseChargingReply parses a (0x08, 0x02) charging status reply.
+// ParseChargingReply 解析 (0x08, 0x02) 充电状态回复。
 func ParseChargingReply(pt [PlaintextSize]byte) (charging bool, ok bool) {
 	f := ParseFrame(pt)
 	if !f.MatchesReply(OpCharging) {
@@ -422,13 +427,14 @@ func ParseChargingReply(pt [PlaintextSize]byte) (charging bool, ok bool) {
 	return pt[4] != 0, true
 }
 
-// ParseU32LEPayload reads a little-endian uint32 from pt[4:8].
+// ParseU32LEPayload 从明文偏移 4..8 读取小端 uint32 数值。
 func ParseU32LEPayload(pt [PlaintextSize]byte) uint32 {
 	return binary.LittleEndian.Uint32(pt[4:8])
 }
 
-// ParseASCIIPayload extracts a clean printable ASCII string from pt[4:56].
+// ParseASCIIPayload 从明文偏移 4..56 提取可打印 ASCII 字符串。
 func ParseASCIIPayload(pt [PlaintextSize]byte) string {
+	// Step 1: 逐字节扫描直至 NUL 终止符，仅保留可打印 ASCII 字符。
 	var b strings.Builder
 	for _, c := range pt[4:DecryptedValidSize] {
 		if c == 0 {
@@ -441,15 +447,14 @@ func ParseASCIIPayload(pt [PlaintextSize]byte) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ParseVersionReply parses a firmware/hardware version reply, handling ASCII strings
-// (e.g. "1.0.5-sim"), real AU05 04/04 binary headers ('A' 0x00 0x00 .. major minor patch at pt[9:12]),
-// and compact packed major.minor.patch bytes.
+// ParseVersionReply 解析固件或硬件版本号（兼容 AU05 04/04 二进制头、ASCII 及紧凑三字节格式）。
 func ParseVersionReply(pt [PlaintextSize]byte) string {
-	// Real AU05 OpFirmwareVersion (04/04) binary layout:
-	// pt[4]='A'(0x41), pt[5]=0x00, pt[6]=0x00, pt[7:9]=0x28 0x28, pt[9:12]=major.minor.patch (e.g. 1.4.6).
+	// Step 1: 优先识别实机 OpFirmwareVersion (04/04) 二进制头（pt[9:12] 为 major.minor.patch）。
 	if pt[4] == 0x41 && pt[5] == 0x00 && pt[6] == 0x00 && (pt[9] != 0 || pt[10] != 0 || pt[11] != 0) {
 		return fmt.Sprintf("%d.%d.%d", pt[9], pt[10], pt[11])
 	}
+
+	// Step 2: 尝试提取 ASCII 版本字符串，其次兼容紧凑三字节版本号。
 	if s := ParseASCIIPayload(pt); len(s) >= 3 && strings.ContainsAny(s, ".0123456789") {
 		return s
 	}
@@ -457,506 +462,4 @@ func ParseVersionReply(pt [PlaintextSize]byte) string {
 		return fmt.Sprintf("%d.%d.%d", pt[4], pt[5], pt[6])
 	}
 	return ""
-}
-
-const (
-	// DefaultLongPressThreshold is the default hold duration to trigger a LongPress gesture.
-	DefaultLongPressThreshold = 450 * time.Millisecond
-	// MinLongPressThreshold is the minimum allowed runtime LongPress threshold.
-	MinLongPressThreshold = 150 * time.Millisecond
-	// MaxLongPressThreshold is the maximum allowed runtime LongPress threshold.
-	MaxLongPressThreshold = 1500 * time.Millisecond
-	// DefaultDoublePressWindow is the default max interval between tap 1 release and tap 2 down
-	// to classify a DoublePress on controls where double-press is enabled.
-	DefaultDoublePressWindow = 260 * time.Millisecond
-	// MinDoublePressWindow is the minimum allowed runtime DoublePress window.
-	MinDoublePressWindow = 150 * time.Millisecond
-	// MaxDoublePressWindow is the maximum allowed runtime DoublePress window.
-	MaxDoublePressWindow = 600 * time.Millisecond
-	// DefaultDebounceWindow is the default mechanical switch anti-chatter window applied
-	// strictly to rapid up->down bounce glitches (0ms latency on initial Key Down for PTT).
-	DefaultDebounceWindow = 20 * time.Millisecond
-	// DefaultStaleHoldTimeout recovers a slot if a 2.4GHz wireless Up packet is ever lost over RF.
-	DefaultStaleHoldTimeout = 60 * time.Second
-)
-
-// GestureRecognizer converts raw AU05 key/knob edges into raw down/up events plus
-// high-level gestures (ShortPress, optional DoublePress, LongPress >= threshold, RotateCW, RotateCCW).
-//
-// Mechanical switch debounce suppresses rapid up->down contact chatter within
-// debounceWindow while preserving 0ms latency on initial Key Down (essential for PTT).
-// DoublePress disambiguation is opt-in per control so non-double-press controls retain 0ms ShortPress latency.
-//
-// Rotary controls (ControlKnobCW=4, ControlKnobCCW=5) only emit down pulses from hardware;
-// the recognizer turns each down pulse directly into RotateCW / RotateCCW with 0 allocs/op.
-type GestureRecognizer struct {
-	emitMu             sync.Mutex // serializes dispatch order (Down -> LongPress -> Up / DoublePress)
-	mu                 sync.Mutex
-	longPressThreshold time.Duration
-	doublePressWindow  time.Duration
-	debounceWindow     time.Duration
-	staleHoldTimeout   time.Duration
-	emit               func(InputEvent)
-	nowFn              func() time.Time
-	afterFunc          func(time.Duration, func()) *time.Timer
-	slots              [controlCount]pressState
-	lastUpAt           [controlCount]time.Time
-	suppressedBounces  uint64
-}
-
-type pressState struct {
-	active             bool
-	gen                uint64
-	downAt             time.Time
-	logicalAction      uint8
-	simulated          bool
-	longFired          bool
-	timer              *time.Timer
-	doublePressEnabled bool
-	pendingSingle      bool
-	pendingSingleGen   uint64
-	pendingSingleDurMs int64
-	pendingSingleLog   uint8
-	pendingSingleSim   bool
-	doubleTimer        *time.Timer
-	inSecondTap        bool
-}
-
-// NewGestureRecognizer creates a GestureRecognizer emitting recognized events to emit.
-func NewGestureRecognizer(threshold time.Duration, emit func(InputEvent)) *GestureRecognizer {
-	if threshold <= 0 {
-		threshold = DefaultLongPressThreshold
-	}
-	return &GestureRecognizer{
-		longPressThreshold: threshold,
-		doublePressWindow:  DefaultDoublePressWindow,
-		debounceWindow:     DefaultDebounceWindow,
-		staleHoldTimeout:   DefaultStaleHoldTimeout,
-		emit:               emit,
-		nowFn:              time.Now,
-	}
-}
-
-// SetDoublePressEnabled enables or disables software DoublePress detection on ctrl.
-// Controls with double-press disabled fire ShortPress immediately on release (0ms latency).
-func (g *GestureRecognizer) SetDoublePressEnabled(ctrl ControlID, enabled bool) {
-	if !ctrl.IsValid() || ctrl.IsRotary() {
-		return
-	}
-	g.emitMu.Lock()
-	defer g.emitMu.Unlock()
-	g.mu.Lock()
-	st := &g.slots[int(ctrl)]
-	st.doublePressEnabled = enabled
-	if !enabled && st.pendingSingle {
-		st.pendingSingle = false
-		st.pendingSingleGen++
-		if st.doubleTimer != nil {
-			st.doubleTimer.Stop()
-		}
-	}
-	g.mu.Unlock()
-}
-
-// SetLongPressThreshold updates the live LongPress threshold (clamped to 150ms..1500ms).
-func (g *GestureRecognizer) SetLongPressThreshold(d time.Duration) {
-	if d <= 0 {
-		d = DefaultLongPressThreshold
-	} else if d < MinLongPressThreshold {
-		d = MinLongPressThreshold
-	} else if d > MaxLongPressThreshold {
-		d = MaxLongPressThreshold
-	}
-	g.mu.Lock()
-	g.longPressThreshold = d
-	g.mu.Unlock()
-}
-
-// LongPressThreshold returns the active LongPress hold threshold.
-func (g *GestureRecognizer) LongPressThreshold() time.Duration {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.longPressThreshold
-}
-
-// SetDoublePressWindow configures the double-press disambiguation window (clamped to 150ms..600ms).
-func (g *GestureRecognizer) SetDoublePressWindow(d time.Duration) {
-	if d <= 0 {
-		d = DefaultDoublePressWindow
-	} else if d < MinDoublePressWindow {
-		d = MinDoublePressWindow
-	} else if d > MaxDoublePressWindow {
-		d = MaxDoublePressWindow
-	}
-	g.mu.Lock()
-	g.doublePressWindow = d
-	g.mu.Unlock()
-}
-
-// DoublePressWindow returns the active double-press disambiguation window.
-func (g *GestureRecognizer) DoublePressWindow() time.Duration {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.doublePressWindow
-}
-
-// SetStaleHoldTimeout configures recovery timeout if a wireless Up packet is dropped over RF.
-func (g *GestureRecognizer) SetStaleHoldTimeout(d time.Duration) {
-	g.mu.Lock()
-	if d < 0 {
-		d = 0
-	}
-	g.staleHoldTimeout = d
-	g.mu.Unlock()
-}
-
-// SetDebounceWindow configures the anti-chatter window for rapid up->down bounces.
-// Pass <= 0 to disable debouncing.
-func (g *GestureRecognizer) SetDebounceWindow(d time.Duration) {
-	g.mu.Lock()
-	if d < 0 {
-		d = 0
-	}
-	g.debounceWindow = d
-	g.mu.Unlock()
-}
-
-// SuppressedBounces returns the number of rapid up->down mechanical switch bounces filtered.
-func (g *GestureRecognizer) SuppressedBounces() uint64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.suppressedBounces
-}
-
-// HandleRaw processes a single raw physical edge (pressed=true for down, false for up).
-func (g *GestureRecognizer) HandleRaw(ctrl ControlID, pressed bool, logicalAction uint8, simulated bool) {
-	if !ctrl.IsValid() {
-		return
-	}
-	now := g.nowFn()
-
-	// Rotary controls (4=CW, 5=CCW) only send down pulses on AU05 hardware (0 allocs/op).
-	if ctrl.IsRotary() {
-		if !pressed {
-			return
-		}
-		gesture := GestureRotateCW
-		if ctrl == ControlKnobCCW {
-			gesture = GestureRotateCCW
-		}
-		g.emitMu.Lock()
-		g.dispatch(InputEvent{
-			Control:       ctrl,
-			ControlName:   ctrl.String(),
-			Gesture:       gesture,
-			LogicalAction: logicalAction,
-			Simulated:     simulated,
-			Timestamp:     now,
-		})
-		g.emitMu.Unlock()
-		return
-	}
-
-	idx := int(ctrl)
-	g.emitMu.Lock()
-	defer g.emitMu.Unlock()
-
-	if pressed {
-		g.mu.Lock()
-		st := &g.slots[idx]
-		if st.active {
-			// Recover cleanly if an earlier wireless Up notice was dropped over 2.4GHz RF.
-			if g.staleHoldTimeout > 0 && now.Sub(st.downAt) >= g.staleHoldTimeout {
-				st.active = false
-				st.longFired = false
-				st.inSecondTap = false
-				if st.timer != nil {
-					st.timer.Stop()
-				}
-			} else {
-				// Already pressed; ignore duplicate down.
-				g.mu.Unlock()
-				return
-			}
-		}
-		// Anti-chatter: suppress rapid up->down bounce glitches after a settled release
-		// while preserving 0ms latency on initial Key Down for PTT.
-		if g.debounceWindow > 0 && !g.lastUpAt[idx].IsZero() && now.Sub(g.lastUpAt[idx]) < g.debounceWindow {
-			g.suppressedBounces++
-			g.mu.Unlock()
-			return
-		}
-
-		// If a 2nd tap arrives while a single-press timer is pending, promote to DoublePress.
-		st.inSecondTap = false
-		if st.pendingSingle {
-			st.pendingSingle = false
-			st.pendingSingleGen++
-			if st.doubleTimer != nil {
-				st.doubleTimer.Stop()
-			}
-			st.inSecondTap = true
-		}
-
-		st.active = true
-		st.gen++
-		st.downAt = now
-		st.logicalAction = logicalAction
-		st.simulated = simulated
-		st.longFired = false
-		if g.afterFunc != nil {
-			if st.timer != nil {
-				st.timer.Stop()
-			}
-			c := ctrl
-			gen := st.gen
-			st.timer = g.afterFunc(g.longPressThreshold, func() {
-				g.fireLongPress(c, gen)
-			})
-		} else if st.timer == nil {
-			c := ctrl
-			st.timer = time.AfterFunc(g.longPressThreshold, func() {
-				g.fireLongPress(c, 0)
-			})
-		} else {
-			// Reuse pre-allocated timer with 0 heap allocations.
-			st.timer.Reset(g.longPressThreshold)
-		}
-		g.mu.Unlock()
-
-		g.dispatch(InputEvent{
-			Control:       ctrl,
-			ControlName:   ctrl.String(),
-			Gesture:       GestureDown,
-			LogicalAction: logicalAction,
-			Simulated:     simulated,
-			Timestamp:     now,
-		})
-		return
-	}
-
-	// Key/knob release (up)
-	g.mu.Lock()
-	st := &g.slots[idx]
-	if !st.active {
-		// Unmatched up (e.g. paired with a suppressed mechanical bounce-down); ignore cleanly.
-		g.mu.Unlock()
-		return
-	}
-	st.active = false
-	downAt := st.downAt
-	longFired := st.longFired
-	inSecondTap := st.inSecondTap
-	st.inSecondTap = false
-	doubleEnabled := st.doublePressEnabled
-	downLogical := st.logicalAction
-	downSim := st.simulated
-	if st.timer != nil {
-		st.timer.Stop()
-	}
-	held := now.Sub(downAt)
-	// Only arm release-debounce after a settled press (>= debounceWindow) so brief
-	// press-chatter on initial contact never causes the settled PTT down edge to be dropped.
-	if g.debounceWindow == 0 || held >= g.debounceWindow {
-		g.lastUpAt[idx] = now
-	}
-
-	durMs := held.Milliseconds()
-	if durMs < 0 {
-		durMs = 0
-	}
-
-	deferSingle := false
-	if !longFired && held < g.longPressThreshold && !inSecondTap && doubleEnabled && g.doublePressWindow > 0 {
-		deferSingle = true
-		st.pendingSingle = true
-		st.pendingSingleGen++
-		st.pendingSingleDurMs = durMs
-		st.pendingSingleLog = downLogical
-		st.pendingSingleSim = downSim
-		c := ctrl
-		gen := st.pendingSingleGen
-		if g.afterFunc != nil {
-			if st.doubleTimer != nil {
-				st.doubleTimer.Stop()
-			}
-			st.doubleTimer = g.afterFunc(g.doublePressWindow, func() {
-				g.firePendingSingle(c, gen)
-			})
-		} else if st.doubleTimer == nil {
-			st.doubleTimer = time.AfterFunc(g.doublePressWindow, func() {
-				g.firePendingSingle(c, 0)
-			})
-		} else {
-			st.doubleTimer.Reset(g.doublePressWindow)
-		}
-	}
-	g.mu.Unlock()
-
-	// Preserve strict ordering: if held >= threshold before the timer fired, emit
-	// GestureLongPress BEFORE GestureUp (matching timer-driven Down -> LongPress -> Up).
-	if !longFired && held >= g.longPressThreshold {
-		g.dispatch(InputEvent{
-			Control:       ctrl,
-			ControlName:   ctrl.String(),
-			Gesture:       GestureLongPress,
-			LogicalAction: downLogical,
-			DurationMs:    durMs,
-			Simulated:     downSim,
-			Timestamp:     now,
-		})
-		g.dispatch(InputEvent{
-			Control:       ctrl,
-			ControlName:   ctrl.String(),
-			Gesture:       GestureUp,
-			LogicalAction: logicalAction,
-			DurationMs:    durMs,
-			Simulated:     simulated,
-			Timestamp:     now,
-		})
-		return
-	}
-
-	g.dispatch(InputEvent{
-		Control:       ctrl,
-		ControlName:   ctrl.String(),
-		Gesture:       GestureUp,
-		LogicalAction: logicalAction,
-		DurationMs:    durMs,
-		Simulated:     simulated,
-		Timestamp:     now,
-	})
-
-	if !longFired {
-		if inSecondTap {
-			g.dispatch(InputEvent{
-				Control:       ctrl,
-				ControlName:   ctrl.String(),
-				Gesture:       GestureDoublePress,
-				LogicalAction: downLogical,
-				DurationMs:    durMs,
-				Simulated:     downSim,
-				Timestamp:     now,
-			})
-		} else if !deferSingle {
-			g.dispatch(InputEvent{
-				Control:       ctrl,
-				ControlName:   ctrl.String(),
-				Gesture:       GestureShortPress,
-				LogicalAction: downLogical,
-				DurationMs:    durMs,
-				Simulated:     downSim,
-				Timestamp:     now,
-			})
-		}
-	}
-}
-
-func (g *GestureRecognizer) firePendingSingle(ctrl ControlID, expectedGen uint64) {
-	idx := int(ctrl)
-	g.emitMu.Lock()
-	defer g.emitMu.Unlock()
-
-	g.mu.Lock()
-	st := &g.slots[idx]
-	now := g.nowFn()
-	if !st.pendingSingle || st.active || (expectedGen != 0 && st.pendingSingleGen != expectedGen) {
-		g.mu.Unlock()
-		return
-	}
-	if !g.lastUpAt[idx].IsZero() && now.Sub(g.lastUpAt[idx]) < g.doublePressWindow {
-		g.mu.Unlock()
-		return
-	}
-	st.pendingSingle = false
-	durMs := st.pendingSingleDurMs
-	logical := st.pendingSingleLog
-	sim := st.pendingSingleSim
-	g.mu.Unlock()
-
-	g.dispatch(InputEvent{
-		Control:       ctrl,
-		ControlName:   ctrl.String(),
-		Gesture:       GestureShortPress,
-		LogicalAction: logical,
-		DurationMs:    durMs,
-		Simulated:     sim,
-		Timestamp:     now,
-	})
-}
-
-func (g *GestureRecognizer) fireLongPress(ctrl ControlID, expectedGen uint64) {
-	idx := int(ctrl)
-	g.emitMu.Lock()
-	defer g.emitMu.Unlock()
-
-	g.mu.Lock()
-	st := &g.slots[idx]
-	now := g.nowFn()
-	// Guard against stale reused-timer callbacks: check per-press generation when provided,
-	// and require monotonic elapsed duration >= full longPressThreshold.
-	if !st.active || st.longFired || (expectedGen != 0 && st.gen != expectedGen) || now.Sub(st.downAt) < g.longPressThreshold {
-		g.mu.Unlock()
-		return
-	}
-	st.longFired = true
-	durMs := now.Sub(st.downAt).Milliseconds()
-	if durMs < g.longPressThreshold.Milliseconds() {
-		durMs = g.longPressThreshold.Milliseconds()
-	}
-	logical := st.logicalAction
-	sim := st.simulated
-	g.mu.Unlock()
-
-	g.dispatch(InputEvent{
-		Control:       ctrl,
-		ControlName:   ctrl.String(),
-		Gesture:       GestureLongPress,
-		LogicalAction: logical,
-		DurationMs:    durMs,
-		Simulated:     sim,
-		Timestamp:     now,
-	})
-}
-
-// PressedControls returns the sorted list of currently held non-rotary controls.
-func (g *GestureRecognizer) PressedControls() []ControlID {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := make([]ControlID, 0, 4)
-	for i := 0; i < 4; i++ {
-		if g.slots[i].active {
-			out = append(out, ControlID(i))
-		}
-	}
-	return out
-}
-
-// Reset cancels all active press timers and clears held & debounce state.
-// Acquires emitMu before mu so any in-flight fireLongPress completes before Reset returns.
-func (g *GestureRecognizer) Reset() {
-	g.emitMu.Lock()
-	defer g.emitMu.Unlock()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for i := 0; i < controlCount; i++ {
-		if g.slots[i].timer != nil {
-			g.slots[i].timer.Stop()
-		}
-		if g.slots[i].doubleTimer != nil {
-			g.slots[i].doubleTimer.Stop()
-		}
-		g.slots[i].active = false
-		g.slots[i].longFired = false
-		g.slots[i].pendingSingle = false
-		g.slots[i].pendingSingleGen++
-		g.slots[i].inSecondTap = false
-		g.lastUpAt[i] = time.Time{}
-	}
-}
-
-func (g *GestureRecognizer) dispatch(ev InputEvent) {
-	if g.emit != nil {
-		g.emit(ev)
-	}
 }

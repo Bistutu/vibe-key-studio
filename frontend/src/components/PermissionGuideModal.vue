@@ -21,6 +21,7 @@ const emit = defineEmits<{
   refreshState: [];
 }>();
 
+// 监听全局 Escape 键以关闭权限引导弹窗
 function onKeydown(ev: KeyboardEvent) {
   if (!props.open) return;
   if (ev.key === "Escape") {

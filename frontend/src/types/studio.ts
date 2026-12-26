@@ -238,6 +238,7 @@ export interface SelfCheckReport {
 }
 
 export interface UsageStats {
+  todayDate?: string;
   todayTaps: number;
   todayVoice: number;
   totalActions: number;
@@ -364,6 +365,7 @@ export const STATUS_META: Record<
   },
 };
 
+// 根据 Agent 状态返回对应的中文标签与样式配置，未知状态安全回退为空闲
 export function getStatusMeta(status?: string) {
   if (status && status in STATUS_META) {
     return STATUS_META[status as AgentStatus];

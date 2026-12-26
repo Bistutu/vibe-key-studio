@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { computeUsageStatsClient, formatHumanActivity } from "../lib/studioHelpers";
+import { formatHumanActivity, resolveUsageStats } from "../lib/studioHelpers";
 import type { StudioState } from "../types/studio";
 
 const props = defineProps<{
@@ -9,18 +9,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   clearActivities: [];
+  resetStats: [];
 }>();
 
-const usageStats = computed(() => {
-  if (
-    props.state.usageStats &&
-    Array.isArray(props.state.usageStats.hourlyActivity) &&
-    props.state.usageStats.hourlyActivity.length === 24
-  ) {
-    return props.state.usageStats;
-  }
-  return computeUsageStatsClient(props.state.activities);
-});
+const usageStats = computed(() => resolveUsageStats(props.state.usageStats));
 
 const maxHourCount = computed(() => Math.max(...usageStats.value.hourlyActivity, 1));
 
@@ -58,16 +50,29 @@ const humanActivities = computed(() =>
 
         <div class="meso-bento px-4 py-3.5">
           <div class="text-[11.5px] font-medium text-[var(--p-text-2)]">累计触发</div>
-          <div class="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums">
+          <div
+            data-testid="stats-total-actions"
+            class="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums"
+          >
             {{ usageStats.totalActions }}
           </div>
-          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">本次会话记录</div>
+          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">持久累计统计（不受活动条数上限影响）</div>
         </div>
       </div>
 
       <!-- 24-Hour Distribution Card -->
       <section>
-        <div class="meso-section-title">今日 24 小时分布</div>
+        <div class="mb-2 flex items-center justify-between">
+          <div class="meso-section-title mb-0">今日 24 小时分布</div>
+          <button
+            type="button"
+            data-testid="stats-reset-btn"
+            class="ui-btn-ghost"
+            @click="emit('resetStats')"
+          >
+            重置统计
+          </button>
+        </div>
         <div class="meso-bento px-4 py-4">
           <div class="flex h-[74px] items-end gap-1">
             <div
@@ -105,7 +110,7 @@ const humanActivities = computed(() =>
       <section data-testid="activity-feed">
         <div class="mb-2 flex items-center justify-between">
           <div class="meso-section-title mb-0">
-            最近活动
+            最近活动（最近 100 条）
             <span class="ml-1.5 text-[11.5px] font-normal text-[var(--p-text-3)] tabular-nums">
               {{ humanActivities.length }}
             </span>

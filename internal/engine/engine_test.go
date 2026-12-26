@@ -1229,8 +1229,7 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
 
-	// Even when LockedTarget is pinned to Antigravity, default AutoJumpOnKey=false keeps Global Foreground Mode!
-	_ = mgr.SetLockedTarget("antigravity")
+	// Default RoutingAutoFollow + AutoJumpOnKey=false keeps Global Foreground Mode with zero window hijacking.
 
 	// 1. Key 1 PTT while Chrome is frontmost -> ZERO ActivateApp, ZERO FocusInputBox, holds Right Option in Chrome!
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
@@ -1281,7 +1280,7 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 		}
 	}
 
-	// 4. Keys 1/2/3 while Codex (enabled AI app) is frontmost -> adapts to Codex (even when Antigravity is locked!) with ZERO ActivateApp!
+	// 4. Keys 1/2/3 while Codex (enabled AI app) is frontmost -> adapts to Codex with ZERO ActivateApp!
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
 	mock.ResetCalls()
 	codexDbl := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
@@ -1295,7 +1294,29 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 		}
 	}
 
-	// 5. Knob Short Press (ActionFocus) STILL explicitly jumps to locked Antigravity!
+	// 5. Bug #2: Explicit Target Lock (RoutingLocked) is strictly respected in BOTH ExecuteAction and startPTT
+	//    even when AutoJumpOnKey=false!
+	if err := mgr.SetLockedTarget("antigravity"); err != nil {
+		t.Fatalf("SetLockedTarget: %v", err)
+	}
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
+	mock.ResetCalls()
+	lockedAct := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if lockedAct == nil || !lockedAct.OK || lockedAct.TargetID != "antigravity" {
+		t.Fatalf("Bug #2: expected RoutingLocked action to route to locked Antigravity, got %+v", lockedAct)
+	}
+	mock.ResetCalls()
+	lockedPTTStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	lockedPTTStop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if lockedPTTStart == nil || !lockedPTTStart.OK || lockedPTTStart.TargetID != "antigravity" {
+		t.Fatalf("Bug #2: expected RoutingLocked PTT to route to locked Antigravity, got %+v", lockedPTTStart)
+	}
+	if lockedPTTStop == nil || !lockedPTTStop.OK {
+		t.Fatalf("expected locked PTT stop to succeed, got %+v", lockedPTTStop)
+	}
+
+	// 6. Knob Short Press (ActionFocus) explicitly jumps to locked Antigravity!
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
 	mock.ResetCalls()
 	jump := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureShortPress})
 	if jump == nil || !jump.OK || jump.TargetID != "antigravity" {
@@ -1309,5 +1330,131 @@ func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
 	}
 	if !foundJump {
 		t.Fatalf("expected Knob Short Press to call ActivateApp(antigravity), calls=%+v", mock.RecordedCalls())
+	}
+}
+
+func TestPhase2BugFixesCountedCallbackDisabledFrontmostStudioPTTAndFocusOverride(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+
+	// Bug #1: SetActionCountedCallback fires ONCE per completed user action (ptt_stop held&ok, regular ok);
+	// NEVER on ptt_start, hook activity, or failed actions!
+	var totalCounted, voiceCounted, nonVoiceCounted int
+	eng.SetActionCountedCallback(func(isVoice bool) {
+		totalCounted++
+		if isVoice {
+			voiceCounted++
+		} else {
+			nonVoiceCounted++
+		}
+	})
+
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
+	start := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if start == nil || !start.OK {
+		t.Fatalf("ptt start failed: %+v", start)
+	}
+	if totalCounted != 0 {
+		t.Fatalf("Bug #1: ptt_start must NOT increment action count, got %d", totalCounted)
+	}
+	stop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if stop == nil || !stop.OK {
+		t.Fatalf("ptt stop failed: %+v", stop)
+	}
+	if totalCounted != 1 || voiceCounted != 1 || nonVoiceCounted != 0 {
+		t.Fatalf("Bug #1: expected 1 voice action after ptt_stop, got total=%d voice=%d nonVoice=%d", totalCounted, voiceCounted, nonVoiceCounted)
+	}
+
+	// Regular user action increments non-voice count once.
+	k2 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if k2 == nil || !k2.OK {
+		t.Fatalf("Key 2 failed: %+v", k2)
+	}
+	if totalCounted != 2 || nonVoiceCounted != 1 {
+		t.Fatalf("Bug #1: expected 1 non-voice action after Key 2, got total=%d nonVoice=%d", totalCounted, nonVoiceCounted)
+	}
+
+	// Hook activity must NOT increment count.
+	eng.RecordHookActivity(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
+	if totalCounted != 2 {
+		t.Fatalf("Bug #1: RecordHookActivity must NOT increment count, got %d", totalCounted)
+	}
+
+	// Bug #4: Disabled Cursor frontmost in Global Foreground Mode -> refusal with 0 OS calls & 0 count increment.
+	if err := mgr.SetTargetEnabled("cursor", false); err != nil {
+		t.Fatalf("SetTargetEnabled(cursor, false): %v", err)
+	}
+	eng.SyncDisabledTargets([]string{"cursor"})
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}
+	mock.ResetCalls()
+
+	disKey := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if disKey == nil || disKey.OK || !strings.Contains(disKey.Message, "未启用") {
+		t.Fatalf("Bug #4: expected disabled refusal for Key 2 in disabled Cursor, got %+v", disKey)
+	}
+	disScroll := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if disScroll == nil || disScroll.OK || !strings.Contains(disScroll.Message, "未启用") {
+		t.Fatalf("Bug #4: expected disabled refusal for scroll in disabled Cursor, got %+v", disScroll)
+	}
+	disPTT := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if disPTT == nil || disPTT.OK || !strings.Contains(disPTT.Message, "未启用") || eng.PTTActive() {
+		t.Fatalf("Bug #4: expected disabled refusal for PTT in disabled Cursor, got %+v active=%v", disPTT, eng.PTTActive())
+	}
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "SendShortcut" || c.Method == "SendScroll" || c.Method == "HoldKeyDown" || c.Method == "ActivateApp" {
+			t.Fatalf("Bug #4: disabled frontmost Cursor must trigger 0 OS calls, got %+v", mock.RecordedCalls())
+		}
+	}
+	if totalCounted != 2 {
+		t.Fatalf("Bug #1/#4: failed disabled refusals must NOT increment count, got %d", totalCounted)
+	}
+
+	// Bug #5: Vibe Key Studio frontmost in Global Foreground Mode -> startPTT exits early with 0 HoldKeyDown calls.
+	if err := mgr.SetTargetEnabled("cursor", true); err != nil {
+		t.Fatalf("SetTargetEnabled(cursor, true): %v", err)
+	}
+	eng.SyncDisabledTargets(nil)
+	mock.Frontmost = macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"}
+	mock.ResetCalls()
+	studioPTT := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if studioPTT == nil || !studioPTT.OK || eng.PTTActive() || !strings.Contains(studioPTT.Message, "Vibe Key Studio") {
+		t.Fatalf("Bug #5: expected friendly early exit for PTT in Vibe Key Studio, got %+v active=%v", studioPTT, eng.PTTActive())
+	}
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "HoldKeyDown" || c.Method == "FocusInputBox" {
+			t.Fatalf("Bug #5: PTT in Vibe Key Studio must NEVER call %s; calls=%+v", c.Method, mock.RecordedCalls())
+		}
+	}
+
+	// Bug #10: startPTT uses ShortcutOverrides["focus_input"] before adapter default FocusInputShortcut().
+	pttCfg := eng.PTTConfig()
+	pttCfg.AutoFocusInput = true
+	if err := eng.UpdatePTTConfig(pttCfg); err != nil {
+		t.Fatalf("UpdatePTTConfig: %v", err)
+	}
+	eng.SyncShortcutOverrides(map[string]map[string][]string{
+		"cursor": {"focus_input": {"cmd", "opt", "k"}},
+	})
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}
+	mock.ResetCalls()
+	ovStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	ovStop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if ovStart == nil || !ovStart.OK || ovStop == nil || !ovStop.OK {
+		t.Fatalf("Bug #10: PTT with focus_input override failed: start=%+v stop=%+v", ovStart, ovStop)
+	}
+	foundOverrideHint := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "FocusInputBox" && len(c.Args) >= 2 {
+			if hint, ok := c.Args[1].([]string); ok && strings.Join(hint, "+") == "cmd+opt+k" {
+				foundOverrideHint = true
+			}
+		}
+	}
+	if !foundOverrideHint {
+		t.Fatalf("Bug #10: expected FocusInputBox to receive overridden hint cmd+opt+k, calls=%+v", mock.RecordedCalls())
 	}
 }

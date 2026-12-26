@@ -8,7 +8,7 @@ import (
 	"vibe-key-studio/internal/macos"
 )
 
-// AgentStatus represents the normalized live state of an AI coding/assistant target.
+// AgentStatus 表示规范化后的 AI 编程助手实时运行状态。
 type AgentStatus string
 
 const (
@@ -20,7 +20,7 @@ const (
 	StatusError           AgentStatus = "error"
 )
 
-// ActionID enumerates all canonical Vibe Key actions across targets and layers.
+// ActionID 枚举跨目标与功能层的标准 Vibe Key 动作标识。
 type ActionID string
 
 const (
@@ -55,10 +55,10 @@ const (
 	ActionCustom           ActionID = "custom"
 )
 
-// MatchRule aliases config.MatchRule for clean cross-package usage.
+// MatchRule 复用 config.MatchRule 以便跨包统一传递应用匹配规则。
 type MatchRule = config.MatchRule
 
-// StatusSnapshot captures a target's most recent status signal and provenance.
+// StatusSnapshot 记录目标应用最近一次状态信号及其来源。
 type StatusSnapshot struct {
 	TargetID  string      `json:"targetId"`
 	Status    AgentStatus `json:"status"`
@@ -67,7 +67,7 @@ type StatusSnapshot struct {
 	UpdatedAt time.Time   `json:"updatedAt"`
 }
 
-// AdapterCaps advertises capabilities of a TargetAdapter to the UI and engine.
+// AdapterCaps 向前端与引擎声明目标适配器的能力矩阵。
 type AdapterCaps struct {
 	Hooks            bool `json:"hooks"`
 	LocalAPI         bool `json:"localApi"`
@@ -76,7 +76,7 @@ type AdapterCaps struct {
 	CustomEditable   bool `json:"customEditable"`
 }
 
-// TargetInfo is the serializable view of a registered target for the frontend.
+// TargetInfo 是向前端序列化的已注册目标摘要视图。
 type TargetInfo struct {
 	ID           string              `json:"id"`
 	Name         string              `json:"name"`
@@ -96,9 +96,7 @@ type TargetInfo struct {
 	Profile      *config.ProfileSpec `json:"profile,omitempty"`
 }
 
-// TargetAdapter is the unified interface implemented by rich built-in adapters
-// (Antigravity, Codex) and declarative JSON ProfileAdapters (Claude Desktop, T3 Code,
-// Claude Code, Cursor, Windsurf, Zed, OpenCode, and any user-created custom app).
+// TargetAdapter 定义所有内置适配器与自定义声明式 Profile 适配器的统一契约。
 type TargetAdapter interface {
 	ID() string
 	Name() string
@@ -114,39 +112,37 @@ type TargetAdapter interface {
 	Capabilities() AdapterCaps
 }
 
-// ProfileProvider is optionally implemented by adapters backed by a config.ProfileSpec.
+// ProfileProvider 由支持导出底层 ProfileSpec 的适配器可选实现。
 type ProfileProvider interface {
 	ProfileSpec() *config.ProfileSpec
 }
 
-// ReadOnlyActionsProvider is optionally implemented by adapters to expose an immutable
-// read-only Actions map for zero-clone snapshot serialization (callers must never mutate it).
+// ReadOnlyActionsProvider 由适配器可选实现，用于快照阶段零拷贝读取不可变动作表。
 type ReadOnlyActionsProvider interface {
 	ReadOnlyActions() map[string]config.ActionSpec
 }
 
-// FocusInputHintProvider is optionally implemented by adapters that expose a native
-// keyboard shortcut for focusing the chat composer input box (Tier 1 in 3-tier FocusInputBox).
+// FocusInputHintProvider 由支持原生聚焦输入框快捷键的适配器可选实现。
 type FocusInputHintProvider interface {
 	FocusInputShortcut() []string
 }
 
-// SnapshotAwareAdapter is optionally implemented by adapters that can compute running state
-// and live status directly from a bulk macos.RunningSnapshot without re-enumerating processes.
+// SnapshotAwareAdapter 由支持直接消费批量 RunningSnapshot 的适配器可选实现。
 type SnapshotAwareAdapter interface {
 	DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool
 	GetStatusFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) (StatusSnapshot, error)
 }
 
-// ActionMeta describes a canonical action for the visual keymap editor.
+// ActionMeta 描述可视化键位编辑器中的标准动作元数据。
 type ActionMeta struct {
 	ID       ActionID `json:"id"`
 	Label    string   `json:"label"`
 	Category string   `json:"category"` // agent | navigation | workspace | system
 }
 
-// CanonicalActionCatalog returns the ordered list of actions available in the UI keymap editor.
+// CanonicalActionCatalog 返回供 UI 键位编辑器展示的标准动作有序清单。
 func CanonicalActionCatalog() []ActionMeta {
+	// Step 1: 返回按分类排列的标准动作元数据列表。
 	return []ActionMeta{
 		{ID: ActionPushToTalk, Label: "按住说话 (豆包 PTT)", Category: "agent"},
 		{ID: ActionVoiceToggle, Label: "语音输入 (原生)", Category: "agent"},
@@ -178,11 +174,13 @@ func CanonicalActionCatalog() []ActionMeta {
 	}
 }
 
-// ScrollStepsFromParams extracts the coalesced rotary step multiplier from action params (clamped to [1, 12]).
+// ScrollStepsFromParams 从动作参数中解析旋钮合并步数，并钳制在 [1, 12] 范围内。
 func ScrollStepsFromParams(params map[string]any) int {
+	// Step 1: 参数为空时回退默认步数 1。
 	if params == nil {
 		return 1
 	}
+	// Step 2: 兼容 int/int64/float64 数值类型并钳制上下界。
 	steps := 1
 	switch v := params["steps"].(type) {
 	case int:
@@ -201,9 +199,9 @@ func ScrollStepsFromParams(params map[string]any) int {
 	return steps
 }
 
-// ScrollDeltaFromParams returns an explicit scroll deltaY from params["deltaY"] when provided,
-// otherwise falls back to baseDelta * ScrollStepsFromParams(params).
+// ScrollDeltaFromParams 优先读取显式传入的 deltaY，否则按 baseDelta 与步数相乘计算滚动量。
 func ScrollDeltaFromParams(params map[string]any, baseDelta int) int {
+	// Step 1: 若调用方已计算带方向与灵敏度的显式 deltaY，则直接使用。
 	if params != nil {
 		switch v := params["deltaY"].(type) {
 		case int:
@@ -220,10 +218,11 @@ func ScrollDeltaFromParams(params map[string]any, baseDelta int) int {
 			}
 		}
 	}
+	// Step 2: 回退按默认滚动步长与合并刻度相乘。
 	return baseDelta * ScrollStepsFromParams(params)
 }
 
-// SkipActivateFromParams reports whether the caller requested skipping target activation (e.g. fast scroll ticks).
+// SkipActivateFromParams 判断调用方是否请求跳过自动激活目标窗口（如全局前景或快速滚动）。
 func SkipActivateFromParams(params map[string]any) bool {
 	if params == nil {
 		return false

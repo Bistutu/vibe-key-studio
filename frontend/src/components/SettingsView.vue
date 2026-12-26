@@ -109,10 +109,12 @@ watch(
   { immediate: true, deep: true }
 );
 
+// 提交豆包按住说话配置的增量补丁
 function patchPtt(patch: Partial<PTTConfig>) {
   emit("updatePtt", { ...props.state.ptt, ...patch });
 }
 
+// 切换豆包语音热键预设，非自定义选项立即生效
 function onPttPresetChange(val: string | number) {
   const s = String(val);
   pttPreset.value = s;
@@ -121,6 +123,7 @@ function onPttPresetChange(val: string | number) {
   }
 }
 
+// 保存用户手动输入的自定义语音组合热键
 function saveCustomPttKey() {
   const keys = pttCustomKey.value
     .split("+")
@@ -205,7 +208,9 @@ watch(
   { immediate: true, deep: true }
 );
 
+// 组装当前硬件与手势表单的完整参数载荷（用于显式点击“应用参数”）
 function buildHardwarePayload(): HardwareSettings {
+  // Step 1: 规范数值字段并合并硬件 EEPROM 参数与手势手感参数
   return {
     standbySec: Number(hwForm.standbySec),
     sleepSec: Number(hwForm.sleepSec),
@@ -219,13 +224,29 @@ function buildHardwarePayload(): HardwareSettings {
   };
 }
 
+// 显式提交硬件 EEPROM 与手感参数到 AU05 设备
 function applyHardwareSettings() {
   emit("updateHardwareSettings", buildHardwarePayload());
 }
 
+// 仅即时保存手势与滚轮手感，严格保留已持久化硬件 EEPROM 参数以避免误提交未应用修改
 function updateGestureFeel(patch: Partial<HardwareSettings>) {
+  // Step 1: 同步本地手感字段状态
   Object.assign(hwForm, patch);
-  emit("updateHardwareSettings", buildHardwarePayload());
+
+  // Step 2: 基于服务端已持久化的硬件参数拼接新手感值，避免触发多余 HID 写入
+  const persisted = props.state.device.settings;
+  emit("updateHardwareSettings", {
+    standbySec: Number(persisted.standbySec),
+    sleepSec: Number(persisted.sleepSec),
+    micNoiseReduction: Number(persisted.micNoiseReduction),
+    ledMode: persisted.ledMode as LEDMode,
+    ledBrightness: Number(persisted.ledBrightness),
+    longPressMs: Number(hwForm.longPressMs ?? 450),
+    doublePressMs: Number(hwForm.doublePressMs ?? 260),
+    scrollStep: Number(hwForm.scrollStep ?? 3),
+    naturalScroll: Boolean(hwForm.naturalScroll),
+  });
 }
 
 const deviceStatusSummary = computed(() => {
@@ -268,13 +289,17 @@ const exportCopied = ref(false);
 let webhookTimer: ReturnType<typeof setTimeout> | null = null;
 let exportTimer: ReturnType<typeof setTimeout> | null = null;
 
+// 复制正确的 /v1/hook/ Webhook 调试 curl 示例到剪贴板
 async function copyWebhook() {
-  const curl = `curl -X POST ${props.state.hookServerUrl}/hook/antigravity -H 'Content-Type: application/json' -d '{"event":"PreToolUse","detail":"等待批准"}'`;
+  // Step 1: 构造指向 /v1/hook/antigravity 的示例命令并写入剪贴板
+  const curl = `curl -X POST ${props.state.hookServerUrl}/v1/hook/antigravity -H 'Content-Type: application/json' -d '{"event":"PreToolUse","detail":"等待批准"}'`;
   try {
     await navigator.clipboard.writeText(curl);
   } catch {
-    // clipboard may be restricted in headless mode
+    // 无头浏览器环境可能限制剪贴板访问
   }
+
+  // Step 2: 触发图标态过渡并在 1.8 秒后恢复按钮标签
   webhookCopied.value = true;
   if (webhookTimer) clearTimeout(webhookTimer);
   webhookTimer = setTimeout(() => {
@@ -285,6 +310,7 @@ async function copyWebhook() {
 /* ---- Data Export / Import ---- */
 const configJsonText = ref("");
 
+// 触发配置导出并展示短暂已导出反馈
 function onExportClick() {
   emit("exportConfig");
   exportCopied.value = true;
@@ -294,12 +320,14 @@ function onExportClick() {
   }, 1800);
 }
 
+// 校验文本框非空后提交 JSON 配置导入
 function onImportClick() {
   if (!configJsonText.value.trim()) return;
   emit("importConfig", configJsonText.value.trim());
 }
 
 defineExpose({
+  // 回填后端导出的 JSON 字符串到配置文本框
   setExportedJson(raw: string) {
     configJsonText.value = raw;
   },
@@ -856,7 +884,7 @@ onUnmounted(() => {
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">
-                <div class="meso-row-title font-mono text-[12px]">{{ state.hookServerUrl }}/hook/&lt;target&gt;</div>
+                <div class="meso-row-title font-mono text-[12px]">{{ state.hookServerUrl }}/v1/hook/&lt;target&gt;</div>
                 <div class="meso-row-sub">支持外部 CLI 或自定义脚本直接推送 Agent 状态</div>
               </div>
               <button

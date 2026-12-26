@@ -138,6 +138,7 @@ const configuredActions = computed<ShortcutRow[]>(() => {
 /* ---- Live Click-to-Record Shortcut Capture ---- */
 const recordingActionId = ref<ActionID | null>(null);
 
+// 停止当前快捷键录制并卸载捕获阶段全局监听
 function stopRecording() {
   if (recordingActionId.value === null) return;
   recordingActionId.value = null;
@@ -145,12 +146,15 @@ function stopRecording() {
   window.removeEventListener("pointerdown", onRecordOutsidePointerDown, true);
 }
 
+// 捕获录制期间的键盘事件并提交规范化快捷键组合
 function onRecordKeydown(ev: KeyboardEvent) {
+  // Step 1: 拦截事件冒泡并将按键转换为规范快捷键结果
   const actId = recordingActionId.value;
   if (!actId) return;
   ev.preventDefault();
   ev.stopPropagation();
 
+  // Step 2: 单独 Esc 取消录制，合法组合立即落盘
   const res = captureShortcutFromKeyEvent(ev);
   if (res.kind === "cancel") {
     stopRecording();
@@ -162,18 +166,23 @@ function onRecordKeydown(ev: KeyboardEvent) {
   }
 }
 
+// 点击录制胶囊外部区域时取消当前快捷键录制
 function onRecordOutsidePointerDown(ev: PointerEvent) {
   const el = ev.target as HTMLElement | null;
   if (el?.closest(`[data-testid="shortcut-record-${recordingActionId.value}"]`)) return;
   stopRecording();
 }
 
+// 切换指定动作的快捷键录制状态并挂载捕获监听
 function toggleRecord(actionId: ActionID) {
+  // Step 1: 若点击同一按钮则停止录制，否则重置旧会话
   if (recordingActionId.value === actionId) {
     stopRecording();
     return;
   }
   stopRecording();
+
+  // Step 2: 进入录制态并注册全局捕获监听
   recordingActionId.value = actionId;
   window.addEventListener("keydown", onRecordKeydown, true);
   window.addEventListener("pointerdown", onRecordOutsidePointerDown, true);
@@ -188,6 +197,7 @@ onUnmounted(() => {
   stopRecording();
 });
 
+// 切换是否将 AU05 锁定到当前应用
 function onToggleLock(locked: boolean) {
   if (locked) {
     emit("lockTarget", props.target.id);
@@ -196,6 +206,7 @@ function onToggleLock(locked: boolean) {
   }
 }
 
+// 切换当前应用的实时状态同步 Hook 开关
 function onToggleHook(enabled: boolean) {
   if (!targetHook.value) return;
   if (enabled) emit("installHook", props.target.id);

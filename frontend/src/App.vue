@@ -64,6 +64,7 @@ let lastAppliedResolvedTheme: "light" | "dark" | null = null;
 let lastAppliedWindowStyle: WindowStyle | null = null;
 let lastAppliedReducedMotion: boolean | null = null;
 
+// 比较两个应用内路由对象是否指向同一页面
 function routesEqual(a: AppRoute, b: AppRoute): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === "app" && b.kind === "app") return a.appId === b.appId;
@@ -71,11 +72,15 @@ function routesEqual(a: AppRoute, b: AppRoute): boolean {
   return true;
 }
 
+// 压栈切换到新页面并维护前进/后退历史记录
 function navigateTo(next: AppRoute) {
+  // Step 1: 若目标与当前页相同则直接跳过，进入设置前记住上一个主页路由
   if (routesEqual(currentRoute.value, next)) return;
   if (currentRoute.value.kind !== "settings") {
     lastMainRoute.value = currentRoute.value;
   }
+
+  // Step 2: 截断前进分叉并追加新路由，限制历史栈上限为 40 条
   const trimmed = routeHistory.value.slice(0, historyIndex.value + 1);
   trimmed.push(next);
   if (trimmed.length > 40) trimmed.shift();
@@ -86,20 +91,24 @@ function navigateTo(next: AppRoute) {
 const canGoBack = computed(() => historyIndex.value > 0);
 const canGoForward = computed(() => historyIndex.value < routeHistory.value.length - 1);
 
+// 回退到上一个历史页面
 function goBack() {
   if (!canGoBack.value) return;
   historyIndex.value -= 1;
 }
 
+// 前进到下一个历史页面
 function goForward() {
   if (!canGoForward.value) return;
   historyIndex.value += 1;
 }
 
+// 从设置模式返回进入前的最后一个主界面路由
 function exitSettings() {
   navigateTo(lastMainRoute.value.kind === "settings" ? { kind: "home" } : lastMainRoute.value);
 }
 
+// 在右下角显示短暂轻提示并在 2.4 秒后自动收起
 function showToast(msg: string) {
   toast.value = msg;
   if (toastTimer) clearTimeout(toastTimer);
@@ -108,35 +117,44 @@ function showToast(msg: string) {
   }, 2400);
 }
 
+// 差量同步浅色/深色/跟随系统主题到根节点与 localStorage
 function applyTheme(mode: ThemeMode, force = false) {
+  // Step 1: 解析系统偏好并跳过无变化的重复 DOM 与存储写入
   const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
   const resolved: "light" | "dark" = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
   if (!force && lastAppliedThemeMode === mode && lastAppliedResolvedTheme === resolved) {
     return;
   }
+
+  // Step 2: 写入 data-theme 属性并持久化用于首帧防闪烁水合
   lastAppliedThemeMode = mode;
   lastAppliedResolvedTheme = resolved;
   document.documentElement.dataset.theme = resolved;
   try {
     localStorage.setItem("vibe-key-theme", mode);
   } catch {
-    // ignore
+    // 忽略沙盒环境存储限制
   }
 }
 
+// 差量同步素白/玻璃/通透窗口材质样式到根节点
 function applyWindowStyle(style?: WindowStyle) {
+  // Step 1: 规范窗口材质枚举并跳过无变化更新
   const normalized: WindowStyle =
     style === "glass" || style === "translucent" ? style : "solid";
   if (lastAppliedWindowStyle === normalized) return;
+
+  // Step 2: 更新 data-window-style 并持久化偏好
   lastAppliedWindowStyle = normalized;
   document.documentElement.dataset.windowStyle = normalized;
   try {
     localStorage.setItem("vibe-key-window-style", normalized);
   } catch {
-    // ignore
+    // 忽略沙盒环境存储限制
   }
 }
 
+// 差量同步减少动效开关到根节点与本地缓存
 function applyReducedMotion(enabled: boolean) {
   if (lastAppliedReducedMotion === enabled) return;
   lastAppliedReducedMotion = enabled;
@@ -144,10 +162,11 @@ function applyReducedMotion(enabled: boolean) {
   try {
     localStorage.setItem("vibe-key-reduced-motion", enabled ? "true" : "false");
   } catch {
-    // ignore
+    // 忽略沙盒环境存储限制
   }
 }
 
+// 按修订号单调提交新状态快照并差量刷新视觉属性
 function commitState(next: StudioState) {
   if (state.value && !shouldApplyRevision(state.value.revision, next.revision)) {
     return;
@@ -158,6 +177,7 @@ function commitState(next: StudioState) {
   applyReducedMotion(next.reducedMotion);
 }
 
+// 执行后端状态变更调用并统一处理成功提示与异常文案
 async function runMutation(fn: () => Promise<StudioState>, successToast?: string) {
   try {
     const next = await fn();
@@ -168,16 +188,19 @@ async function runMutation(fn: () => Promise<StudioState>, successToast?: string
   }
 }
 
+// 静默拉取最新状态快照（用于权限引导面板低频检测）
 async function refreshStateQuietly() {
   try {
     const next = await bridge.getState();
     commitState(next);
   } catch {
-    // ignore transient poll error
+    // 忽略瞬时轮询失败
   }
 }
 
+// 启动时初始化拉取后端状态并处理加载态与错误提示
 async function loadInitialState() {
+  // Step 1: 重置加载态并发起初始快照请求
   loading.value = true;
   loadError.value = null;
   try {
@@ -186,6 +209,7 @@ async function loadInitialState() {
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : "无法连接到 Vibe Key Studio 服务";
   } finally {
+    // Step 2: 结束加载遮罩
     loading.value = false;
   }
 }
@@ -203,6 +227,7 @@ onUnmounted(() => {
   if (toastTimer) clearTimeout(toastTimer);
 });
 
+// 监听系统深浅色切换事件并在“自动”模式下强制刷新主题
 function onSystemThemeChange() {
   if (state.value?.theme === "system") {
     applyTheme("system", true);
@@ -295,25 +320,31 @@ const breadcrumbText = computed(() => {
 
 /* ---- Handlers ---- */
 
+// 打开新建自定义 AI 应用弹窗
 function openAddCustomModal() {
   editingProfile.value = null;
   profileModalError.value = "";
   customModalOpen.value = true;
 }
 
+// 打开编辑已有自定义 AI 应用弹窗
 function openEditCustomModal(target: TargetSummary) {
   editingProfile.value = target;
   profileModalError.value = "";
   customModalOpen.value = true;
 }
 
+// 保存自定义 AI 应用配置并自动跳转到该应用详情页
 async function onSaveCustomProfile(profile: CustomProfileInput) {
+  // Step 1: 提交配置到后端并刷新状态快照
   savingProfile.value = true;
   profileModalError.value = "";
   try {
     const next = await bridge.saveCustomProfile(profile);
     commitState(next);
     customModalOpen.value = false;
+
+    // Step 2: 定位保存后的应用并导航至其详情页
     const saved =
       next.targets.find((t) => t.id === profile.id) ??
       next.targets.find((t) => t.name === profile.name);
@@ -328,6 +359,7 @@ async function onSaveCustomProfile(profile: CustomProfileInput) {
   }
 }
 
+// 删除自定义 AI 应用配置并在当前页失效时返回应用列表
 async function onDeleteCustomProfile(targetId: string) {
   await runMutation(() => bridge.deleteCustomProfile(targetId), "已删除自定义应用");
   if (currentRoute.value.kind === "app" && currentRoute.value.appId === targetId) {
@@ -335,25 +367,32 @@ async function onDeleteCustomProfile(targetId: string) {
   }
 }
 
+// 触发后端系统一键自检并更新诊断报告
 async function onRunSelfCheck() {
+  // Step 1: 标记自检中并等待后端返回延迟与健康检查结果
   runningSelfCheck.value = true;
   try {
     selfCheckReport.value = await bridge.runSelfCheck();
   } catch (err) {
     showToast(err instanceof Error ? err.message : "自检运行失败");
   } finally {
+    // Step 2: 恢复按钮状态
     runningSelfCheck.value = false;
   }
 }
 
+// 导出便携 JSON 配置包并尝试同步复制到剪贴板
 async function onExportConfig() {
+  // Step 1: 拉取配置 JSON 并回填到数据页文本框
   try {
     const raw = await bridge.exportConfig();
     settingsViewRef.value?.setExportedJson(raw);
+
+    // Step 2: 尝试写入剪贴板并提示导出成功
     try {
       await navigator.clipboard.writeText(raw);
     } catch {
-      // ignore
+      // 无头环境下忽略剪贴板权限错误
     }
     showToast("配置已导出并复制到剪贴板");
   } catch (err) {
@@ -361,6 +400,7 @@ async function onExportConfig() {
   }
 }
 
+// 快捷进入权限设置页并立即执行系统自检
 function openQuickSelfCheck() {
   navigateTo({ kind: "settings", section: "permissions" });
   onRunSelfCheck();
@@ -913,6 +953,7 @@ function openQuickSelfCheck() {
             key="stats"
             :state="state"
             @clear-activities="runMutation(() => bridge.clearActivities(), '已清空活动记录')"
+            @reset-stats="runMutation(() => bridge.resetUsageStats(), '已重置使用统计')"
           />
 
           <SettingsView

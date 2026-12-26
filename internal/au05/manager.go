@@ -4,21 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 )
 
-// TransportMode selects how Manager connects to the AU05 device.
+// TransportMode 选择 Manager 连接 AU05 设备的方式。
 type TransportMode string
 
 const (
-	ModeAuto     TransportMode = "auto"     // Listen for real AU05 via IOKit HID; UI simulator still triggers events
-	ModeHardware TransportMode = "hardware" // Real AU05 via IOKit HID
-	ModeVirtual  TransportMode = "virtual"  // Full in-memory VirtualTransport hardware simulator
+	ModeAuto     TransportMode = "auto"     // 自动监听实机 IOKit HID，同时允许 UI 模拟触发
+	ModeHardware TransportMode = "hardware" // 仅实机 IOKit HID 模式
+	ModeVirtual  TransportMode = "virtual"  // 完整内存 VirtualTransport 硬件模拟模式
 )
 
-// DeviceState is a JSON-serializable snapshot of AU05 hardware & connection state.
+// DeviceState 为面向前端与上层服务的可序列化 AU05 硬件状态快照。
 type DeviceState struct {
 	Mode                   TransportMode `json:"mode"`
 	ActiveTransport        string        `json:"activeTransport"`
@@ -50,16 +49,16 @@ type DeviceState struct {
 	UpdatedAt              time.Time     `json:"updatedAt"`
 }
 
-// ManagerOptions configures a Manager instance.
+// ManagerOptions 配置 AU05 Manager 的轮询间隔、手势阈值与传输层工厂。
 type ManagerOptions struct {
 	InitialMode                 TransportMode
 	LongPressThreshold          time.Duration
 	DoublePressWindow           time.Duration
-	DebounceWindow              time.Duration // 0 uses DefaultDebounceWindow (20ms); < 0 disables debounce
+	DebounceWindow              time.Duration // 0 使用默认 20ms；<0 禁用防抖
 	HeartbeatInterval           time.Duration
-	SoftwareOnlineRearmInterval time.Duration // periodic Software Online (01 01 10 00 03) re-arm interval; default 30s
+	SoftwareOnlineRearmInterval time.Duration // 周期性重发 Software Online（01 01 10 00 03）间隔，默认 30s
 	TelemetryInterval           time.Duration
-	StandbyTelemetryInterval    time.Duration // slower telemetry cadence when AU05 body is asleep; default 60s
+	StandbyTelemetryInterval    time.Duration // 机身休眠时的降频遥测周期，默认 60s
 	RequestTimeout              time.Duration
 	HardwareFactory             func() DeviceTransport
 	VirtualFactory              func() *VirtualTransport
@@ -70,13 +69,12 @@ type pendingKey struct {
 	access uint8
 }
 
-// Manager coordinates AU05 transport lifecycle, Software Online/Offline handoff,
-// 1 Hz Studio heartbeat, telemetry polling, gesture recognition, and safe device settings.
+// Manager 负责协调 AU05 传输层生命周期、软件上下线交接、心跳、遥测、手势识别与安全设备配置写入。
 type Manager struct {
-	lifecycleMu sync.Mutex // serializes Start/SetMode/Reconnect/SafeDisconnect/Sleep/Wake/Close
-	queryMu     sync.Mutex // serializes vendor HID request/response & read-modify-write transactions
-	sendMu      sync.Mutex // serializes USB HID OUT SetReport writes (prevents heartbeat vs telemetry collisions)
-	mu          sync.Mutex // protects state, sessionCtx, pending, and subscribers
+	lifecycleMu sync.Mutex // 串行化 Start/SetMode/Reconnect/SafeDisconnect/Sleep/Wake/Close
+	queryMu     sync.Mutex // 串行化厂商 HID 读-改-写配置事务
+	sendMu      sync.Mutex // 串行化 USB HID OUT 报文发送，避免心跳与遥测冲突
+	mu          sync.Mutex // 保护 state、sessionCtx、pending 与订阅者集合
 
 	opts                 ManagerOptions
 	mode                 TransportMode
@@ -100,36 +98,12 @@ type Manager struct {
 	consecutiveSendErrs  int
 }
 
-// NewManager creates a new AU05 Manager with sensible defaults.
+// NewManager 按默认参数与自定义选项创建 AU05 设备管理器。
 func NewManager(opts ManagerOptions) *Manager {
-	if opts.InitialMode == "" {
-		opts.InitialMode = ModeAuto
-	}
-	if opts.LongPressThreshold <= 0 {
-		opts.LongPressThreshold = DefaultLongPressThreshold
-	}
-	if opts.HeartbeatInterval <= 0 {
-		opts.HeartbeatInterval = time.Second
-	}
-	if opts.SoftwareOnlineRearmInterval <= 0 {
-		opts.SoftwareOnlineRearmInterval = 30 * time.Second
-	}
-	if opts.TelemetryInterval <= 0 {
-		opts.TelemetryInterval = 15 * time.Second
-	}
-	if opts.StandbyTelemetryInterval <= 0 {
-		opts.StandbyTelemetryInterval = 60 * time.Second
-	}
-	if opts.RequestTimeout <= 0 {
-		opts.RequestTimeout = 500 * time.Millisecond
-	}
-	if opts.HardwareFactory == nil {
-		opts.HardwareFactory = func() DeviceTransport { return NewIOKitTransport() }
-	}
-	if opts.VirtualFactory == nil {
-		opts.VirtualFactory = NewVirtualTransport
-	}
+	// Step 1: 为未指定的配置项填充安全默认值。
+	opts = normalizeManagerOptions(opts)
 
+	// Step 2: 初始化设备状态快照、等待映射表与手势识别器。
 	access := CheckHIDAccess()
 	m := &Manager{
 		opts: opts,
@@ -163,33 +137,106 @@ func NewManager(opts ManagerOptions) *Manager {
 	return m
 }
 
-// SetDoublePressEnabled enables or disables software DoublePress recognition on ctrl.
+// normalizeManagerOptions 为 ManagerOptions 中的零值字段填充合理默认值。
+func normalizeManagerOptions(opts ManagerOptions) ManagerOptions {
+	// Step 1: 补齐模式、手势阈值、心跳与遥测周期默认值。
+	if opts.InitialMode == "" {
+		opts.InitialMode = ModeAuto
+	}
+	if opts.LongPressThreshold <= 0 {
+		opts.LongPressThreshold = DefaultLongPressThreshold
+	}
+	if opts.HeartbeatInterval <= 0 {
+		opts.HeartbeatInterval = time.Second
+	}
+	if opts.SoftwareOnlineRearmInterval <= 0 {
+		opts.SoftwareOnlineRearmInterval = 30 * time.Second
+	}
+	if opts.TelemetryInterval <= 0 {
+		opts.TelemetryInterval = 15 * time.Second
+	}
+	if opts.StandbyTelemetryInterval <= 0 {
+		opts.StandbyTelemetryInterval = 60 * time.Second
+	}
+	if opts.RequestTimeout <= 0 {
+		opts.RequestTimeout = 500 * time.Millisecond
+	}
+
+	// Step 2: 补齐实机与模拟器传输层默认工厂。
+	if opts.HardwareFactory == nil {
+		opts.HardwareFactory = func() DeviceTransport { return NewIOKitTransport() }
+	}
+	if opts.VirtualFactory == nil {
+		opts.VirtualFactory = NewVirtualTransport
+	}
+	return opts
+}
+
+// SetDoublePressEnabled 按控件启用或禁用软件双击识别。
 func (m *Manager) SetDoublePressEnabled(ctrl ControlID, enabled bool) {
 	m.recognizer.SetDoublePressEnabled(ctrl, enabled)
 }
 
-// SetLongPressThreshold updates the live LongPress hold threshold (clamped to 150ms..1500ms).
+// SetLongPressThreshold 动态更新长按判定阈值（150ms..1500ms）。
 func (m *Manager) SetLongPressThreshold(d time.Duration) {
 	m.recognizer.SetLongPressThreshold(d)
 }
 
-// LongPressThreshold returns the active LongPress hold threshold.
+// LongPressThreshold 返回当前生效的长按判定阈值。
 func (m *Manager) LongPressThreshold() time.Duration {
 	return m.recognizer.LongPressThreshold()
 }
 
-// SetDoublePressWindow updates the live DoublePress disambiguation window (clamped to 150ms..600ms).
+// SetDoublePressWindow 动态更新双击判定窗口（150ms..500ms）。
 func (m *Manager) SetDoublePressWindow(d time.Duration) {
 	m.recognizer.SetDoublePressWindow(d)
 }
 
-// DoublePressWindow returns the active DoublePress disambiguation window.
+// DoublePressWindow 返回当前生效的双击判定窗口。
 func (m *Manager) DoublePressWindow() time.Duration {
 	return m.recognizer.DoublePressWindow()
 }
 
-// Start opens the configured transport and starts background heartbeat/telemetry workers.
+// RetryInterface2Seize 在输入监控权限授权后重试独占抓取 AU05 接口 2，避免离线 WorkBuddy 弹窗。
+func (m *Manager) RetryInterface2Seize() bool {
+	// Step 1: 刷新权限状态并读取当前活跃传输层引用。
+	access := CheckHIDAccess()
+	m.mu.Lock()
+	tr := m.transport
+	prevGranted, prevStatus, prevSeized := m.state.InputMonitoringGranted, m.state.InputMonitoringStatus, m.state.Interface2Seized
+	m.state.InputMonitoringGranted = access.Granted
+	m.state.InputMonitoringStatus = access.Status
+	m.mu.Unlock()
+
+	// Step 2: 若已连接且传输层支持接口 2 重试抓取，则尝试抓取并同步最新状态。
+	seized := prevSeized
+	if tr != nil && tr.IsConnected() {
+		if retrier, ok := tr.(Interface2SeizeRetrier); ok {
+			seized = retrier.RetryInterface2Seize()
+		} else if seizer, ok := tr.(Interface2Seizer); ok {
+			seized = seizer.Interface2Seized()
+		}
+	} else {
+		seized = false
+	}
+
+	// Step 3: 若权限或独占状态发生变化则通知订阅者刷新 UI。
+	m.mu.Lock()
+	m.state.Interface2Seized = seized
+	changed := prevGranted != access.Granted || prevStatus != access.Status || prevSeized != seized
+	if changed {
+		m.state.UpdatedAt = time.Now()
+	}
+	m.mu.Unlock()
+	if changed {
+		m.emitState()
+	}
+	return seized
+}
+
+// Start 启动配置的传输层以及后台心跳与遥测协程。
 func (m *Manager) Start() error {
+	// Step 1: 在生命周期锁下标记启动状态并激活对应模式。
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -198,36 +245,31 @@ func (m *Manager) Start() error {
 		m.mu.Unlock()
 		return nil
 	}
-	m.started = true
-	m.closed = false
-	m.paused = false
-	m.sleeping = false
+	m.started, m.closed, m.paused, m.sleeping = true, false, false, false
 	mode := m.mode
 	m.mu.Unlock()
-
 	return m.activateModeLocked(mode)
 }
 
-// SetMode switches between auto, hardware, and virtual modes cleanly.
+// SetMode 在 auto、hardware 与 virtual 模式间平滑切换。
 func (m *Manager) SetMode(mode TransportMode) error {
+	// Step 1: 校验目标模式合法性并更新状态。
 	switch mode {
 	case ModeAuto, ModeHardware, ModeVirtual:
 	default:
 		return fmt.Errorf("au05: invalid transport mode %q", mode)
 	}
-
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
 	m.mu.Lock()
 	started := m.started
-	m.mode = mode
-	m.sleeping = false
-	m.paused = false
+	m.mode, m.sleeping, m.paused = mode, false, false
 	m.state.Mode = mode
 	m.state.UpdatedAt = time.Now()
 	m.mu.Unlock()
 
+	// Step 2: 若尚未 Start 则仅广播配置变化，否则立即重建传输层。
 	if !started {
 		m.emitState()
 		return nil
@@ -235,8 +277,9 @@ func (m *Manager) SetMode(mode TransportMode) error {
 	return m.activateModeLocked(mode)
 }
 
-// Reconnect restarts the active transport and re-runs Software Online handoff + telemetry.
+// Reconnect 主动重建当前传输层并重新执行软件上线握手与遥测刷新。
 func (m *Manager) Reconnect() error {
+	// Step 1: 校验未关闭后清除暂停/休眠标记并重建会话。
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -246,17 +289,30 @@ func (m *Manager) Reconnect() error {
 		return errors.New("au05: manager is closed")
 	}
 	mode := m.mode
-	m.paused = false
-	m.sleeping = false
-	m.started = true
+	m.paused, m.sleeping, m.started = false, false, true
 	m.mu.Unlock()
-
 	return m.activateModeLocked(mode)
 }
 
-// SafeDisconnect stops heartbeats, sends Software Offline (01 01 10 00 00) synchronously
-// so AU05 returns to its offline preset, and closes the active transport until Reconnect().
+// reconnectIfActive 供后台心跳错误自恢复使用，严格尊重 closed/paused/sleeping 状态避免误唤醒。
+func (m *Manager) reconnectIfActive() {
+	// Step 1: 在生命周期锁下核验仍处于活跃运行状态，再触发会话重建。
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
+	m.mu.Lock()
+	if m.closed || m.paused || m.sleeping || !m.started {
+		m.mu.Unlock()
+		return
+	}
+	mode := m.mode
+	m.mu.Unlock()
+	_ = m.activateModeLocked(mode)
+}
+
+// SafeDisconnect 停止心跳、同步发送 Software Offline 归还板载预设并暂停连接直至手动 Reconnect。
 func (m *Manager) SafeDisconnect() error {
+	// Step 1: 标记暂停状态、清空手势槽位并同步归还硬件控制权。
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -270,10 +326,9 @@ func (m *Manager) SafeDisconnect() error {
 	return nil
 }
 
-// HandleSystemSleep handles macOS sleep notifications: immediately clears held key state,
-// stops the 1 Hz heartbeat and tracked session goroutines, synchronously sends Software Offline
-// (01 01 10 00 00) so AU05 cleanly reverts to its offline preset during Mac sleep, and closes HID.
+// HandleSystemSleep 处理 macOS 休眠通知：清空按键、停心跳、同步下线并释放 HID 句柄。
 func (m *Manager) HandleSystemSleep() {
+	// Step 1: 幂等标记休眠状态并阻止后续自动重连。
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -285,14 +340,15 @@ func (m *Manager) HandleSystemSleep() {
 	m.sleeping = true
 	m.mu.Unlock()
 
+	// Step 2: 重置识别器、同步发送 Software Offline 并广播休眠提示。
 	m.recognizer.Reset()
 	m.teardownTransportLocked(true)
 	m.emitState()
 }
 
-// HandleSystemWake handles macOS wake notifications: cleanly resumes transport reconnect,
-// Software Online handoff (01 01 10 00 03), telemetry refresh, and heartbeat loop.
+// HandleSystemWake 处理 macOS 唤醒通知：若未暂停或关闭则恢复传输连接与上线握手。
 func (m *Manager) HandleSystemWake() error {
+	// Step 1: 清除休眠标记并判断是否需要自动恢复连接。
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -302,10 +358,10 @@ func (m *Manager) HandleSystemWake() error {
 		return nil
 	}
 	m.sleeping = false
-	shouldResume := m.started && !m.paused
-	mode := m.mode
+	shouldResume, mode := m.started && !m.paused, m.mode
 	m.mu.Unlock()
 
+	// Step 2: 恢复传输层或仅广播更新后的状态提示。
 	if !shouldResume {
 		m.emitState()
 		return nil
@@ -313,13 +369,14 @@ func (m *Manager) HandleSystemWake() error {
 	return m.activateModeLocked(mode)
 }
 
-// Stop gracefully hands control back to AU05 firmware (Software Offline) and stops all workers.
+// Stop 等价于 Close，用于优雅归还控制权并停止全部后台协程。
 func (m *Manager) Stop() error {
 	return m.Close()
 }
 
-// Close gracefully hands control back to AU05 firmware and releases transport resources.
+// Close 优雅停止会话协程、同步发送 Software Offline 并释放全部传输层资源。
 func (m *Manager) Close() error {
+	// Step 1: 幂等标记关闭并清零启动与休眠标志。
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -328,38 +385,39 @@ func (m *Manager) Close() error {
 		m.mu.Unlock()
 		return nil
 	}
-	m.closed = true
-	m.started = false
-	m.sleeping = false
+	m.closed, m.started, m.sleeping = true, false, false
 	m.mu.Unlock()
 
+	// Step 2: 重置手势状态机并同步关闭传输层。
 	m.recognizer.Reset()
 	m.teardownTransportLocked(true)
 	return nil
 }
 
-// State returns a thread-safe copy of the current DeviceState.
+// State 返回线程安全的设备状态快照副本。
 func (m *Manager) State() DeviceState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.snapshotLocked()
 }
 
-// Virtual returns the active VirtualTransport if running in virtual mode, else nil.
+// Virtual 若当前运行在虚拟模式则返回底层 VirtualTransport，否则返回 nil。
 func (m *Manager) Virtual() *VirtualTransport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.virtual
 }
 
-// SubscribeInput registers a listener for all InputEvents (raw down/up + high-level gestures).
+// SubscribeInput 订阅所有硬件或模拟输入事件并返回取消订阅函数。
 func (m *Manager) SubscribeInput(fn func(InputEvent)) func() {
+	// Step 1: 分配订阅 ID 并注册回调函数。
 	m.mu.Lock()
 	id := m.nextSubID
 	m.nextSubID++
 	m.inputSubs[id] = fn
 	m.mu.Unlock()
 
+	// Step 2: 返回线程安全的取消订阅闭包。
 	return func() {
 		m.mu.Lock()
 		delete(m.inputSubs, id)
@@ -367,14 +425,16 @@ func (m *Manager) SubscribeInput(fn func(InputEvent)) func() {
 	}
 }
 
-// SubscribeState registers a listener for DeviceState updates.
+// SubscribeState 订阅设备状态变化并返回取消订阅函数。
 func (m *Manager) SubscribeState(fn func(DeviceState)) func() {
+	// Step 1: 分配订阅 ID 并写入状态订阅表。
 	m.mu.Lock()
 	id := m.nextSubID
 	m.nextSubID++
 	m.stateSubs[id] = fn
 	m.mu.Unlock()
 
+	// Step 2: 返回线程安全的退订闭包。
 	return func() {
 		m.mu.Lock()
 		delete(m.stateSubs, id)
@@ -382,8 +442,9 @@ func (m *Manager) SubscribeState(fn func(DeviceState)) func() {
 	}
 }
 
-// SimulateDown simulates pressing a physical control (works in virtual mode AND as UI trigger in hardware/auto mode).
+// SimulateDown 模拟按下指定物理控件（虚拟模式走加密协议，实机模式直通识别器）。
 func (m *Manager) SimulateDown(ctrl ControlID) {
+	// Step 1: 优先经由已连接的 VirtualTransport 走完整加解密链路。
 	m.mu.Lock()
 	vt := m.virtual
 	m.mu.Unlock()
@@ -394,8 +455,9 @@ func (m *Manager) SimulateDown(ctrl ControlID) {
 	m.recognizer.HandleRaw(ctrl, true, 0x70+uint8(ctrl), true)
 }
 
-// SimulateUp simulates releasing a physical control.
+// SimulateUp 模拟释放指定物理控件。
 func (m *Manager) SimulateUp(ctrl ControlID) {
+	// Step 1: 优先经由 VirtualTransport 发送加密抬起通知。
 	m.mu.Lock()
 	vt := m.virtual
 	m.mu.Unlock()
@@ -406,8 +468,9 @@ func (m *Manager) SimulateUp(ctrl ControlID) {
 	m.recognizer.HandleRaw(ctrl, false, 0x70+uint8(ctrl), true)
 }
 
-// SimulateRotate simulates a single rotary detent click (CW or CCW).
+// SimulateRotate 模拟单次旋钮顺时针或逆时针刻度旋转。
 func (m *Manager) SimulateRotate(cw bool) {
+	// Step 1: 优先走 VirtualTransport，否则直接向识别器派发旋转脉冲。
 	m.mu.Lock()
 	vt := m.virtual
 	m.mu.Unlock()
@@ -422,8 +485,9 @@ func (m *Manager) SimulateRotate(cw bool) {
 	m.recognizer.HandleRaw(ctrl, true, 0x70+uint8(ctrl), true)
 }
 
-// SimulatePress triggers a complete short or long press on ctrl for UI/testing convenience.
+// SimulatePress 触发一次完整的短按或长按模拟（用于 UI 快捷测试与单测）。
 func (m *Manager) SimulatePress(ctrl ControlID, long bool) {
+	// Step 1: 旋钮直接触发旋转，按键先按下并按实时长按阈值调度抬起协程。
 	if ctrl.IsRotary() {
 		m.SimulateRotate(ctrl == ControlKnobCW)
 		return
@@ -445,8 +509,9 @@ func (m *Manager) SimulatePress(ctrl ControlID, long bool) {
 	})
 }
 
-// RefreshTelemetry performs read-only queries to refresh device status, battery, versions, and settings.
+// RefreshTelemetry 批量执行只读查询以刷新设备在线状态、电量、固件版本与各项配置。
 func (m *Manager) RefreshTelemetry(ctx context.Context) error {
+	// Step 1: 校验传输层在线后依次下发只读遥测操作码。
 	m.mu.Lock()
 	tr := m.transport
 	connected := tr != nil && tr.IsConnected()
@@ -456,18 +521,9 @@ func (m *Manager) RefreshTelemetry(ctx context.Context) error {
 	}
 
 	ops := []OpKey{
-		OpDeviceOnline,
-		OpBattery,
-		OpCharging,
-		OpFirmwareVersion,
-		OpHardwareVersion,
-		OpDeviceSN,
-		OpDongleSN,
-		OpStandbyTime,
-		OpSleepTime,
-		OpMicNoiseReduction,
-		OpIndicatorLED,
-		OpBrightness,
+		OpDeviceOnline, OpBattery, OpCharging,
+		OpFirmwareVersion, OpHardwareVersion, OpDeviceSN, OpDongleSN,
+		OpStandbyTime, OpSleepTime, OpMicNoiseReduction, OpIndicatorLED, OpBrightness,
 	}
 	var firstErr error
 	for _, op := range ops {
@@ -478,86 +534,66 @@ func (m *Manager) RefreshTelemetry(ctx context.Context) error {
 			firstErr = err
 		}
 	}
+
+	// Step 2: 汇总更新后向订阅者广播最新设备快照。
 	m.emitState()
 	return firstErr
 }
 
-// SetStandbySeconds updates standby timeout (0 = disabled) using read-before-write,
-// waiting for Write ACK (0x12), and verifying with Read-Back (0x11).
+// runVerifiedSetting 在 queryMu 锁内执行“先读基线 -> 写并等待 ACK -> 回读验证”，并在解锁后广播状态。
+func (m *Manager) runVerifiedSetting(ctx context.Context, op OpKey, name string, buildReq func(baseline ParsedFrame) [PlaintextSize]byte) error {
+	// Step 1: 在串行查询锁内完成读基线、写入确认与回读校验。
+	if err := func() error {
+		m.queryMu.Lock()
+		defer m.queryMu.Unlock()
+
+		baseline, err := m.queryOpLocked(ctx, op)
+		if err != nil {
+			return fmt.Errorf("%s read-before-write failed: %w", name, err)
+		}
+		if _, err := m.writeOpLocked(ctx, op, AccessWrite, buildReq(baseline)); err != nil {
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+		if _, err := m.queryOpLocked(ctx, op); err != nil {
+			return fmt.Errorf("verify %s: %w", name, err)
+		}
+		return nil
+	}(); err != nil {
+		return err
+	}
+
+	// Step 2: 在释放 queryMu 后安全广播最新设备状态。
+	m.emitState()
+	return nil
+}
+
+// SetStandbySeconds 通过先读后写并回读校验的方式更新设备待机时长（0 表示禁用）。
 func (m *Manager) SetStandbySeconds(ctx context.Context, seconds uint32) error {
-	if err := func() error {
-		m.queryMu.Lock()
-		defer m.queryMu.Unlock()
-
-		if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
-			return fmt.Errorf("standby read-before-write failed: %w", err)
-		}
-		if _, err := m.writeOpLocked(ctx, OpStandbyTime, AccessWrite, BuildSetStandbyTime(seconds)); err != nil {
-			return fmt.Errorf("write standby time: %w", err)
-		}
-		if _, err := m.queryOpLocked(ctx, OpStandbyTime); err != nil {
-			return fmt.Errorf("verify standby time: %w", err)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
-	m.emitState()
-	return nil
+	return m.runVerifiedSetting(ctx, OpStandbyTime, "standby time", func(ParsedFrame) [PlaintextSize]byte {
+		return BuildSetStandbyTime(seconds)
+	})
 }
 
-// SetSleepSeconds updates sleep timeout using read-before-write, Write ACK, and Read-Back verify.
+// SetSleepSeconds 通过先读后写并回读校验的方式更新设备休眠时长。
 func (m *Manager) SetSleepSeconds(ctx context.Context, seconds uint32) error {
-	if err := func() error {
-		m.queryMu.Lock()
-		defer m.queryMu.Unlock()
-
-		if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
-			return fmt.Errorf("sleep read-before-write failed: %w", err)
-		}
-		if _, err := m.writeOpLocked(ctx, OpSleepTime, AccessWrite, BuildSetSleepTime(seconds)); err != nil {
-			return fmt.Errorf("write sleep time: %w", err)
-		}
-		if _, err := m.queryOpLocked(ctx, OpSleepTime); err != nil {
-			return fmt.Errorf("verify sleep time: %w", err)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
-	m.emitState()
-	return nil
+	return m.runVerifiedSetting(ctx, OpSleepTime, "sleep time", func(ParsedFrame) [PlaintextSize]byte {
+		return BuildSetSleepTime(seconds)
+	})
 }
 
-// SetBrightness safely updates brightness (0..100) using read-before-write + Write ACK + read-after-write verification.
+// SetBrightness 安全更新指示灯亮度（0..100），带先读后写与回读校验。
 func (m *Manager) SetBrightness(ctx context.Context, level uint8) error {
 	if level > 100 {
 		level = 100
 	}
-	if err := func() error {
-		m.queryMu.Lock()
-		defer m.queryMu.Unlock()
-
-		if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
-			return fmt.Errorf("brightness read-before-write failed: %w", err)
-		}
-		req := BuildWriteOpRaw(OpBrightness, AccessWrite, []byte{level})
-		if _, err := m.writeOpLocked(ctx, OpBrightness, AccessWrite, req); err != nil {
-			return fmt.Errorf("write brightness: %w", err)
-		}
-		if _, err := m.queryOpLocked(ctx, OpBrightness); err != nil {
-			return fmt.Errorf("verify brightness: %w", err)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
-	m.emitState()
-	return nil
+	return m.runVerifiedSetting(ctx, OpBrightness, "brightness", func(ParsedFrame) [PlaintextSize]byte {
+		return BuildWriteOpRaw(OpBrightness, AccessWrite, []byte{level})
+	})
 }
 
-// SetLEDMode safely updates indicator LED mode using read-before-write + Write ACK + read-after-write verification.
+// SetLEDMode 安全更新指示灯工作模式，保留基线其余字节并执行回读校验。
 func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
+	// Step 1: 将语义模式名称转换为硬件协议编码。
 	var code uint8
 	switch mode {
 	case LEDModeWorking:
@@ -570,710 +606,26 @@ func (m *Manager) SetLEDMode(ctx context.Context, mode LEDMode) error {
 		return fmt.Errorf("au05: invalid LED mode %q", mode)
 	}
 
-	if err := func() error {
-		m.queryMu.Lock()
-		defer m.queryMu.Unlock()
-
-		reply, err := m.queryOpLocked(ctx, OpIndicatorLED)
-		if err != nil {
-			return fmt.Errorf("led read-before-write failed: %w", err)
-		}
+	// Step 2: 基于读回的 4 字节基线仅修改模式字节并验证回写。
+	return m.runVerifiedSetting(ctx, OpIndicatorLED, "led mode", func(baseline ParsedFrame) [PlaintextSize]byte {
 		payload := make([]byte, 4)
-		copy(payload, reply.Payload[:4])
+		copy(payload, baseline.Payload[:4])
 		payload[0] = code
-
-		req := BuildWriteOpRaw(OpIndicatorLED, AccessWrite, payload)
-		if _, err := m.writeOpLocked(ctx, OpIndicatorLED, AccessWrite, req); err != nil {
-			return fmt.Errorf("write led mode: %w", err)
-		}
-		if _, err := m.queryOpLocked(ctx, OpIndicatorLED); err != nil {
-			return fmt.Errorf("verify led mode: %w", err)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
-	m.emitState()
-	return nil
+		return BuildWriteOpRaw(OpIndicatorLED, AccessWrite, payload)
+	})
 }
 
-// SetNoiseReduction safely updates microphone noise reduction level (0=off, 1=low, 2=high)
-// using read-before-write + Write ACK + read-after-write verification.
+// SetNoiseReduction 安全更新麦克风降噪等级（0=关、1=轻度、2=标准），带先读后写校验。
 func (m *Manager) SetNoiseReduction(ctx context.Context, level uint8) error {
+	// Step 1: 将降噪等级钳位到硬件支持的 [0, 2] 范围。
 	if level > 2 {
 		level = 2
 	}
-	if err := func() error {
-		m.queryMu.Lock()
-		defer m.queryMu.Unlock()
-
-		reply, err := m.queryOpLocked(ctx, OpMicNoiseReduction)
-		if err != nil {
-			return fmt.Errorf("noise reduction read-before-write failed: %w", err)
-		}
+	// Step 2: 通过先读后写校验流程仅覆盖 payload[0] 并保留其余保留字节。
+	return m.runVerifiedSetting(ctx, OpMicNoiseReduction, "noise reduction", func(baseline ParsedFrame) [PlaintextSize]byte {
 		payload := make([]byte, 4)
-		copy(payload, reply.Payload[:4])
+		copy(payload, baseline.Payload[:4])
 		payload[0] = level
-
-		req := BuildWriteOpRaw(OpMicNoiseReduction, AccessWrite, payload)
-		if _, err := m.writeOpLocked(ctx, OpMicNoiseReduction, AccessWrite, req); err != nil {
-			return fmt.Errorf("write noise reduction: %w", err)
-		}
-		if _, err := m.queryOpLocked(ctx, OpMicNoiseReduction); err != nil {
-			return fmt.Errorf("verify noise reduction: %w", err)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
-	m.emitState()
-	return nil
-}
-
-// spawnSessionWorker launches fn tracked inside workersWG under the active sessionCtx.
-// Holding m.mu guarantees workersWG.Add(1) never races with teardownTransportLocked's workersWG.Wait().
-func (m *Manager) spawnSessionWorker(fn func(ctx context.Context)) bool {
-	m.mu.Lock()
-	ctx := m.sessionCtx
-	if ctx == nil || ctx.Err() != nil || m.closed {
-		m.mu.Unlock()
-		return false
-	}
-	m.workersWG.Add(1)
-	m.mu.Unlock()
-
-	go func() {
-		defer m.workersWG.Done()
-		fn(ctx)
-	}()
-	return true
-}
-
-func (m *Manager) activateModeLocked(mode TransportMode) error {
-	m.teardownTransportLocked(true)
-
-	var (
-		tr DeviceTransport
-		vt *VirtualTransport
-	)
-	if mode == ModeVirtual {
-		vt = m.opts.VirtualFactory()
-		tr = vt
-	} else {
-		tr = m.opts.HardwareFactory()
-	}
-
-	access := CheckHIDAccess()
-	sessionCtx, sessionCancel := context.WithCancel(context.Background())
-
-	m.mu.Lock()
-	m.mode = mode
-	m.transport = tr
-	m.virtual = vt
-	m.sessionCtx = sessionCtx
-	m.sessionCancel = sessionCancel
-	m.state.Mode = mode
-	m.state.ActiveTransport = tr.Name()
-	m.state.Connected = false
-	m.state.DeviceOnline = false
-	m.state.SoftwareOnline = false
-	m.state.BatteryPercent = -1
-	m.state.BatteryVoltageMV = 0
-	m.state.Charging = false
-	m.state.Interface2Seized = false
-	m.state.InputMonitoringGranted = access.Granted
-	m.state.InputMonitoringStatus = access.Status
-	m.state.LastError = ""
-	m.state.UpdatedAt = time.Now()
-	m.mu.Unlock()
-
-	reportCB := func(raw []byte) {
-		m.handleRawReportFor(tr, raw)
-	}
-	connCB := func(connected bool, err error) {
-		m.handleConnChangeFor(tr, connected, err)
-	}
-	if err := tr.Start(reportCB, connCB); err != nil {
-		m.mu.Lock()
-		m.state.LastError = err.Error()
-		m.state.UpdatedAt = time.Now()
-		m.mu.Unlock()
-		m.teardownTransportLocked(false)
-		m.emitState()
-		return err
-	}
-
-	m.spawnSessionWorker(m.backgroundLoop)
-	m.emitState()
-	return nil
-}
-
-func (m *Manager) teardownTransportLocked(sendOffline bool) {
-	// Cancel active session FIRST under m.mu so no new workersWG.Add(1) can occur.
-	m.mu.Lock()
-	cancel := m.sessionCancel
-	m.sessionCtx = nil
-	m.sessionCancel = nil
-	// Unblock any pending queries immediately so workers exit promptly.
-	for k, ch := range m.pending {
-		close(ch)
-		delete(m.pending, k)
-	}
-	m.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	// Wait for heartbeat, telemetry, onDeviceConnected, and auto-wake workers to stop cleanly.
-	m.workersWG.Wait()
-
-	m.mu.Lock()
-	tr := m.transport
-	wasOnline := m.state.SoftwareOnline
-	m.mu.Unlock()
-
-	// Synchronously send Software Offline (01 01 10 00 00) AFTER all session workers stopped
-	// and BEFORE closing the HID handle (per VibeKey Lite handoff protocol).
-	if sendOffline && tr != nil && tr.IsConnected() && wasOnline {
-		off := BuildSoftwareOffline()
-		var enc [ReportSize]byte
-		EncodeReportInto(&enc, &off)
-		m.sendMu.Lock()
-		_ = tr.SendReport(enc)
-		m.sendMu.Unlock()
-	}
-
-	if tr != nil {
-		_ = tr.Close()
-	}
-
-	m.mu.Lock()
-	m.transport = nil
-	m.virtual = nil
-	m.state.Connected = false
-	m.state.DeviceOnline = false
-	m.state.SoftwareOnline = false
-	m.state.BatteryPercent = -1
-	m.state.BatteryVoltageMV = 0
-	m.state.Charging = false
-	m.state.Interface2Seized = false
-	m.state.PressedControls = []ControlID{}
-	m.state.UpdatedAt = time.Now()
-	for k, ch := range m.pending {
-		close(ch)
-		delete(m.pending, k)
-	}
-	m.mu.Unlock()
-}
-
-func (m *Manager) handleConnChangeFor(tr DeviceTransport, connected bool, err error) {
-	m.mu.Lock()
-	if m.closed || m.transport != tr {
-		m.mu.Unlock()
-		return
-	}
-	m.state.Connected = connected
-	if connected {
-		if seizer, ok := tr.(Interface2Seizer); ok {
-			m.state.Interface2Seized = seizer.Interface2Seized()
-		}
-	} else {
-		m.state.Interface2Seized = false
-	}
-	if err != nil {
-		m.state.LastError = err.Error()
-	} else if connected {
-		m.state.LastError = ""
-	}
-	if !connected {
-		m.state.DeviceOnline = false
-		m.state.SoftwareOnline = false
-		m.state.BatteryPercent = -1
-		m.state.BatteryVoltageMV = 0
-		m.state.Charging = false
-		m.state.PressedControls = []ControlID{}
-	}
-	m.state.UpdatedAt = time.Now()
-	shouldConnect := connected && !m.paused && !m.sleeping
-	m.mu.Unlock()
-
-	if !connected {
-		m.recognizer.Reset()
-		m.emitState()
-		return
-	}
-
-	if shouldConnect {
-		m.spawnSessionWorker(m.onDeviceConnected)
-	}
-	m.emitState()
-}
-
-func (m *Manager) armSoftwareOnline(ctx context.Context, retries int) error {
-	if retries < 1 {
-		retries = 1
-	}
-	var lastErr error
-	for attempt := 0; attempt < retries; attempt++ {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if attempt > 0 {
-			delay := time.Duration(attempt*150) * time.Millisecond
-			t := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return ctx.Err()
-			case <-t.C:
-			}
-		}
-		if err := m.sendPlaintext(BuildSoftwareOnline()); err != nil {
-			lastErr = err
-			continue
-		}
-		m.mu.Lock()
-		if m.sessionCtx != ctx || m.closed || m.sleeping || m.paused {
-			m.mu.Unlock()
-			return context.Canceled
-		}
-		m.state.SoftwareOnline = true
-		m.lastSoftwareOnlineAt = time.Now()
-		m.consecutiveSendErrs = 0
-		m.state.LastError = ""
-		m.state.UpdatedAt = time.Now()
-		m.mu.Unlock()
-		return nil
-	}
-	return lastErr
-}
-
-func (m *Manager) onDeviceConnected(ctx context.Context) {
-	if ctx.Err() != nil {
-		return
-	}
-	// Send Software Online (01 01 10 00 03) with retry BEFORE allowing heartbeats to run.
-	if err := m.armSoftwareOnline(ctx, 3); err != nil {
-		if ctx.Err() != nil {
-			return
-		}
-		m.mu.Lock()
-		m.state.LastError = fmt.Sprintf("software online failed: %v", err)
-		m.state.UpdatedAt = time.Now()
-		m.mu.Unlock()
-		m.emitState()
-		return
-	}
-
-	m.emitState()
-
-	telCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	_ = m.RefreshTelemetry(telCtx)
-}
-
-func (m *Manager) backgroundLoop(ctx context.Context) {
-	hbTicker := time.NewTicker(m.opts.HeartbeatInterval)
-	defer hbTicker.Stop()
-
-	telTicker := time.NewTicker(m.opts.TelemetryInterval)
-	defer telTicker.Stop()
-
-	var lastStandbyPoll time.Time
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-hbTicker.C:
-			m.mu.Lock()
-			connected := m.transport != nil && m.transport.IsConnected() && !m.paused && !m.sleeping
-			swOnline := m.state.SoftwareOnline
-			// Always periodically re-arm Software Online even if DeviceOnline was false,
-			// closing the wake gap when AU05 wakes silently on Interface 2.
-			needRearm := !swOnline || time.Since(m.lastSoftwareOnlineAt) >= m.opts.SoftwareOnlineRearmInterval
-			m.mu.Unlock()
-
-			if !connected {
-				continue
-			}
-
-			var sendErr error
-			if needRearm {
-				sendErr = m.armSoftwareOnline(ctx, 1)
-			}
-			if sendErr == nil {
-				m.mu.Lock()
-				swOnline = m.state.SoftwareOnline
-				m.mu.Unlock()
-				if swOnline {
-					sendErr = m.sendPlaintext(BuildHeartbeat())
-				}
-			}
-
-			if sendErr != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				m.mu.Lock()
-				m.consecutiveSendErrs++
-				errs := m.consecutiveSendErrs
-				m.state.LastError = sendErr.Error()
-				m.state.UpdatedAt = time.Now()
-				m.mu.Unlock()
-				if errs >= 3 {
-					// Recover wedged USB HID handle asynchronously (outside workersWG to avoid self-wait).
-					go func() {
-						_ = m.Reconnect()
-					}()
-					return
-				}
-			} else {
-				m.mu.Lock()
-				m.consecutiveSendErrs = 0
-				m.mu.Unlock()
-			}
-		case <-telTicker.C:
-			m.mu.Lock()
-			ok := m.transport != nil && m.transport.IsConnected() && !m.paused && !m.sleeping
-			devOnline := m.state.DeviceOnline
-			m.mu.Unlock()
-			if !ok {
-				continue
-			}
-			if !devOnline {
-				// AU05 body is asleep: slow polling 15s -> 60s and skip Battery/Charging queries.
-				if !lastStandbyPoll.IsZero() && time.Since(lastStandbyPoll) < m.opts.StandbyTelemetryInterval {
-					continue
-				}
-				lastStandbyPoll = time.Now()
-				telCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-				_, _ = m.queryOp(telCtx, OpDeviceOnline)
-				cancel()
-				m.emitState()
-				continue
-			}
-			lastStandbyPoll = time.Time{}
-			telCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			_, _ = m.queryOp(telCtx, OpDeviceOnline)
-			_, _ = m.queryOp(telCtx, OpBattery)
-			_, _ = m.queryOp(telCtx, OpCharging)
-			cancel()
-			m.emitState()
-		}
-	}
-}
-
-func (m *Manager) handleRawReportFor(tr DeviceTransport, raw []byte) {
-	m.mu.Lock()
-	if m.closed || m.transport != tr {
-		m.mu.Unlock()
-		return
-	}
-	m.mu.Unlock()
-
-	var pt [PlaintextSize]byte
-	if err := DecodeReportInto(&pt, raw); err != nil {
-		return
-	}
-
-	// Zero-allocation hot path for async 0x0B / 0x10 key & knob notices.
-	if ev, ok := ParseInputNotice(&pt); ok {
-		m.mu.Lock()
-		simulated := m.virtual != nil
-		wokeUp := !m.state.DeviceOnline
-		if wokeUp {
-			m.state.DeviceOnline = true
-			m.state.UpdatedAt = time.Now()
-		}
-		m.mu.Unlock()
-		if wokeUp {
-			// Physical key press woke a sleeping AU05 body — re-arm Software Online and refresh battery/status.
-			m.spawnSessionWorker(func(ctx context.Context) {
-				wakeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-				defer cancel()
-				_ = m.armSoftwareOnline(wakeCtx, 2)
-				_, _ = m.queryOp(wakeCtx, OpBattery)
-				_, _ = m.queryOp(wakeCtx, OpCharging)
-				m.emitState()
-			})
-		}
-		m.recognizer.HandleRaw(ev.Control, ev.Pressed, ev.LogicalAction, simulated)
-		return
-	}
-
-	frame := ParseFrame(pt)
-	if frame.Cmd == CmdNotice {
-		if frame.NoticeSub == NoticeHeartbeat {
-			m.mu.Lock()
-			m.lastHeartbeatReply = time.Now()
-			m.mu.Unlock()
-		}
-		return
-	}
-
-	if frame.IsReply {
-		becameOnline, becameOffline := m.applyReplyState(frame)
-		if becameOffline {
-			// Clear any wedged press state when the AU05 body drops to standby/sleep.
-			m.recognizer.Reset()
-		} else if becameOnline {
-			// Re-arm Software Online (01 01 10 00 03) whenever the AU05 body wakes up.
-			m.spawnSessionWorker(func(ctx context.Context) {
-				wakeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-				defer cancel()
-				_ = m.armSoftwareOnline(wakeCtx, 2)
-				m.emitState()
-			})
-		}
-		pk := pendingKey{op: OpKey{Group: frame.Group, Op: frame.Op}, access: frame.Access}
-		m.mu.Lock()
-		if ch, ok := m.pending[pk]; ok {
-			select {
-			case ch <- frame:
-			default:
-			}
-			delete(m.pending, pk)
-		}
-		m.mu.Unlock()
-	}
-}
-
-func (m *Manager) applyReplyState(f ParsedFrame) (becameOnline bool, becameOffline bool) {
-	// Only apply Read-Back replies (AccessRead+0x10 = 0x11) so Write-ACK status bytes (0x12)
-	// never corrupt cached device telemetry/settings.
-	if f.Cmd != CmdDevice || f.Access != AccessRead+0x10 {
-		return false, false
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	pt := f.Raw
-	switch (OpKey{f.Group, f.Op}) {
-	case OpDeviceOnline:
-		if on, ok := ParseDeviceOnline(pt); ok {
-			wasOnline := m.state.DeviceOnline
-			m.state.DeviceOnline = on
-			if !on {
-				// Avoid showing stale/0% battery while the physical AU05 body is asleep.
-				m.state.BatteryPercent = -1
-				m.state.BatteryVoltageMV = 0
-				m.state.Charging = false
-				if wasOnline {
-					becameOffline = true
-					m.state.PressedControls = []ControlID{}
-				}
-			} else if !wasOnline {
-				becameOnline = true
-			}
-		}
-	case OpBattery:
-		if r, ok := ParseBatteryReading(pt); ok {
-			// Guard against dongle replying 0 when AU05 body is asleep/offline.
-			if m.state.DeviceOnline || r.Percent > 0 {
-				m.state.BatteryPercent = r.Percent
-				m.state.BatteryVoltageMV = r.VoltageMV
-				if r.HasCharge {
-					m.state.Charging = r.Charging
-				}
-			} else {
-				m.state.BatteryPercent = -1
-				m.state.BatteryVoltageMV = 0
-			}
-		}
-	case OpCharging:
-		if ch, ok := ParseChargingReply(pt); ok {
-			m.state.Charging = ch
-		}
-	case OpFirmwareVersion:
-		if v := ParseVersionReply(pt); v != "" {
-			m.state.FirmwareVersion = v
-		}
-	case OpHardwareVersion:
-		if v := ParseVersionReply(pt); v != "" {
-			m.state.HardwareVersion = v
-		}
-	case OpDeviceSN:
-		if sn := ParseASCIIPayload(pt); sn != "" {
-			m.state.DeviceSN = sn
-		}
-	case OpDongleSN:
-		if sn := ParseASCIIPayload(pt); sn != "" {
-			m.state.DongleSN = sn
-		}
-	case OpStandbyTime:
-		m.state.StandbySeconds = ParseU32LEPayload(pt)
-	case OpSleepTime:
-		m.state.SleepSeconds = ParseU32LEPayload(pt)
-	case OpMicNoiseReduction:
-		raw := make([]uint8, 4)
-		copy(raw, pt[4:8])
-		m.state.NoiseReductionRaw = raw
-		m.state.NoiseReductionLevel = int(raw[0])
-	case OpIndicatorLED:
-		raw := make([]uint8, 4)
-		copy(raw, pt[4:8])
-		m.state.LEDRaw = raw
-		switch raw[0] {
-		case 0:
-			m.state.LEDMode = LEDModeWorking
-		case 1:
-			m.state.LEDMode = LEDModeAlwaysOn
-		case 2:
-			m.state.LEDMode = LEDModeAlwaysOff
-		default:
-			m.state.LEDMode = LEDModeUnknown
-		}
-	case OpBrightness:
-		if pt[4] <= 100 {
-			m.state.Brightness = int(pt[4])
-		}
-	}
-	m.state.UpdatedAt = time.Now()
-	return becameOnline, becameOffline
-}
-
-func (m *Manager) onRecognizedInput(ev InputEvent) {
-	if ev.Gesture == GestureDown || ev.Gesture == GestureUp {
-		m.mu.Lock()
-		m.state.PressedControls = m.recognizer.PressedControls()
-		m.state.UpdatedAt = time.Now()
-		m.mu.Unlock()
-		m.emitState()
-	}
-
-	m.mu.Lock()
-	subs := make([]func(InputEvent), 0, len(m.inputSubs))
-	for _, fn := range m.inputSubs {
-		subs = append(subs, fn)
-	}
-	m.mu.Unlock()
-
-	for _, fn := range subs {
-		fn(ev)
-	}
-}
-
-func (m *Manager) sendPlaintext(pt [PlaintextSize]byte) error {
-	m.mu.Lock()
-	tr := m.transport
-	m.mu.Unlock()
-	if tr == nil || !tr.IsConnected() {
-		return errors.New("au05: transport not connected")
-	}
-	var report [ReportSize]byte
-	EncodeReportInto(&report, &pt)
-	m.sendMu.Lock()
-	err := tr.SendReport(report)
-	m.sendMu.Unlock()
-	return err
-}
-
-func (m *Manager) queryOp(ctx context.Context, op OpKey) (ParsedFrame, error) {
-	m.queryMu.Lock()
-	defer m.queryMu.Unlock()
-	return m.queryOpLocked(ctx, op)
-}
-
-func (m *Manager) queryOpLocked(ctx context.Context, op OpKey) (ParsedFrame, error) {
-	return m.exchangeLocked(ctx, op, AccessRead+0x10, BuildReadOp(op))
-}
-
-func (m *Manager) writeOpLocked(ctx context.Context, op OpKey, access uint8, req [PlaintextSize]byte) (ParsedFrame, error) {
-	return m.exchangeLocked(ctx, op, access+0x10, req)
-}
-
-func (m *Manager) exchangeLocked(ctx context.Context, op OpKey, expectedAccess uint8, req [PlaintextSize]byte) (ParsedFrame, error) {
-	pk := pendingKey{op: op, access: expectedAccess}
-	ch := make(chan ParsedFrame, 1)
-
-	m.mu.Lock()
-	if m.sessionCtx == nil || m.closed {
-		m.mu.Unlock()
-		return ParsedFrame{}, errors.New("au05: transport closed")
-	}
-	m.pending[pk] = ch
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		if cur, ok := m.pending[pk]; ok && cur == ch {
-			delete(m.pending, pk)
-		}
-		m.mu.Unlock()
-	}()
-
-	if err := m.sendPlaintext(req); err != nil {
-		return ParsedFrame{}, err
-	}
-
-	timer := time.NewTimer(m.opts.RequestTimeout)
-	defer timer.Stop()
-
-	select {
-	case f, ok := <-ch:
-		if !ok {
-			return ParsedFrame{}, errors.New("au05: transport closed")
-		}
-		return f, nil
-	case <-ctx.Done():
-		return ParsedFrame{}, ctx.Err()
-	case <-timer.C:
-		return ParsedFrame{}, fmt.Errorf("au05: timeout waiting for reply (%02x/%02x acc=0x%02x)", op.Group, op.Op, expectedAccess)
-	}
-}
-
-func (m *Manager) snapshotLocked() DeviceState {
-	cp := m.state
-	if m.sleeping {
-		cp.ConnectionHint = "系统休眠中（已归还离线预设）"
-	} else {
-		cp.ConnectionHint = computeConnectionHint(cp)
-	}
-	cp.PressedControls = append([]ControlID(nil), m.state.PressedControls...)
-	if len(m.state.NoiseReductionRaw) > 0 {
-		cp.NoiseReductionRaw = append([]uint8(nil), m.state.NoiseReductionRaw...)
-	}
-	if len(m.state.LEDRaw) > 0 {
-		cp.LEDRaw = append([]uint8(nil), m.state.LEDRaw...)
-	}
-	return cp
-}
-
-func computeConnectionHint(st DeviceState) string {
-	if st.Mode == ModeVirtual || st.ActiveTransport == "virtual" {
-		if st.Connected {
-			return "虚拟模拟器已就绪"
-		}
-		return "虚拟模拟器已暂停"
-	}
-	lowerErr := strings.ToLower(st.LastError)
-	if strings.Contains(lowerErr, "permission denied") || strings.Contains(lowerErr, "0xe00002e2") {
-		return "需要输入监控权限"
-	}
-	if strings.Contains(lowerErr, "exclusive access") || strings.Contains(lowerErr, "0xe00002c5") {
-		return "AU05 被其他应用占用（请退出 Ulanzi Studio）"
-	}
-	if !st.Connected {
-		return "未检测到 AU05 接收器（可切换模拟器）"
-	}
-	if !st.DeviceOnline {
-		return "AU05 已休眠，按任意键唤醒"
-	}
-	return "已连接实机"
-}
-
-func (m *Manager) emitState() {
-	m.mu.Lock()
-	snap := m.snapshotLocked()
-	subs := make([]func(DeviceState), 0, len(m.stateSubs))
-	for _, fn := range m.stateSubs {
-		subs = append(subs, fn)
-	}
-	m.mu.Unlock()
-
-	for _, fn := range subs {
-		fn(snap)
-	}
+		return BuildWriteOpRaw(OpMicNoiseReduction, AccessWrite, payload)
+	})
 }

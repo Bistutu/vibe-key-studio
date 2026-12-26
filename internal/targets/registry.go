@@ -23,7 +23,7 @@ const (
 	studioAppBundleID   = "dev.vibekey.studio"
 )
 
-// guiTargetPriority defines the preferred order for smart initial target selection in auto_follow mode.
+// guiTargetPriority 定义自动跟随模式下初始首选 GUI AI 应用的优先级顺序。
 var guiTargetPriority = []string{
 	"antigravity",
 	"codex",
@@ -34,8 +34,7 @@ var guiTargetPriority = []string{
 	"zed",
 }
 
-// TargetManager coordinates built-in and custom TargetAdapters, frontmost auto-follow
-// routing, manual locking/cycling, live status caching with idle decay, and custom CRUD.
+// TargetManager 统一管理内置与自定义 TargetAdapter、前台自动跟随、锁定切换、状态缓存与 CRUD。
 type TargetManager struct {
 	mu sync.RWMutex
 
@@ -71,8 +70,9 @@ type TargetManager struct {
 	pollDone   chan struct{}
 }
 
-// NewTargetManager constructs a TargetManager with optional Store and macOS Executor.
+// NewTargetManager 构造带默认衰减周期的 TargetManager 实例。
 func NewTargetManager(store *config.Store, executor macos.Executor) *TargetManager {
+	// Step 1: 初始化内部状态映射表、默认自动跟随模式与衰减超时参数。
 	return &TargetManager{
 		store:        store,
 		exec:         executor,
@@ -92,7 +92,7 @@ func NewTargetManager(store *config.Store, executor macos.Executor) *TargetManag
 	}
 }
 
-// Register adds or replaces a TargetAdapter in registration order.
+// Register 按注册顺序新增或替换一个目标适配器并通知订阅者。
 func (m *TargetManager) Register(adapter TargetAdapter) {
 	if adapter == nil {
 		return
@@ -103,7 +103,9 @@ func (m *TargetManager) Register(adapter TargetAdapter) {
 	m.notify()
 }
 
+// registerLocked 在持有写锁的情况下注册适配器并维护初始默认目标选择。
 func (m *TargetManager) registerLocked(adapter TargetAdapter) {
+	// Step 1: 写入适配器表并初始化离线状态快照。
 	id := adapter.ID()
 	if _, exists := m.adapters[id]; !exists {
 		m.order = append(m.order, id)
@@ -117,10 +119,10 @@ func (m *TargetManager) registerLocked(adapter TargetAdapter) {
 			UpdatedAt: m.nowFn(),
 		}
 	}
+	// Step 2: 维护自动跟随默认激活目标（避免误落到 CLI 目标上）。
 	if m.activeTargetID == "" {
 		m.activeTargetID = m.pickInitialTargetLocked()
 	} else if m.lastMatchedID == "" && m.routingMode == config.RoutingAutoFollow {
-		// Upgrade initial default away from a CLI/RequireProcess target (or to antigravity) before any frontmost match.
 		if cur, ok := m.adapters[m.activeTargetID]; ok && (cur.MatchRule().RequireProcess != "" || (id == "antigravity" && m.activeTargetID != "antigravity")) {
 			m.activeTargetID = m.pickInitialTargetLocked()
 		}
@@ -130,16 +132,16 @@ func (m *TargetManager) registerLocked(adapter TargetAdapter) {
 	}
 }
 
-// RegisterBuiltinPresets registers Claude Desktop, T3 Code, Claude Code, Cursor, Windsurf, Zed, OpenCode.
+// RegisterBuiltinPresets 批量注册 7 个内置声明式 AI 应用适配器。
 func (m *TargetManager) RegisterBuiltinPresets() {
 	for _, adapter := range NewBuiltinProfileAdapters(m.exec) {
 		m.Register(adapter)
 	}
 }
 
-// LoadCustomProfiles loads all saved user profiles from Store and registers them,
-// strictly refusing to overwrite any built-in TargetAdapter.
+// LoadCustomProfiles 从磁盘加载用户自定义档案并注册（严格禁止覆盖内置目标）。
 func (m *TargetManager) LoadCustomProfiles() error {
+	// Step 1: 无 Store 时直接返回，否则列出磁盘上的合法自定义档案。
 	if m.store == nil {
 		return nil
 	}
@@ -147,6 +149,7 @@ func (m *TargetManager) LoadCustomProfiles() error {
 	if err != nil {
 		return err
 	}
+	// Step 2: 在写锁下逐一注册非冲突档案并在有变更时通知订阅者。
 	m.mu.Lock()
 	changed := false
 	for _, p := range profiles {
@@ -164,10 +167,9 @@ func (m *TargetManager) LoadCustomProfiles() error {
 	return nil
 }
 
-// SyncCustomProfiles reconciles in-memory custom profiles with disk (e.g. after ImportBundle):
-// adds/updates current custom profiles (never overwriting built-ins) and prunes any custom
-// profiles removed from disk.
+// SyncCustomProfiles 将内存中的自定义适配器与磁盘档案全量对齐（新增、更新与裁剪）。
 func (m *TargetManager) SyncCustomProfiles() error {
+	// Step 1: 读取磁盘上的最新自定义档案列表。
 	if m.store == nil {
 		return nil
 	}
@@ -175,7 +177,7 @@ func (m *TargetManager) SyncCustomProfiles() error {
 	if err != nil {
 		return err
 	}
-
+	// Step 2: 更新现存自定义档案并记录保留集合。
 	keepIDs := make(map[string]struct{}, len(profiles))
 	m.mu.Lock()
 	changed := false
@@ -188,8 +190,22 @@ func (m *TargetManager) SyncCustomProfiles() error {
 		m.registerCustomSpecLocked(p)
 		changed = true
 	}
+	// Step 3: 移除磁盘上已删除的过期自定义适配器。
+	if m.pruneMissingCustomLocked(keepIDs) {
+		m.frontEpoch++
+		changed = true
+	}
+	m.mu.Unlock()
+	if changed {
+		m.syncWatchedCLIProcesses()
+		m.notify()
+	}
+	return nil
+}
 
-	// Prune custom adapters that no longer exist on disk.
+// pruneMissingCustomLocked 在写锁下清理不在 keepIDs 中的自定义适配器。
+func (m *TargetManager) pruneMissingCustomLocked(keepIDs map[string]struct{}) bool {
+	// Step 1: 收集待移除的自定义适配器 ID。
 	var toPrune []string
 	for id, a := range m.adapters {
 		if a.Kind() == "custom" {
@@ -198,21 +214,14 @@ func (m *TargetManager) SyncCustomProfiles() error {
 			}
 		}
 	}
+	// Step 2: 逐一执行移除并返回是否发生变化。
 	for _, id := range toPrune {
 		m.removeAdapterLocked(id)
-		changed = true
 	}
-	if len(toPrune) > 0 {
-		m.frontEpoch++
-	}
-	m.mu.Unlock()
-
-	if changed {
-		m.notify()
-	}
-	return nil
+	return len(toPrune) > 0
 }
 
+// registerCustomSpecLocked 在写锁下根据 ProfileSpec 注册自定义适配器。
 func (m *TargetManager) registerCustomSpecLocked(p config.ProfileSpec) {
 	caps := AdapterCaps{
 		Hooks:          true,
@@ -222,7 +231,9 @@ func (m *TargetManager) registerCustomSpecLocked(p config.ProfileSpec) {
 	m.registerLocked(NewProfileAdapter(p, "custom", caps, m.exec))
 }
 
+// removeAdapterLocked 在写锁下彻底移除目标适配器并修正激活/锁定引用。
 func (m *TargetManager) removeAdapterLocked(id string) {
+	// Step 1: 从所有内部索引表删除该目标。
 	delete(m.adapters, id)
 	delete(m.running, id)
 	delete(m.disabled, strings.ToLower(strings.TrimSpace(id)))
@@ -235,7 +246,7 @@ func (m *TargetManager) removeAdapterLocked(id string) {
 		}
 	}
 	m.order = newOrder
-
+	// Step 2: 若被删目标是当前活跃/锁定/最近匹配目标，则安全回退到可用目标。
 	if m.lastMatchedID == id {
 		m.lastMatchedID = ""
 	}
@@ -247,7 +258,7 @@ func (m *TargetManager) removeAdapterLocked(id string) {
 	}
 }
 
-// HasTarget reports whether targetID is registered in TargetManager.
+// HasTarget 判断指定目标 ID 是否已在管理器中注册。
 func (m *TargetManager) HasTarget(id string) bool {
 	m.mu.RLock()
 	_, ok := m.adapters[id]
@@ -255,8 +266,9 @@ func (m *TargetManager) HasTarget(id string) bool {
 	return ok
 }
 
-// ApplyConfig initializes routingMode, lockedTarget, and disabledTargets from AppConfig.
+// ApplyConfig 将持久化 AppConfig 中的路由模式、锁定目标与停用列表同步到内存状态。
 func (m *TargetManager) ApplyConfig(cfg *config.AppConfig) {
+	// Step 1: 校验配置非空并重建停用目标集合。
 	if cfg == nil {
 		return
 	}
@@ -267,6 +279,7 @@ func (m *TargetManager) ApplyConfig(cfg *config.AppConfig) {
 			m.disabled[norm] = true
 		}
 	}
+	// Step 2: 恢复路由模式与锁定目标，并确保活跃目标处于启用态。
 	if cfg.RoutingMode == config.RoutingAutoFollow || cfg.RoutingMode == config.RoutingLocked {
 		m.routingMode = cfg.RoutingMode
 	}
@@ -289,10 +302,12 @@ func (m *TargetManager) ApplyConfig(cfg *config.AppConfig) {
 	}
 	m.frontEpoch++
 	m.mu.Unlock()
+	// Step 3: 同步受监控 CLI 进程列表并通知订阅者。
 	m.syncWatchedCLIProcesses()
 	m.notify()
 }
 
+// isEnabledLocked 在持有锁的情况下判断目标是否处于启用状态。
 func (m *TargetManager) isEnabledLocked(id string) bool {
 	norm := strings.ToLower(strings.TrimSpace(id))
 	if norm == "" {
@@ -301,15 +316,14 @@ func (m *TargetManager) isEnabledLocked(id string) bool {
 	return !m.disabled[norm]
 }
 
-// IsTargetEnabled reports whether target id is currently enabled for AU05 auto-follow and actions.
+// IsTargetEnabled 返回目标是否启用（参与自动跟随与动作调度）。
 func (m *TargetManager) IsTargetEnabled(id string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.isEnabledLocked(id)
 }
 
-// IsTargetRunning returns the cached running state for target id from the latest poll.
-// known is false if target id has not been polled yet.
+// IsTargetRunning 返回目标最近一次轮询缓存的运行状态及是否已轮询过。
 func (m *TargetManager) IsTargetRunning(id string) (running bool, known bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -317,15 +331,16 @@ func (m *TargetManager) IsTargetRunning(id string) (running bool, known bool) {
 	return running, known
 }
 
-// SetTargetEnabled enables or disables a registered target. When disabling the active or locked
-// target, TargetManager falls back cleanly to the first enabled running target or first enabled target.
+// SetTargetEnabled 启用或停用已注册目标；停用当前目标时自动回退至其他可用目标。
 func (m *TargetManager) SetTargetEnabled(id string, enabled bool) error {
+	// Step 1: 校验目标存在并更新停用集合。
 	m.mu.Lock()
 	if _, ok := m.adapters[id]; !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown target %q", id)
 	}
 	norm := strings.ToLower(strings.TrimSpace(id))
+	// Step 2: 启用时填补空活跃目标，停用时回退活跃与锁定引用。
 	if enabled {
 		delete(m.disabled, norm)
 		if m.activeTargetID == "" {
@@ -351,17 +366,19 @@ func (m *TargetManager) SetTargetEnabled(id string, enabled bool) error {
 	}
 	m.frontEpoch++
 	m.mu.Unlock()
+	// Step 3: 同步受监控 CLI 进程列表并通知订阅者。
 	m.syncWatchedCLIProcesses()
 	m.notify()
 	return nil
 }
 
-// syncWatchedCLIProcesses informs internal/macos of the exact RequireProcess CLI names
-// needed by currently enabled targets so fillCLIProcesses skips unneeded PID scans.
+// syncWatchedCLIProcesses 将当前启用的 CLI 依赖进程名同步给 macOS 扫描器以消除无效 PID 遍历。
 func (m *TargetManager) syncWatchedCLIProcesses() {
+	// Step 1: Mock 环境下跳过全局 macOS 扫描器配置。
 	if _, isMock := m.exec.(*macos.MockExecutor); isMock {
 		return
 	}
+	// Step 2: 收集全部已启用目标声明的 RequireProcess（非 nil 空切片表示 0 系统调用）。
 	m.mu.RLock()
 	watched := make([]string, 0, 2)
 	seen := make(map[string]struct{})
@@ -382,15 +399,14 @@ func (m *TargetManager) syncWatchedCLIProcesses() {
 	macos.SetWatchedCLIProcesses(watched)
 }
 
-// CachedFrontmost returns the most recently observed frontmost macOS app in O(1) without syscalls.
+// CachedFrontmost 以 O(1) 无系统调用方式返回最近缓存的前景应用信息。
 func (m *TargetManager) CachedFrontmost() macos.FrontmostApp {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.frontmost
 }
 
-// MatchFrontmostTarget returns the enabled TargetAdapter matching front (honoring RequireProcess
-// and excluding Vibe Key Studio), or nil if front is a non-AI app.
+// MatchFrontmostTarget 返回与前景应用匹配的已启用适配器（排除 Vibe Key Studio 与停用目标）。
 func (m *TargetManager) MatchFrontmostTarget(front macos.FrontmostApp) TargetAdapter {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -401,469 +417,22 @@ func (m *TargetManager) MatchFrontmostTarget(front macos.FrontmostApp) TargetAda
 	return m.adapters[id]
 }
 
-// LastNonTargetApp returns the most recently observed non-target macOS app (excluding Vibe Key Studio).
-func (m *TargetManager) LastNonTargetApp() macos.FrontmostApp {
+// IsFrontmostDisabledTarget 检测前景应用是否命中了用户已停用的 AI 目标（Bug #4 修复）。
+func (m *TargetManager) IsFrontmostDisabledTarget(front macos.FrontmostApp) (string, bool) {
+	// Step 1: 排除 Vibe Key Studio 自身，以及已命中启用目标的前景窗口。
+	if isStudioFrontmost(front) {
+		return "", false
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.lastNonTargetApp
-}
-
-// Subscribe registers a listener invoked whenever targets, routing, or live statuses change.
-func (m *TargetManager) Subscribe(fn func()) func() {
-	if fn == nil {
-		return func() {}
+	if m.matchFrontmostLocked(front) != "" {
+		return "", false
 	}
-	m.mu.Lock()
-	m.nextSubID++
-	id := m.nextSubID
-	m.subs[id] = fn
-	m.mu.Unlock()
-
-	return func() {
-		m.mu.Lock()
-		delete(m.subs, id)
-		m.mu.Unlock()
-	}
-}
-
-func (m *TargetManager) notify() {
-	m.mu.RLock()
-	fns := make([]func(), 0, len(m.subs))
-	for _, fn := range m.subs {
-		fns = append(fns, fn)
-	}
-	m.mu.RUnlock()
-
-	for _, fn := range fns {
-		fn()
-	}
-}
-
-// Start begins event-driven NSWorkspace reaction + calm maintenance polling until Stop or ctx cancel.
-func (m *TargetManager) Start(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		interval = 15 * time.Second
-	}
-	m.mu.Lock()
-	if m.cancelPoll != nil {
-		m.mu.Unlock()
-		return
-	}
-	pollCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	m.cancelPoll = cancel
-	m.pollDone = done
-	_, isMock := m.exec.(*macos.MockExecutor)
-	m.mu.Unlock()
-
-	wsSigCh := make(chan struct{}, 1)
-	if !isMock {
-		m.syncWatchedCLIProcesses()
-		macos.SetWorkspaceChangeCallback(func() {
-			select {
-			case wsSigCh <- struct{}{}:
-			default:
-			}
-		})
-		macos.StartWorkspaceObserver()
-	}
-
-	go func() {
-		defer close(done)
-		defer func() {
-			if !isMock {
-				macos.ClearWorkspaceChangeCallback()
-			}
-		}()
-		m.PollOnce(pollCtx)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-pollCtx.Done():
-				return
-			case <-wsSigCh:
-				m.PollOnce(pollCtx)
-			case <-ticker.C:
-				m.PollOnce(pollCtx)
-			}
-		}
-	}()
-}
-
-// Stop halts background polling cleanly and can safely be called concurrently or repeatedly.
-func (m *TargetManager) Stop() {
-	m.mu.Lock()
-	cancel := m.cancelPoll
-	done := m.pollDone
-	m.cancelPoll = nil
-	m.pollDone = nil
-	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-}
-
-// PollOnce refreshes frontmost app matching, running state (via a single bulk RunningApps
-// pass), live probes, and idle decay under a bounded per-poll timeout and monotonic epoch guard.
-func (m *TargetManager) PollOnce(ctx context.Context) {
-	timeout := m.pollTimeout
-	if timeout <= 0 {
-		timeout = defaultPollTimeout
-	}
-	pollCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	// Snapshot monotonic epochs BEFORE running probes so slower polls never clobber
-	// newer HandleFrontmostApp or UpdateStatus events that arrive mid-poll.
-	m.mu.RLock()
-	startFrontEpoch := m.frontEpoch
-	adapters := make([]TargetAdapter, 0, len(m.order))
-	enabledByID := make(map[string]bool, len(m.order))
-	prevStatuses := make(map[string]AgentStatus, len(m.order))
-	startStatusEpochs := make(map[string]uint64, len(m.order))
-	for _, id := range m.order {
-		if a, ok := m.adapters[id]; ok {
-			adapters = append(adapters, a)
-			enabledByID[id] = m.isEnabledLocked(id)
-			prevStatuses[id] = m.statuses[id].Status
-			startStatusEpochs[id] = m.statusEpochs[id]
-		}
-	}
-	m.mu.RUnlock()
-
-	var front macos.FrontmostApp
-	var hasFront bool
-	var runSnap macos.RunningSnapshot
-	var hasBulkSnap bool
-
-	if m.exec != nil {
-		if fm, err := m.exec.FrontmostApp(pollCtx); err == nil && (fm.BundleID != "" || fm.Name != "") {
-			front = fm
-			hasFront = true
-		}
-		if snap, err := m.exec.RunningApps(pollCtx); err == nil {
-			runSnap = snap
-			hasBulkSnap = true
-		}
-	}
-
-	type probeResult struct {
-		id      string
-		running bool
-		snap    StatusSnapshot
-		hasSnap bool
-	}
-	now := m.nowFn()
-	results := make([]probeResult, 0, len(adapters))
-	for _, a := range adapters {
-		var run bool
-		var snap StatusSnapshot
-		var err error
-
-		if hasBulkSnap {
-			// Fast skip for disabled targets that aren't running in the bulk snapshot (avoids T3 SQLite/TCP/JSONL work).
-			if !enabledByID[a.ID()] && !matchRuleRunningFromSnapshot(a.MatchRule(), runSnap) {
-				results = append(results, probeResult{
-					id:      a.ID(),
-					running: false,
-					snap: StatusSnapshot{
-						TargetID:  a.ID(),
-						Status:    StatusOffline,
-						Source:    "process",
-						UpdatedAt: now,
-					},
-					hasSnap: true,
-				})
-				continue
-			}
-			if sa, ok := a.(SnapshotAwareAdapter); ok {
-				run = sa.DetectRunningFromSnapshot(pollCtx, runSnap)
-				snap, err = sa.GetStatusFromSnapshot(pollCtx, runSnap)
-			} else {
-				run = matchRuleRunningFromSnapshot(a.MatchRule(), runSnap)
-				if run || prevStatuses[a.ID()] != StatusOffline {
-					snap, err = a.GetStatus(pollCtx)
-					if err == nil && snap.Status != "" && snap.Status != StatusOffline {
-						run = true
-					}
-				} else {
-					snap = StatusSnapshot{
-						TargetID:  a.ID(),
-						Status:    StatusOffline,
-						Source:    "process",
-						UpdatedAt: now,
-					}
-				}
-			}
-		} else {
-			run, _ = a.DetectRunning(pollCtx)
-			snap, err = a.GetStatus(pollCtx)
-		}
-
-		results = append(results, probeResult{
-			id:      a.ID(),
-			running: run,
-			snap:    snap,
-			hasSnap: err == nil && snap.Status != "",
-		})
-	}
-
-	changed := false
-
-	m.mu.Lock()
-	for _, res := range results {
-		if _, exists := m.adapters[res.id]; !exists {
-			continue
-		}
-		if m.running[res.id] != res.running {
-			m.running[res.id] = res.running
-			changed = true
-		}
-		// Skip overwriting status if a newer push UpdateStatus arrived while probing.
-		if m.statusEpochs[res.id] != startStatusEpochs[res.id] {
-			continue
-		}
-		cur := m.statuses[res.id]
-		updated := m.mergeStatusLocked(cur, res.running, res.snap, res.hasSnap, now)
-		if updated.Status != cur.Status || updated.Detail != cur.Detail || updated.Source != cur.Source {
-			m.statuses[res.id] = updated
-			changed = true
-		}
-	}
-
-	// Only apply polled frontmost routing if no newer frontmost/routing mutation happened mid-poll.
-	if m.frontEpoch == startFrontEpoch {
-		if hasFront {
-			if front != m.frontmost {
-				m.frontmost = front
-				changed = true
-			}
-			if m.applyFrontmostLocked(front) {
-				changed = true
-			}
-		} else if m.routingMode == config.RoutingAutoFollow && m.lastMatchedID == "" {
-			if smart := m.pickInitialTargetLocked(); smart != "" && smart != m.activeTargetID {
-				m.activeTargetID = smart
-				changed = true
-			}
-		}
-	}
-	m.mu.Unlock()
-
-	if changed {
-		m.notify()
-	}
-}
-
-func (m *TargetManager) mergeStatusLocked(cur StatusSnapshot, running bool, probed StatusSnapshot, hasProbe bool, now time.Time) StatusSnapshot {
-	isPushSource := cur.Source == "hook" || cur.Source == "manual"
-	if isPushSource {
-		age := now.Sub(cur.UpdatedAt)
-
-		// If the app exited, clear stale push state promptly after a brief grace window.
-		if !running && age >= m.offlineGrace {
-			return StatusSnapshot{
-				TargetID:  cur.TargetID,
-				Status:    StatusOffline,
-				Source:    "process",
-				UpdatedAt: now,
-			}
-		}
-		// If the app is now running, clear stale push offline immediately.
-		if running && cur.Status == StatusOffline {
-			if hasProbe && probed.Status != "" && probed.Status != StatusOffline {
-				return probed
-			}
-			return StatusSnapshot{
-				TargetID:  cur.TargetID,
-				Status:    StatusIdle,
-				Source:    "process",
-				UpdatedAt: now,
-			}
-		}
-		// Decay done -> idle after doneDecay.
-		if cur.Status == StatusDone && age >= m.doneDecay {
-			next := StatusIdle
-			if !running {
-				next = StatusOffline
-			}
-			return StatusSnapshot{
-				TargetID:  cur.TargetID,
-				Status:    next,
-				Source:    "process",
-				UpdatedAt: now,
-			}
-		}
-		// Decay error -> idle after errorDecay so LEDs don't stay stuck forever.
-		if cur.Status == StatusError && age >= m.errorDecay {
-			next := StatusIdle
-			if !running {
-				next = StatusOffline
-			}
-			return StatusSnapshot{
-				TargetID:  cur.TargetID,
-				Status:    next,
-				Source:    "process",
-				UpdatedAt: now,
-			}
-		}
-		// Decay running / waiting_approval -> idle after idleTimeout.
-		if (cur.Status == StatusRunning || cur.Status == StatusWaitingApproval) && age >= m.idleTimeout {
-			next := StatusIdle
-			if !running {
-				next = StatusOffline
-			}
-			return StatusSnapshot{
-				TargetID:  cur.TargetID,
-				Status:    next,
-				Source:    "process",
-				UpdatedAt: now,
-			}
-		}
-		// Allow newer rich probes (sqlite/jsonl/api) to override/clear stale push state,
-		// including StatusDone and StatusIdle when probe timestamp is newer.
-		if hasProbe && (probed.Source == "sqlite" || probed.Source == "jsonl" || probed.Source == "api") &&
-			probed.Status != "" && probed.Status != StatusOffline &&
-			probed.UpdatedAt.After(cur.UpdatedAt) {
-			return probed
-		}
-		return cur
-	}
-
-	if hasProbe {
-		return probed
-	}
-	if running {
-		return StatusSnapshot{
-			TargetID:  cur.TargetID,
-			Status:    StatusIdle,
-			Source:    "process",
-			UpdatedAt: now,
-		}
-	}
-	return StatusSnapshot{
-		TargetID:  cur.TargetID,
-		Status:    StatusOffline,
-		Source:    "process",
-		UpdatedAt: now,
-	}
-}
-
-// HandleFrontmostApp updates frontmost tracking and auto-follow routing immediately (useful for tests & observers).
-func (m *TargetManager) HandleFrontmostApp(front macos.FrontmostApp) string {
-	m.mu.Lock()
-	m.frontmost = front
-	m.frontEpoch++
-	changed := m.applyFrontmostLocked(front)
-	active := m.activeTargetID
-	m.mu.Unlock()
-	if changed {
-		m.notify()
-	}
-	return active
-}
-
-func isStudioFrontmost(front macos.FrontmostApp) bool {
-	if strings.EqualFold(strings.TrimSpace(front.BundleID), studioAppBundleID) {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(front.Name), "Vibe Key Studio")
-}
-
-func (m *TargetManager) applyFrontmostLocked(front macos.FrontmostApp) bool {
-	matchedID := m.matchFrontmostLocked(front)
-	// Passively remember the most recent non-target app (excluding Vibe Key Studio)
-	// for ActionFocus toggle-back even when routingMode is locked.
-	if matchedID == "" && (strings.TrimSpace(front.BundleID) != "" || strings.TrimSpace(front.Name) != "") && !isStudioFrontmost(front) {
-		m.lastNonTargetApp = front
-	}
-	if m.routingMode != config.RoutingAutoFollow {
-		return false
-	}
-	if matchedID != "" {
-		changed := m.activeTargetID != matchedID || m.lastMatchedID != matchedID
-		m.lastMatchedID = matchedID
-		m.activeTargetID = matchedID
-		return changed
-	}
-	// Sticky behavior: when frontmost is a non-AI app (Finder, Safari, Vibe Key Studio),
-	// keep activeTargetID sticky on lastMatchedID; before any frontmost AI match, prefer a
-	// running enabled GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor), else antigravity.
-	if m.lastMatchedID != "" {
-		if a, ok := m.adapters[m.lastMatchedID]; ok && m.isEnabledLocked(m.lastMatchedID) {
-			// Do not stay stuck on a RequireProcess CLI target once its process has exited.
-			if strings.TrimSpace(a.MatchRule().RequireProcess) == "" || m.running[m.lastMatchedID] {
-				if m.activeTargetID != m.lastMatchedID {
-					m.activeTargetID = m.lastMatchedID
-					return true
-				}
-				return false
-			}
-			m.lastMatchedID = ""
-		} else {
-			m.lastMatchedID = ""
-		}
-	}
-	if smart := m.pickInitialTargetLocked(); smart != m.activeTargetID {
-		m.activeTargetID = smart
-		return true
-	}
-	return false
-}
-
-// pickInitialTargetLocked chooses the best initial enabled target in priority order:
-// 1) first actually-running enabled GUI AI app (antigravity -> codex -> t3-code -> claude-desktop -> cursor -> windsurf -> zed)
-// 2) first actually-running enabled non-RequireProcess target (e.g. running custom app)
-// 3) antigravity if registered and enabled
-// 4) first registered enabled non-RequireProcess target (never claude-code by accident)
-// 5) first registered enabled target as last resort (returns "" if all targets are disabled)
-func (m *TargetManager) pickInitialTargetLocked() string {
-	for _, id := range guiTargetPriority {
-		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" && m.running[id] {
-			return id
-		}
-	}
-	for _, id := range m.order {
-		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" && m.running[id] {
-			return id
-		}
-	}
-	if _, ok := m.adapters["antigravity"]; ok && m.isEnabledLocked("antigravity") {
-		return "antigravity"
-	}
-	for _, id := range guiTargetPriority {
-		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" {
-			return id
-		}
-	}
-	for _, id := range m.order {
-		if a, ok := m.adapters[id]; ok && m.isEnabledLocked(id) && a.MatchRule().RequireProcess == "" {
-			return id
-		}
-	}
-	for _, id := range m.order {
-		if _, ok := m.adapters[id]; ok && m.isEnabledLocked(id) {
-			return id
-		}
-	}
-	return ""
-}
-
-// matchFrontmostLocked finds the best registered enabled adapter matching the frontmost macOS app.
-// Never matches Vibe Key Studio itself, skips disabled targets, never matches RequireProcess CLI targets
-// unless their required CLI process is actually running, and prefers dedicated BundleID matches over terminal hosts.
-func (m *TargetManager) matchFrontmostLocked(front macos.FrontmostApp) string {
-	if isStudioFrontmost(front) {
-		return ""
-	}
-	bestID := ""
+	// Step 2: 在已停用目标中寻找最高匹配分，避免已停用 AI 应用在全局前景模式下被通用快捷键误操作。
+	bestName := ""
 	bestScore := 0
 	for _, id := range m.order {
-		if !m.isEnabledLocked(id) {
+		if m.isEnabledLocked(id) {
 			continue
 		}
 		a := m.adapters[id]
@@ -871,71 +440,63 @@ func (m *TargetManager) matchFrontmostLocked(front macos.FrontmostApp) string {
 		if strings.TrimSpace(rule.RequireProcess) != "" && !m.running[id] {
 			continue
 		}
-		score := matchScore(rule, front)
-		if score > bestScore {
+		if score := matchScore(rule, front); score > bestScore {
 			bestScore = score
-			bestID = id
+			bestName = a.Name()
 		}
 	}
-	return bestID
+	return bestName, bestScore > 0
 }
 
-func matchScore(rule config.MatchRule, front macos.FrontmostApp) int {
-	if front.BundleID != "" {
-		for _, bid := range rule.BundleIDs {
-			if strings.EqualFold(strings.TrimSpace(bid), strings.TrimSpace(front.BundleID)) {
-				// Dedicated app with 1 bundle ID scores higher than multi-terminal fallback hosts.
-				if len(rule.BundleIDs) == 1 {
-					return 100
-				}
-				return 60
-			}
-		}
-	}
-	if front.Name != "" {
-		for _, proc := range rule.ProcessNames {
-			if strings.EqualFold(strings.TrimSpace(proc), strings.TrimSpace(front.Name)) {
-				return 80
-			}
-		}
-	}
-	return 0
+// LastNonTargetApp 返回最近记录的非 AI 目标前景应用（用于旋钮切回）。
+func (m *TargetManager) LastNonTargetApp() macos.FrontmostApp {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastNonTargetApp
 }
 
-func matchesFrontmost(rule config.MatchRule, front macos.FrontmostApp) bool {
-	return matchScore(rule, front) > 0
-}
-
-// UpdateStatus ingests a push status update (from HookServer, JSONL watcher, or test trigger).
-func (m *TargetManager) UpdateStatus(snap StatusSnapshot) {
-	if snap.TargetID == "" {
-		return
+// Subscribe 注册状态变更监听器并返回对应的取消订阅函数。
+func (m *TargetManager) Subscribe(fn func()) func() {
+	// Step 1: 空回调直接返回无操作取消函数。
+	if fn == nil {
+		return func() {}
 	}
-	if snap.UpdatedAt.IsZero() {
-		snap.UpdatedAt = m.nowFn()
-	}
-	if snap.Source == "" {
-		snap.Source = "hook"
-	}
-
+	// Step 2: 分配订阅 ID 并注册回调。
 	m.mu.Lock()
-	m.statuses[snap.TargetID] = snap
-	m.statusEpochs[snap.TargetID]++
-	if snap.Status != StatusOffline {
-		m.running[snap.TargetID] = true
-	}
+	m.nextSubID++
+	id := m.nextSubID
+	m.subs[id] = fn
 	m.mu.Unlock()
-	m.notify()
+	return func() {
+		m.mu.Lock()
+		delete(m.subs, id)
+		m.mu.Unlock()
+	}
 }
 
-// RoutingMode returns the current routing mode ("auto_follow" or "locked").
+// notify 在锁外安全派发所有已注册的状态变更监听回调。
+func (m *TargetManager) notify() {
+	// Step 1: 拷贝当前订阅函数列表后立即释放读锁。
+	m.mu.RLock()
+	fns := make([]func(), 0, len(m.subs))
+	for _, fn := range m.subs {
+		fns = append(fns, fn)
+	}
+	m.mu.RUnlock()
+	// Step 2: 逐一调用订阅回调。
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// RoutingMode 返回当前路由模式（auto_follow 或 locked）。
 func (m *TargetManager) RoutingMode() config.RoutingMode {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.routingMode
 }
 
-// SetRoutingMode switches between auto_follow and locked modes.
+// SetRoutingMode 切换路由模式并通知订阅者。
 func (m *TargetManager) SetRoutingMode(mode config.RoutingMode) {
 	if mode != config.RoutingAutoFollow && mode != config.RoutingLocked {
 		return
@@ -946,9 +507,12 @@ func (m *TargetManager) SetRoutingMode(mode config.RoutingMode) {
 	m.notify()
 }
 
+// setRoutingModeLocked 在写锁下更新路由模式并同步活跃与锁定目标。
 func (m *TargetManager) setRoutingModeLocked(mode config.RoutingMode) {
+	// Step 1: 记录模式并递增前台版本号。
 	m.routingMode = mode
 	m.frontEpoch++
+	// Step 2: 锁定模式对齐锁定目标，自动跟随模式按前景应用重算。
 	if mode == config.RoutingLocked {
 		if m.lockedTargetID != "" {
 			if _, ok := m.adapters[m.lockedTargetID]; ok {
@@ -963,8 +527,9 @@ func (m *TargetManager) setRoutingModeLocked(mode config.RoutingMode) {
 	}
 }
 
-// ToggleRoutingMode atomically flips auto_follow <-> locked and returns the new mode.
+// ToggleRoutingMode 原子翻转自动跟随与锁定模式并返回新模式。
 func (m *TargetManager) ToggleRoutingMode() config.RoutingMode {
+	// Step 1: 计算目标模式并在写锁下应用。
 	m.mu.Lock()
 	next := config.RoutingLocked
 	if m.routingMode == config.RoutingLocked {
@@ -972,12 +537,14 @@ func (m *TargetManager) ToggleRoutingMode() config.RoutingMode {
 	}
 	m.setRoutingModeLocked(next)
 	m.mu.Unlock()
+	// Step 2: 通知订阅者并返回最新模式。
 	m.notify()
 	return next
 }
 
-// SetLockedTarget pins the active target and switches to locked mode.
+// SetLockedTarget 将指定已启用目标设为锁定目标并切换至锁定模式。
 func (m *TargetManager) SetLockedTarget(id string) error {
+	// Step 1: 校验目标已注册且处于启用态。
 	m.mu.Lock()
 	a, ok := m.adapters[id]
 	if !ok {
@@ -989,6 +556,7 @@ func (m *TargetManager) SetLockedTarget(id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("「%s」未启用，请在应用设置中开启生效", name)
 	}
+	// Step 2: 更新锁定与活跃目标并通知订阅者。
 	m.lockedTargetID = id
 	m.activeTargetID = id
 	m.routingMode = config.RoutingLocked
@@ -998,8 +566,9 @@ func (m *TargetManager) SetLockedTarget(id string) error {
 	return nil
 }
 
-// CycleTarget steps forward or backward through registered enabled targets, locking onto the new selection.
+// CycleTarget 按 delta 方向在已启用目标列表中循环切换并锁定到新目标。
 func (m *TargetManager) CycleTarget(delta int) (string, error) {
+	// Step 1: 构建当前所有已启用目标的有序切片。
 	m.mu.Lock()
 	if len(m.order) == 0 {
 		m.mu.Unlock()
@@ -1015,6 +584,7 @@ func (m *TargetManager) CycleTarget(delta int) (string, error) {
 		m.mu.Unlock()
 		return "", errors.New("当前没有已启用的 AI 目标应用，请在应用设置中开启生效")
 	}
+	// Step 2: 计算循环步进后的目标索引并切入锁定模式。
 	idx := 0
 	for i, id := range enabledOrder {
 		if id == m.activeTargetID {
@@ -1026,8 +596,7 @@ func (m *TargetManager) CycleTarget(delta int) (string, error) {
 		delta = 1
 	}
 	n := len(enabledOrder)
-	nextIdx := ((idx + delta) % n + n) % n
-	nextID := enabledOrder[nextIdx]
+	nextID := enabledOrder[((idx+delta)%n+n)%n]
 	m.activeTargetID = nextID
 	m.lockedTargetID = nextID
 	m.routingMode = config.RoutingLocked
@@ -1037,22 +606,23 @@ func (m *TargetManager) CycleTarget(delta int) (string, error) {
 	return nextID, nil
 }
 
-// ActiveTargetID returns the currently selected target ID.
+// ActiveTargetID 返回当前激活目标 ID。
 func (m *TargetManager) ActiveTargetID() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.activeTargetID
 }
 
-// LockedTargetID returns the currently locked target ID.
+// LockedTargetID 返回当前锁定目标 ID。
 func (m *TargetManager) LockedTargetID() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.lockedTargetID
 }
 
-// ActiveTarget returns the active enabled TargetAdapter, or nil if none enabled/registered.
+// ActiveTarget 返回当前激活且启用的 TargetAdapter，不可用时回退首个启用目标。
 func (m *TargetManager) ActiveTarget() TargetAdapter {
+	// Step 1: 优先返回当前激活的启用适配器，否则回退初始可用目标。
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if a, ok := m.adapters[m.activeTargetID]; ok && m.isEnabledLocked(m.activeTargetID) {
@@ -1064,7 +634,7 @@ func (m *TargetManager) ActiveTarget() TargetAdapter {
 	return nil
 }
 
-// Get looks up a TargetAdapter by ID.
+// Get 按目标 ID 查找已注册适配器。
 func (m *TargetManager) Get(id string) (TargetAdapter, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1072,28 +642,29 @@ func (m *TargetManager) Get(id string) (TargetAdapter, bool) {
 	return a, ok
 }
 
-// TestTarget safely tests reachability and focus on a target, returning a clear
-// human-readable confirmation or actionable error (never silently no-ops).
+// TestTarget 校验目标可达性并尝试将其窗口置前，返回清晰的可读反馈或错误。
 func (m *TargetManager) TestTarget(ctx context.Context, id string) (string, error) {
+	// Step 1: 查找目标并对 CLI 目标检查依赖进程是否存活。
 	a, ok := m.Get(id)
 	if !ok {
 		return "", fmt.Errorf("未找到目标「%s」", id)
 	}
 	rule := a.MatchRule()
 	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" {
-		running, _ := a.DetectRunning(ctx)
-		if !running {
+		if running, _ := a.DetectRunning(ctx); !running {
 			return "", fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", a.Name(), reqProc)
 		}
 	}
+	// Step 2: 触发焦点动作验证窗口激活链路。
 	if err := a.ExecuteAction(ctx, ActionFocus, nil); err != nil {
 		return "", fmt.Errorf("测试「%s」失败：%w", a.Name(), err)
 	}
 	return fmt.Sprintf("已测试并聚焦「%s」", a.Name()), nil
 }
 
-// GetStatus returns the latest cached StatusSnapshot for a target.
+// GetStatus 返回指定目标最近缓存的实时状态快照。
 func (m *TargetManager) GetStatus(id string) StatusSnapshot {
+	// Step 1: 读锁返回缓存状态，无记录时构造默认离线快照。
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if snap, ok := m.statuses[id]; ok {
@@ -1107,39 +678,21 @@ func (m *TargetManager) GetStatus(id string) StatusSnapshot {
 	}
 }
 
-// ListTargetsShallow returns UI-ready TargetInfo snapshots without deep-cloning full ProfileSpecs
-// (uses ReadOnlyActions when available so StudioService.buildSnapshot avoids ~100 KB of per-call cloning).
+// ListTargetsShallow 返回无需深拷贝完整 ProfileSpec 的目标快照与只读动作映射（优化 GetSnapshot 性能）。
 func (m *TargetManager) ListTargetsShallow(_ context.Context) ([]TargetInfo, []map[string]config.ActionSpec) {
+	// Step 1: 在读锁下按注册顺序收集目标元数据与只读动作表。
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	out := make([]TargetInfo, 0, len(m.order))
 	acts := make([]map[string]config.ActionSpec, 0, len(m.order))
 	frontID := m.matchFrontmostLocked(m.frontmost)
-
 	for _, id := range m.order {
 		a, ok := m.adapters[id]
 		if !ok {
 			continue
 		}
 		rule := a.MatchRule()
-		info := TargetInfo{
-			ID:           a.ID(),
-			Name:         a.Name(),
-			Description:  a.Description(),
-			Kind:         a.Kind(),
-			Icon:         a.Icon(),
-			AccentColor:  a.AccentColor(),
-			BundleIDs:    rule.BundleIDs,
-			ProcessNames: rule.ProcessNames,
-			Running:      m.running[id],
-			Enabled:      m.isEnabledLocked(id),
-			Frontmost:    id == frontID,
-			Active:       id == m.activeTargetID,
-			Locked:       m.routingMode == config.RoutingLocked && id == m.lockedTargetID,
-			Status:       m.statuses[id],
-			Capabilities: a.Capabilities(),
-		}
+		out = append(out, m.buildTargetInfoLocked(a, id, rule, frontID, false))
 		var actionMap map[string]config.ActionSpec
 		if rap, ok := a.(ReadOnlyActionsProvider); ok {
 			actionMap = rap.ReadOnlyActions()
@@ -1148,43 +701,24 @@ func (m *TargetManager) ListTargetsShallow(_ context.Context) ([]TargetInfo, []m
 				actionMap = ps.Actions
 			}
 		}
-		out = append(out, info)
 		acts = append(acts, actionMap)
 	}
 	return out, acts
 }
 
-// ListTargets returns UI-ready TargetInfo snapshots in registration order.
+// ListTargets 按注册顺序返回包含完整 ProfileSpec 深拷贝的目标快照列表。
 func (m *TargetManager) ListTargets(_ context.Context) []TargetInfo {
+	// Step 1: 在读锁下收集全部目标元数据并附带深拷贝 ProfileSpec。
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	out := make([]TargetInfo, 0, len(m.order))
 	frontID := m.matchFrontmostLocked(m.frontmost)
-
 	for _, id := range m.order {
 		a, ok := m.adapters[id]
 		if !ok {
 			continue
 		}
-		rule := a.MatchRule()
-		info := TargetInfo{
-			ID:           a.ID(),
-			Name:         a.Name(),
-			Description:  a.Description(),
-			Kind:         a.Kind(),
-			Icon:         a.Icon(),
-			AccentColor:  a.AccentColor(),
-			BundleIDs:    append([]string(nil), rule.BundleIDs...),
-			ProcessNames: append([]string(nil), rule.ProcessNames...),
-			Running:      m.running[id],
-			Enabled:      m.isEnabledLocked(id),
-			Frontmost:    id == frontID,
-			Active:       id == m.activeTargetID,
-			Locked:       m.routingMode == config.RoutingLocked && id == m.lockedTargetID,
-			Status:       m.statuses[id],
-			Capabilities: a.Capabilities(),
-		}
+		info := m.buildTargetInfoLocked(a, id, a.MatchRule(), frontID, true)
 		if pp, ok := a.(ProfileProvider); ok {
 			info.Profile = pp.ProfileSpec()
 		}
@@ -1193,18 +727,47 @@ func (m *TargetManager) ListTargets(_ context.Context) []TargetInfo {
 	return out
 }
 
-// SaveCustomProfile atomically validates, persists to Store, and registers/updates a custom app profile.
+// buildTargetInfoLocked 组装单个目标的 TargetInfo 结构体（由调用方决定是否拷贝切片）。
+func (m *TargetManager) buildTargetInfoLocked(a TargetAdapter, id string, rule MatchRule, frontID string, copySlices bool) TargetInfo {
+	// Step 1: 按需拷贝 BundleIDs/ProcessNames 切片。
+	bids := rule.BundleIDs
+	procs := rule.ProcessNames
+	if copySlices {
+		bids = append([]string(nil), rule.BundleIDs...)
+		procs = append([]string(nil), rule.ProcessNames...)
+	}
+	// Step 2: 填充运行态、启用态、焦点与能力信息。
+	return TargetInfo{
+		ID:           a.ID(),
+		Name:         a.Name(),
+		Description:  a.Description(),
+		Kind:         a.Kind(),
+		Icon:         a.Icon(),
+		AccentColor:  a.AccentColor(),
+		BundleIDs:    bids,
+		ProcessNames: procs,
+		Running:      m.running[id],
+		Enabled:      m.isEnabledLocked(id),
+		Frontmost:    id == frontID,
+		Active:       id == m.activeTargetID,
+		Locked:       m.routingMode == config.RoutingLocked && id == m.lockedTargetID,
+		Status:       m.statuses[id],
+		Capabilities: a.Capabilities(),
+	}
+}
+
+// SaveCustomProfile 校验、持久化并注册或更新一个用户自定义应用档案。
 func (m *TargetManager) SaveCustomProfile(spec config.ProfileSpec) (config.ProfileSpec, error) {
+	// Step 1: 校验自定义档案字段并拒绝覆盖内置目标。
 	if err := config.ValidateProfile(&spec); err != nil {
 		return config.ProfileSpec{}, err
 	}
-
 	m.mu.Lock()
 	if existing, exists := m.adapters[spec.ID]; exists && existing.Kind() == "builtin" {
 		m.mu.Unlock()
 		return config.ProfileSpec{}, fmt.Errorf("cannot overwrite built-in target %q", spec.ID)
 	}
-
+	// Step 2: 落盘并更新内存注册表，随后刷新 CLI 监控列表并通知订阅者。
 	saved := spec
 	if m.store != nil {
 		var err error
@@ -1217,12 +780,14 @@ func (m *TargetManager) SaveCustomProfile(spec config.ProfileSpec) (config.Profi
 	m.registerCustomSpecLocked(saved)
 	m.frontEpoch++
 	m.mu.Unlock()
+	m.syncWatchedCLIProcesses()
 	m.notify()
 	return saved, nil
 }
 
-// DeleteCustomProfile deletes a user-created profile from Store and unregisters it.
+// DeleteCustomProfile 从磁盘与内存中移除一个用户自定义应用档案。
 func (m *TargetManager) DeleteCustomProfile(id string) error {
+	// Step 1: 校验目标存在且不是内置目标。
 	m.mu.Lock()
 	existing, exists := m.adapters[id]
 	if !exists {
@@ -1233,14 +798,13 @@ func (m *TargetManager) DeleteCustomProfile(id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("cannot delete built-in target %q", id)
 	}
-
+	// Step 2: 删除磁盘档案文件并清理内存索引。
 	if m.store != nil {
 		if err := m.store.DeleteProfile(id); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.mu.Unlock()
 			return err
 		}
 	}
-
 	m.removeAdapterLocked(id)
 	m.frontEpoch++
 	m.mu.Unlock()

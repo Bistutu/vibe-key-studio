@@ -52,6 +52,7 @@ let flashTimer: ReturnType<typeof setTimeout> | null = null;
 let pressTimer: ReturnType<typeof setTimeout> | null = null;
 let savedTimer: ReturnType<typeof setTimeout> | null = null;
 
+// 显示底部虚拟预览胶囊并在 2.4 秒后自动收起
 function flashPreview(text: string) {
   previewHint.value = text;
   if (previewTimer) clearTimeout(previewTimer);
@@ -60,6 +61,7 @@ function flashPreview(text: string) {
   }, 2400);
 }
 
+// 展示右上角“已保存”轻提示并在 1.8 秒后隐藏
 function flashSaved() {
   savedWhisper.value = true;
   if (savedTimer) clearTimeout(savedTimer);
@@ -181,7 +183,9 @@ const pttTriggerOptions: MacSelectOption[] = [
 const pttTriggerPreset = ref("right_opt");
 const pttCustomKey = ref("");
 
+// 将后端豆包 PTT 触发键列表同步到本地预设与自定义输入框
 function syncPTTFields(ptt: PTTConfig) {
+  // Step 1: 拼接触发键数组并判断属于内置预设还是自定义按键
   const joined = (ptt.triggerKeys ?? ["right_opt"]).join("+");
   const known = ["right_opt", "fn", "right_cmd", "left_opt"];
   if (known.includes(joined)) {
@@ -199,11 +203,14 @@ watch(
   { immediate: true, deep: true }
 );
 
+// 深拷贝当前功能层配置以便不可变更新
 function cloneLayer(): LayerConfig {
   return JSON.parse(JSON.stringify(currentLayer.value)) as LayerConfig;
 }
 
+// 切换当前选中物理按键的“短按/长按”或“按住说话”模式
 function setKeyMode(mode: KeyMode) {
+  // Step 1: 拷贝当前层并更新指定键位模式与按住说话默认标签
   const idx = selectedKeyIndex.value;
   if (idx === null) return;
   const next = cloneLayer();
@@ -211,11 +218,15 @@ function setKeyMode(mode: KeyMode) {
   if (mode === "push_to_talk") {
     next.keys[idx].label = "按住说话 (豆包)";
   }
+
+  // Step 2: 即时提交到后端并闪现“已保存”提示
   emit("updateLayer", next);
   flashSaved();
 }
 
+// 更新当前选中物理按键的短按、双击、长按或覆盖目标字段
 function updateKeyField(field: "short" | "double" | "long" | "targetOverride", value: string) {
+  // Step 1: 拷贝当前层并按字段类型规范化赋值
   const idx = selectedKeyIndex.value;
   if (idx === null) return;
   const next = cloneLayer();
@@ -226,26 +237,34 @@ function updateKeyField(field: "short" | "double" | "long" | "targetOverride", v
   } else {
     next.keys[idx][field] = value as ActionID;
   }
+
+  // Step 2: 提交层配置变更并反馈保存状态
   emit("updateLayer", next);
   flashSaved();
 }
 
+// 更新当前功能层旋钮的旋转、短按、双击或长按动作绑定
 function updateKnobField(field: "cw" | "ccw" | "press" | "doublePress" | "longPress", value: string) {
+  // Step 1: 拷贝当前层并写入指定旋钮动作
   const next = cloneLayer();
   if (field === "doublePress") {
     next.knob.doublePress = value === "none" ? "none" : (value as ActionID);
   } else {
     next.knob[field] = value as ActionID;
   }
+
+  // Step 2: 立即提交层配置更新并闪现已保存状态
   emit("updateLayer", next);
   flashSaved();
 }
 
+// 提交豆包按住说话配置的增量修改并提示已保存
 function emitPTTPatch(patch: Partial<PTTConfig>) {
   emit("updatePtt", { ...props.state.ptt, ...patch });
   flashSaved();
 }
 
+// 响应语音热键下拉框切换，内置预设直接生效
 function onPTTPresetChange(val: string | number) {
   const preset = String(val);
   pttTriggerPreset.value = preset;
@@ -254,6 +273,7 @@ function onPTTPresetChange(val: string | number) {
   }
 }
 
+// 拆分并保存用户自定义的语音组合键
 function saveCustomPTTKeys() {
   const keys = pttCustomKey.value
     .split("+")
@@ -264,6 +284,7 @@ function saveCustomPTTKeys() {
 
 /* ---- 100% Pure Virtual Hardware Preview Handlers (ZERO OS side effects!) ---- */
 
+// 递增指定键位的涟漪动画序列号以触发单次按压波纹
 function triggerRipple(idx: 0 | 1 | 2) {
   rippleSeq.value = {
     ...rippleSeq.value,
@@ -271,10 +292,14 @@ function triggerRipple(idx: 0 | 1 | 2) {
   };
 }
 
+// 处理虚拟示意图按键按下事件（仅界面预览，不发送真实按键）
 function onPreviewKeyDown(idx: 0 | 1 | 2) {
+  // Step 1: 选中该槽位并触发虚拟按下与涟漪动效
   selectedSlot.value = `key${idx}` as SelectedSlot;
   virtualPressedKey.value = idx;
   triggerRipple(idx);
+
+  // Step 2: 若为按住说话模式，则提示按住豆包语音预览文案
   const slot = currentLayer.value.keys[idx];
   if (slot.mode === "push_to_talk") {
     flashPreview(
@@ -288,10 +313,14 @@ function onPreviewKeyDown(idx: 0 | 1 | 2) {
   }
 }
 
+// 处理虚拟示意图按键松开事件并还原按压态
 function onPreviewKeyUp(idx: 0 | 1 | 2) {
+  // Step 1: 释放当前虚拟按键高亮
   if (virtualPressedKey.value === idx) {
     virtualPressedKey.value = null;
   }
+
+  // Step 2: 若处于 PTT 按住预览则切换为松开上屏提示
   const slot = currentLayer.value.keys[idx];
   if (slot.mode === "push_to_talk" && previewHint.value?.includes("按住")) {
     flashPreview(
@@ -304,10 +333,14 @@ function onPreviewKeyUp(idx: 0 | 1 | 2) {
   }
 }
 
+// 处理虚拟示意图按键短按点击预览（零系统副作用）
 function onPreviewKeyClick(idx: 0 | 1 | 2) {
+  // Step 1: 选中键位并跳过已由按住处理的 PTT 键
   selectedSlot.value = `key${idx}` as SelectedSlot;
   const slot = currentLayer.value.keys[idx];
   if (slot.mode === "push_to_talk") return;
+
+  // Step 2: 展示该键短按语义的纯界面预览提示
   flashPreview(
     formatVirtualPreview({
       kind: "key_short",
@@ -317,7 +350,9 @@ function onPreviewKeyClick(idx: 0 | 1 | 2) {
   );
 }
 
+// 处理标注卡片上“长按”按钮的纯界面预览
 function previewKeyLong(idx: 0 | 1 | 2) {
+  // Step 1: 选中键位、触发波纹并显示长按动作预览文案
   selectedSlot.value = `key${idx}` as SelectedSlot;
   triggerRipple(idx);
   const slot = currentLayer.value.keys[idx];
@@ -330,24 +365,32 @@ function previewKeyLong(idx: 0 | 1 | 2) {
   );
 }
 
+// 处理旋钮短按纯界面预览
 function onPreviewKnobPress() {
+  // Step 1: 选中旋钮并播放短促按压回弹动画
   selectedSlot.value = "knob";
   virtualKnobPressed.value = true;
   if (pressTimer) clearTimeout(pressTimer);
   pressTimer = setTimeout(() => {
     virtualKnobPressed.value = false;
   }, 170);
+
+  // Step 2: 展示旋钮短按动作的纯界面预览文案
   const label = ACTION_BY_ID[currentLayer.value.knob.press]?.shortLabel || currentLayer.value.knob.press;
   flashPreview(formatVirtualPreview({ kind: "knob_press", label, targetName: props.activeTarget?.name }));
 }
 
+// 处理旋钮双击纯界面预览
 function previewKnobDouble() {
+  // Step 1: 选中旋钮并触发短暂按压反馈
   selectedSlot.value = "knob";
   virtualKnobPressed.value = true;
   if (pressTimer) clearTimeout(pressTimer);
   pressTimer = setTimeout(() => {
     virtualKnobPressed.value = false;
   }, 180);
+
+  // Step 2: 显示当前配置的双击动作或零延迟关闭说明
   flashPreview(
     formatVirtualPreview({
       kind: "knob_double",
@@ -357,7 +400,9 @@ function previewKnobDouble() {
   );
 }
 
+// 处理旋钮顺/逆时针旋转纯界面预览（仅旋转角度与提示，不滚动外部窗口）
 function onPreviewKnobRotate(dir: "cw" | "ccw") {
+  // Step 1: 更新旋钮角度与方向高亮弧线
   selectedSlot.value = "knob";
   knobAngle.value += dir === "cw" ? 32 : -32;
   knobFlash.value = dir;
@@ -365,6 +410,8 @@ function onPreviewKnobRotate(dir: "cw" | "ccw") {
   flashTimer = setTimeout(() => {
     knobFlash.value = null;
   }, 240);
+
+  // Step 2: 展示对应旋转方向的纯界面预览提示
   const actionId = dir === "cw" ? currentLayer.value.knob.cw : currentLayer.value.knob.ccw;
   const label = ACTION_BY_ID[actionId]?.shortLabel || actionId;
   flashPreview(
@@ -378,12 +425,14 @@ function onPreviewKnobRotate(dir: "cw" | "ccw") {
 
 /* ---- Explicit Opt-In Real-Machine Test Triggers ---- */
 
+// 显式按住“实机测试”按钮时向后端发送 PTT 按下事件
 function onRealTestPTTDown() {
   if (selectedKeyIndex.value === null) return;
   pttHoldDown.value = true;
   emit("simulateKeyHold", selectedKeyIndex.value as ControlIndex, true);
 }
 
+// 松开“实机测试”按钮时向后端发送 PTT 释放事件
 function onRealTestPTTUp() {
   if (!pttHoldDown.value || selectedKeyIndex.value === null) return;
   pttHoldDown.value = false;

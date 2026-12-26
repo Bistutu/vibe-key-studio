@@ -377,6 +377,67 @@ func TestWorkspaceObserverAXInterningAndCaches(t *testing.T) {
 	ClearWorkspaceChangeCallback()
 }
 
+func TestWorkspaceObserverSeedRunningPerPIDAndMainThreadDispatch(t *testing.T) {
+	// 1. Bug #6: seedRunning must populate both pidToBundle and pidToName across multi-PID apps,
+	// so terminating one PID never leaves ghost names or prematurely removes still-running siblings.
+	obs := newWorkspaceObserverState()
+	obs.seedRunning([]FrontmostApp{
+		{PID: 101, BundleID: "com.google.Chrome", Name: "Google Chrome"},
+		{PID: 102, BundleID: "com.google.Chrome", Name: "Google Chrome"},
+		{PID: 201, BundleID: "com.openai.codex", Name: "ChatGPT"},
+	})
+
+	snap := obs.copyGUIRunning()
+	if snap.BundleIDs["com.google.chrome"] == 0 || !snap.ProcessNames["google chrome"] || !snap.ProcessNames["chatgpt"] {
+		t.Fatalf("unexpected seeded GUI snapshot: %+v", snap)
+	}
+
+	// Terminate PID 201 with only PID populated (simulating sparse termination info): must clean BOTH bundle & name.
+	obs.recordTerminated(FrontmostApp{PID: 201})
+	snap = obs.copyGUIRunning()
+	if _, ok := snap.BundleIDs["com.openai.codex"]; ok {
+		t.Fatalf("expected com.openai.codex removed after PID 201 terminated: %+v", snap.BundleIDs)
+	}
+	if snap.ProcessNames["chatgpt"] {
+		t.Fatalf("expected chatgpt removed from guiNames (no ghost running app!): %+v", snap.ProcessNames)
+	}
+
+	// Terminate one of two Chrome PIDs (101) -> PID 102 must keep Chrome in both maps.
+	obs.recordTerminated(FrontmostApp{PID: 101, BundleID: "com.google.Chrome", Name: "Google Chrome"})
+	snap = obs.copyGUIRunning()
+	if snap.BundleIDs["com.google.chrome"] != 102 || !snap.ProcessNames["google chrome"] {
+		t.Fatalf("expected Chrome kept alive by PID 102, got %+v", snap)
+	}
+
+	// Terminate last Chrome PID (102) -> Chrome removed from both maps cleanly.
+	obs.recordTerminated(FrontmostApp{PID: 102})
+	snap = obs.copyGUIRunning()
+	if _, ok := snap.BundleIDs["com.google.chrome"]; ok || snap.ProcessNames["google chrome"] {
+		t.Fatalf("expected Chrome completely removed after PID 102 terminated, got %+v", snap)
+	}
+
+	// 2. Bug #6: runOnMainThreadIfAvailable marshals registration onto mainThreadDispatcher when off main thread.
+	testIsMainThreadMode.Store(1)
+	defer testIsMainThreadMode.Store(0)
+
+	dispatched := false
+	ranBody := false
+	SetMainThreadDispatcher(func(fn func()) {
+		dispatched = true
+		fn()
+	})
+	defer SetMainThreadDispatcher(nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := runOnMainThreadIfAvailable(ctx, func() { ranBody = true }); err != nil {
+		t.Fatalf("runOnMainThreadIfAvailable: %v", err)
+	}
+	if !dispatched || !ranBody {
+		t.Fatalf("expected main-thread dispatch (dispatched=%v ranBody=%v)", dispatched, ranBody)
+	}
+}
+
 func BenchmarkFrontmostAppCached(b *testing.B) {
 	if !StartWorkspaceObserver() {
 		b.Skip("NSWorkspace observer unavailable")

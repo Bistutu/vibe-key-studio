@@ -22,12 +22,15 @@ const TRIGGER_LABELS: Record<string, string> = {
   fn: "Fn / Globe",
 };
 
+// 将语音触发键数组格式化为可读中文键名
 export function formatTriggerKeys(keys?: string[]): string {
   const list = keys && keys.length > 0 ? keys : ["right_opt"];
   return list.map((k) => TRIGGER_LABELS[k] ?? k.toUpperCase()).join(" + ");
 }
 
+// 格式化设备详细连接状态与电量文案
 export function formatDeviceStatusPill(device: DeviceInfo): string {
+  // Step 1: 已连接时按模拟模式、休眠态与实机在线分别拼接文案
   if (device.connected) {
     if (device.transportMode === "virtual") {
       return device.batteryLevel >= 0 ? `模拟模式 · ${device.batteryLevel}%` : "模拟模式";
@@ -37,9 +40,11 @@ export function formatDeviceStatusPill(device: DeviceInfo): string {
     }
     return device.batteryLevel >= 0 ? `实机在线 · ${device.batteryLevel}%` : "实机在线";
   }
+  // Step 2: 未连接时优先返回后端提示语
   return device.connectionHint || "未连接";
 }
 
+// 格式化侧边栏紧凑电量/模式徽章文案
 export function formatSidebarBattery(device: DeviceInfo): string {
   if (!device.connected) return "未连接";
   if (device.transportMode === "virtual") {
@@ -49,9 +54,7 @@ export function formatSidebarBattery(device: DeviceInfo): string {
   return device.batteryLevel >= 0 ? `${device.batteryLevel}%` : "在线";
 }
 
-/**
- * Compact bounded status token for titlebar / stage pills (never truncated).
- */
+// 格式化顶栏/首页有界设备状态短标签，避免长文案被截断
 export function formatCompactDeviceBadge(device: DeviceInfo): string {
   if (!device.connected) return "未连接";
   if (device.transportMode === "virtual") {
@@ -61,12 +64,14 @@ export function formatCompactDeviceBadge(device: DeviceInfo): string {
   return device.batteryLevel >= 0 ? `在线 ${device.batteryLevel}%` : "AU05 在线";
 }
 
+// 解析单颗按键在当前上下文与 Agent 状态下的前端预览信息
 export function resolveKeyPreviewClient(
   slot: KeySlotConfig,
   status: AgentStatus,
   ptt: PTTConfig,
   pttActive: boolean
 ): KeyPreview {
+  // Step 1: 处理豆包按住说话模式（录音态与待机态）
   if (slot.mode === "push_to_talk") {
     if (pttActive) {
       return {
@@ -84,6 +89,7 @@ export function resolveKeyPreviewClient(
     };
   }
 
+  // Step 2: 处理上下文智能确认（审批态 -> 批准，其它态 -> 发送）
   if (slot.short === "smart_confirm") {
     if (status === "waiting_approval") {
       return {
@@ -101,6 +107,7 @@ export function resolveKeyPreviewClient(
     };
   }
 
+  // Step 3: 处理上下文智能取消（审批态 -> 拒绝，运行态 -> 停止，空闲态 -> 新建）
   if (slot.short === "smart_cancel") {
     if (status === "waiting_approval") {
       return {
@@ -126,6 +133,7 @@ export function resolveKeyPreviewClient(
     };
   }
 
+  // Step 4: 其余普通动作直接回显目录短标签
   return {
     label: ACTION_BY_ID[slot.short]?.shortLabel ?? slot.short,
     sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
@@ -134,6 +142,7 @@ export function resolveKeyPreviewClient(
   };
 }
 
+// 批量解析当前功能层 3 颗物理按键的预览数据
 export function resolveLayerPreviews(
   layer: LayerConfig,
   status: AgentStatus,
@@ -143,6 +152,7 @@ export function resolveLayerPreviews(
   return layer.keys.map((slot) => resolveKeyPreviewClient(slot, status, ptt, pttActive));
 }
 
+// 判断是否需要显示首次使用就绪引导条
 export function shouldShowReadinessStrip(state: {
   onboardingDismissed: boolean;
   permissions: { accessibility: boolean };
@@ -154,10 +164,7 @@ export function shouldShowReadinessStrip(state: {
   return needsPerm || needsDevice;
 }
 
-/**
- * Prevents older in-flight RPC or initial getState() responses from clobbering
- * newer SSE/Event state snapshots backwards.
- */
+// 校验状态版本号单调性，防止过期的在途 RPC 覆盖更新的 SSE 快照
 export function shouldApplyRevision(
   currentRevision?: number,
   nextRevision?: number
@@ -194,7 +201,9 @@ const CONTROL_HUMAN: Record<string, string> = {
   hook: "同步",
 };
 
+// 将 ISO 时间戳格式化为本地 24 小时制“时:分”文本
 function formatActivityTime(iso: string): string {
+  // Step 1: 尝试按中文 24 小时制解析时间戳，失败时原样回退
   try {
     return new Date(iso).toLocaleTimeString("zh-CN", {
       hour: "2-digit",
@@ -206,12 +215,9 @@ function formatActivityTime(iso: string): string {
   }
 }
 
-/**
- * Formats an ActivityEntry into calm human-readable copy (hiding raw internal
- * tokens like `key1 · ptt_stop`, `right_opt`, `ax_focused`) while keeping
- * raw technical details in `rawDetail` for hover tooltips.
- */
+// 将后端活动记录转换为清晰的人类可读摘要，同时保留悬停诊断详情
 export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
+  // Step 1: 提取时间、控件短标和完整技术详情（用于 tooltip）
   const time = formatActivityTime(entry.timestamp);
   const controlTag = CONTROL_HUMAN[entry.control] ?? "";
   const rawDetail = [
@@ -225,7 +231,7 @@ export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
   const gesture = (entry.gesture || "").toLowerCase();
   const msg = entry.message || "";
 
-  // PTT start / stop human formatting
+  // Step 2: 专门格式化豆包按住说话的结束与开始事件
   if (gesture === "ptt_stop" || entry.actionLabel.includes("按住说话结束")) {
     const msMatch = msg.match(/(\d+)\s*ms/i);
     const dur = msMatch ? ` (${(Number(msMatch[1]) / 1000).toFixed(1)}s)` : "";
@@ -250,12 +256,11 @@ export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
     };
   }
 
-  // Clean up technical parentheticals or verbose prefixes from actionLabel / message
+  // Step 3: 清理括号内的技术后缀并在失败时附带人类可读原因
   const cleanLabel = (entry.actionLabel || ACTION_BY_ID[entry.actionId]?.label || entry.actionId)
     .replace(/\s*\([^)]*(?:PTT|macOS|豆包)[^)]*\)/gi, "")
     .trim();
 
-  // If failure or warning, preserve concise human reason
   if (!entry.ok && msg) {
     return {
       time,
@@ -275,10 +280,7 @@ export function formatHumanActivity(entry: ActivityEntry): HumanActivity {
   };
 }
 
-/**
- * Formats a concise virtual preview hint when the user clicks or holds a
- * control on the AU05 hardware illustration (pure preview, zero OS side effects).
- */
+// 生成 AU05 虚拟示意图点击/按住/旋转时的纯界面预览提示文案
 export function formatVirtualPreview(opts: {
   kind:
     | "ptt_hold"
@@ -294,6 +296,7 @@ export function formatVirtualPreview(opts: {
   targetName?: string;
   triggerKeys?: string[];
 }): string {
+  // Step 1: 规范目标应用展示名称，按手势类型映射预览提示
   const target = opts.targetName?.trim() || "当前目标";
   switch (opts.kind) {
     case "ptt_hold":
@@ -324,10 +327,9 @@ export interface TimeGreeting {
   label: string;
 }
 
-/**
- * Returns a calm time-aware greeting for the Meso Home screen.
- */
+// 根据当前本地时间返回首页问候语与时段标识
 export function getTimeGreeting(date: Date = new Date()): TimeGreeting {
+  // Step 1: 按早/午/晚三个时段映射克制的中文问候语
   const hour = date.getHours();
   if (hour >= 5 && hour < 12) {
     return { period: "morning", label: "早上好" };
@@ -338,49 +340,25 @@ export function getTimeGreeting(date: Date = new Date()): TimeGreeting {
   return { period: "evening", label: "晚上好" };
 }
 
-/**
- * Computes today's tap count, voice PTT count, total non-hook actions, and
- * 24-hour local histogram buckets from activity history (mirrors Go backend).
- */
-export function computeUsageStatsClient(
-  activities: ActivityEntry[],
-  now: Date = new Date()
-): UsageStats {
+// 规范化后端持久化的真实使用统计快照，严禁退化为扫描有界活动日志
+export function resolveUsageStats(stats?: UsageStats | null): UsageStats {
+  // Step 1: 构造定长 24 小时柱状数组，缺省或异常长度安全补零
   const hourly = new Array<number>(24).fill(0);
-  const ny = now.getFullYear();
-  const nm = now.getMonth();
-  const nd = now.getDate();
-
-  let todayTaps = 0;
-  let todayVoice = 0;
-  let totalActions = 0;
-
-  for (const a of activities) {
-    if ((a.source || "").toLowerCase() === "hook") continue;
-    totalActions++;
-    const ts = new Date(a.timestamp);
-    if (Number.isNaN(ts.getTime())) continue;
-    if (ts.getFullYear() !== ny || ts.getMonth() !== nm || ts.getDate() !== nd) continue;
-
-    todayTaps++;
-    const h = ts.getHours();
-    if (h >= 0 && h < 24) {
-      hourly[h]++;
-    }
-    const gesture = (a.gesture || "").toLowerCase();
-    if (
-      a.actionId === "push_to_talk" ||
-      a.actionId === "voice_toggle" ||
-      a.actionId === "dictation" ||
-      gesture.includes("ptt") ||
-      (a.actionLabel || "").includes("语音") ||
-      (a.actionLabel || "").includes("说话")
-    ) {
-      todayVoice++;
+  if (stats && Array.isArray(stats.hourlyActivity)) {
+    for (let i = 0; i < 24 && i < stats.hourlyActivity.length; i++) {
+      const n = Number(stats.hourlyActivity[i]);
+      hourly[i] = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
     }
   }
 
+  // Step 2: 读取后端无上限单调统计计数并保证非负
+  const todayTaps = stats && Number.isFinite(stats.todayTaps) ? Math.max(0, Math.floor(stats.todayTaps)) : 0;
+  const todayVoice = stats && Number.isFinite(stats.todayVoice) ? Math.max(0, Math.floor(stats.todayVoice)) : 0;
+  const totalActions =
+    stats && Number.isFinite(stats.totalActions) ? Math.max(0, Math.floor(stats.totalActions)) : 0;
+
   return {
+    todayDate: stats?.todayDate,
     todayTaps,
     todayVoice,
     totalActions,
@@ -403,15 +381,17 @@ const KEY_CAP_MAP: Record<string, string> = {
   esc: "⎋",
   backspace: "⌫",
   delete: "⌫",
+  forwarddelete: "⌦",
   tab: "⇥",
+  space: "Space",
   up: "↑",
   down: "↓",
   left: "←",
   right: "→",
-  space: "Space",
   fn: "Fn",
 };
 
+// 将规范快捷键数组渲染为原生 macOS 符号序列（如 ⌥ ↓、⌘ ⌥ ]）
 export function formatShortcutGlyphs(keys?: string[]): string {
   if (!keys || keys.length === 0) return "—";
   return keys
@@ -419,24 +399,23 @@ export function formatShortcutGlyphs(keys?: string[]): string {
     .join(" ");
 }
 
-/**
- * Strips raw internal detection source tags like "(generic)", "(process)",
- * "(HTTP Hook)", "(sqlite)", or "(api)" from TargetSummary.statusDetail so
- * user-facing subtitles stay clean and natural.
- */
+// 清理目标状态副标题中的内部探测来源标签，保留自然可读的中文状态
 export function formatCleanStatusDetail(
   target: { running: boolean; status?: string; statusDetail?: string } | null | undefined,
   options?: { runningFallback?: string; offlineFallback?: string }
 ): string {
+  // Step 1: 准备运行态与未运行态的默认回退文案
   const runningFallback = options?.runningFallback ?? "运行中 · 点击查看键位与 Hook 同步";
   const offlineFallback = options?.offlineFallback ?? "未运行 · 点击查看键位与 Hook 同步";
   if (!target) return offlineFallback;
 
+  // Step 2: 剥离括号中的内部探测标记（如 process / HTTP Hook / sqlite / api）
   const cleaned = (target.statusDetail ?? "")
     .replace(/\s*[(\[（]\s*(?:generic|process|http\s*hook|hook|sqlite|api|poll)\s*[)\]）]/gi, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 
+  // Step 3: 若清理后为空或仅重复通用状态词，则回退为引导性中文副标题
   if (
     !cleaned ||
     cleaned === "运行中" ||
@@ -488,7 +467,7 @@ const CODE_TO_CANONICAL: Record<string, string> = {
   NumpadEnter: "return",
   Escape: "escape",
   Backspace: "backspace",
-  Delete: "delete",
+  Delete: "forwarddelete",
   Space: "space",
   BracketLeft: "[",
   BracketRight: "]",
@@ -519,14 +498,14 @@ const KEY_TO_CANONICAL: Record<string, string> = {
   spacebar: "space",
   tab: "tab",
   backspace: "backspace",
-  delete: "delete",
+  delete: "forwarddelete",
 };
 
 const ALLOWED_SINGLE_KEYS = new Set([
   "return",
   "tab",
   "backspace",
-  "delete",
+  "forwarddelete",
   "space",
   "up",
   "down",
@@ -550,12 +529,9 @@ const ALLOWED_SINGLE_KEYS = new Set([
   "f12",
 ]);
 
-/**
- * Converts a browser KeyboardEvent into canonical Vibe Key shortcut tokens
- * (`cmd`, `ctrl`, `opt`, `shift` + key). Uses `ev.code` first so Option-modified
- * keys on macOS (e.g., Option+], Option+A) resolve cleanly instead of Unicode symbols.
- */
+// 将浏览器键盘事件解析为规范的 macOS 快捷键数组，优先使用物理按键 code 避免 Option 组合输出符号
 export function captureShortcutFromKeyEvent(ev: ShortcutKeyLike): ShortcutCaptureResult {
+  // Step 1: 忽略纯修饰键，单独按 Esc 则取消录制
   const rawKey = (ev.key || "").trim();
   const lowerKey = rawKey.toLowerCase();
 
@@ -568,6 +544,7 @@ export function captureShortcutFromKeyEvent(ev: ShortcutKeyLike): ShortcutCaptur
     return { kind: "cancel" };
   }
 
+  // Step 2: 优先从物理按键 ev.code 解析主键，兼顾无 code 的合成键盘事件
   let mainKey = "";
   const code = ev.code || "";
   if (code.startsWith("Key") && code.length === 4) {
@@ -590,6 +567,7 @@ export function captureShortcutFromKeyEvent(ev: ShortcutKeyLike): ShortcutCaptur
     return { kind: "ignore" };
   }
 
+  // Step 3: 按标准 macOS 顺序拼接修饰键，并阻止无修饰键的普通字符误录
   const mods: string[] = [];
   if (ev.metaKey) mods.push("cmd");
   if (ev.ctrlKey) mods.push("ctrl");

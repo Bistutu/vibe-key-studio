@@ -59,6 +59,7 @@ const ledShouldBreathe = computed(
     props.activeStatus === "waiting_approval"
 );
 
+// 判断指定键位当前是否处于按下高亮态（含虚拟预览、硬件按下或 PTT 录音中）
 function isKeyPressed(idx: number): boolean {
   return (
     props.virtualPressedKey === idx ||
@@ -67,19 +68,25 @@ function isKeyPressed(idx: number): boolean {
   );
 }
 
+// 判断旋钮当前是否处于按下态
 function isKnobPressed(): boolean {
   return props.virtualKnobPressed || props.pressedControls.includes(3);
 }
 
+// 在首页概览模式下点击设备整体以跳转至按键配置页
 function onChassisClick() {
   if (props.mode === "overview") {
     emit("openDevice");
   }
 }
 
+// 处理工作台模式下旋钮滚轮预览事件并节流防抖
 function onKnobWheel(ev: WheelEvent) {
+  // Step 1: 仅工作台模式响应滚轮，冷却期内跳过重复触发
   if (props.mode !== "studio") return;
   if (wheelCooldown.value) return;
+
+  // Step 2: 发射纯界面旋转预览事件并启动 150ms 冷却计时
   const dir: "cw" | "ccw" = ev.deltaY >= 0 ? "cw" : "ccw";
   emit("previewKnobRotate", dir);
   wheelCooldown.value = true;

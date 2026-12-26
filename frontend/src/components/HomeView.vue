@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import {
-  computeUsageStatsClient,
   formatCleanStatusDetail,
   formatCompactDeviceBadge,
   getTimeGreeting,
+  resolveUsageStats,
 } from "../lib/studioHelpers";
 import { getStatusMeta, type StudioState, type TargetSummary } from "../types/studio";
 import Au05Hardware from "./Au05Hardware.vue";
@@ -34,16 +34,7 @@ const enabledTargetOptions = computed<MacSelectOption[]>(() => {
 
 const greeting = computed(() => getTimeGreeting());
 
-const usageStats = computed(() => {
-  if (
-    props.state.usageStats &&
-    Array.isArray(props.state.usageStats.hourlyActivity) &&
-    props.state.usageStats.hourlyActivity.length === 24
-  ) {
-    return props.state.usageStats;
-  }
-  return computeUsageStatsClient(props.state.activities);
-});
+const usageStats = computed(() => resolveUsageStats(props.state.usageStats));
 
 const maxHourCount = computed(() => Math.max(...usageStats.value.hourlyActivity, 1));
 

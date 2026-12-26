@@ -49,7 +49,7 @@ export type AgentStatus = string;
 
 export type ControlID = number;
 
-/** CustomProfileInput is sent from the UI modal when creating or updating a custom app profile. */
+/** CustomProfileInput 承载前端弹窗提交的自定义 AI 应用配置。 */
 export interface CustomProfileInput {
   id?: string;
   name: string;
@@ -59,7 +59,7 @@ export interface CustomProfileInput {
   actions: Record<string, ActionSpec>;
 }
 
-/** DeviceSnapshot is the UI-ready view of AU05 hardware / simulator state. */
+/** DeviceSnapshot 描述前端展示的 AU05 实体硬件或虚拟模拟器实时状态。 */
 export interface DeviceSnapshot {
   /** auto | hardware | virtual */
   transportMode: string;
@@ -82,7 +82,7 @@ export interface DeviceSnapshot {
 
 export type GestureType = string;
 
-/** HardwareSettings mirrors the safe device and gesture-feel parameters edited from the UI. */
+/** HardwareSettings 映射前端编辑的 AU05 硬件寄存器参数与手势/滚轮手感偏好。 */
 export interface HardwareSettings {
   standbySec: number;
   sleepSec: number;
@@ -97,7 +97,7 @@ export interface HardwareSettings {
   naturalScroll?: boolean;
 }
 
-/** HookView describes one 1-click hook integration card in the UI. */
+/** HookView 描述单个 AI 应用一键 Hook 集成的检测与安装状态。 */
 export interface HookView {
   targetId: string;
   name: string;
@@ -125,7 +125,7 @@ export interface KeyPreview {
   tone: string;
 }
 
-/** KeySlotView is the UI representation of a single AU05 key binding. */
+/** KeySlotView 描述单个 AU05 物理按键的层映射视图。 */
 export interface KeySlotView {
   label: string;
   /** tap_hold | push_to_talk */
@@ -137,7 +137,7 @@ export interface KeySlotView {
   doubleTarget?: string;
 }
 
-/** KnobView is the UI representation of the AU05 rotary encoder binding. */
+/** KnobView 描述 AU05 无极旋钮的旋转、短按、双击与长按绑定视图。 */
 export interface KnobView {
   cw: string;
   ccw: string;
@@ -146,7 +146,7 @@ export interface KnobView {
   longPress: string;
 }
 
-/** LayerView is the UI representation of one Vibe Key layer. */
+/** LayerView 描述一个功能层在前端展示与保存时的结构。 */
 export interface LayerView {
   index: number;
   name: string;
@@ -174,7 +174,7 @@ export interface PermissionStatus {
 
 export type RoutingMode = string;
 
-/** SelfCheckItem describes a single diagnostic probe result in the 1-click self-check panel. */
+/** SelfCheckItem 描述系统一键自检中的单条诊断项结果。 */
 export interface SelfCheckItem {
   id: string;
   label: string;
@@ -183,7 +183,7 @@ export interface SelfCheckItem {
   detail: string;
 }
 
-/** SelfCheckReport aggregates live system readiness checks and measured latency. */
+/** SelfCheckReport 汇总系统一键自检结果与关键探测耗时。 */
 export interface SelfCheckReport {
   checkedAt: string;
   frontmostLatencyUs: number;
@@ -191,7 +191,7 @@ export interface SelfCheckReport {
   items: SelfCheckItem[];
 }
 
-/** StudioState is the complete top-level state snapshot synced to the Vibe Key Studio frontend. */
+/** StudioState 是同步到 Vibe Key Studio 前端的顶层完整状态快照。 */
 export interface StudioState {
   revision: number;
   appName: string;
@@ -226,7 +226,7 @@ export interface StudioState {
   updatedAt: string;
 }
 
-/** TargetView is the UI-ready snapshot of a built-in or custom AI target. */
+/** TargetView 描述内置或自定义 AI 目标应用的运行状态、开关与快捷键快照。 */
 export interface TargetView {
   id: string;
   name: string;
@@ -246,7 +246,7 @@ export interface TargetView {
   overriddenActions?: string[];
 }
 
-/** UsageStats summarizes today's key taps, voice PTT sessions, and 24-hour activity histogram. */
+/** UsageStats 汇总今日点按、今日语音、累计触发与 24 小时分布统计（由独立持久化存储维护）。 */
 export interface UsageStats {
   todayTaps: number;
   todayVoice: number;
@@ -257,97 +257,89 @@ export interface UsageStats {
 // ---- Services ----
 
 /**
- * StudioService wires config, macOS automation, TargetManager, HookServer, ActionEngine,
- * and AU05 Manager into a single thread-safe RPC service bound to MyGo and HTTP Bridge.
+ * StudioService 聚合配置存储、统计存储、macOS 自动化、目标路由、Hook 服务、动作引擎与 AU05 驱动，
+ * 为 MyGo 绑定与本地回环 HTTP/SSE 桥接提供并发安全的统一 RPC 入口。
  */
 export const StudioService = {
-  /** ClearActivities clears all activity entries from ActionEngine and UI feed. */
+  /** ClearActivities 清空最近 100 条活动日志显示，但绝不影响持久化使用统计计数器。 */
   clearActivities: bind<[], StudioState>("StudioService.ClearActivities", () => []),
-  /** CycleTarget cycles forward/backward across registered AI targets. */
+  /** CycleTarget 按步长在已启用的 AI 目标应用之间循环切换并锁定。 */
   cycleTarget: bind<[number], StudioState>("StudioService.CycleTarget", (delta: number) => [delta]),
-  /** DeleteCustomProfile removes a user-defined app profile. */
+  /** DeleteCustomProfile 删除用户自定义应用 Profile，同时清理遗留的快捷键覆写与禁用记录。 */
   deleteCustomProfile: bind<[string], StudioState>("StudioService.DeleteCustomProfile", (targetID: string) => [targetID]),
-  /** DismissOnboarding permanently dismisses the first-run readiness checklist card. */
+  /** DismissOnboarding 永久关闭首次运行就绪引导卡片。 */
   dismissOnboarding: bind<[], StudioState>("StudioService.DismissOnboarding", () => []),
-  /** ExportConfig exports the complete persisted AppConfig and custom profiles as formatted JSON. */
+  /** ExportConfig 将当前完整 AppConfig 与所有自定义 Profile 导出为格式化 JSON 快照。 */
   exportConfig: bind<[], string>("StudioService.ExportConfig", () => []),
-  /** FocusTarget activates a target window (and optionally locks routing onto it). */
+  /** FocusTarget 显式聚焦指定目标应用窗口（可选同时锁定控制路由）。 */
   focusTarget: bind<[string, boolean], StudioState>("StudioService.FocusTarget", (targetID: string, lock: boolean) => [targetID, lock]),
-  /** GetSnapshot returns the complete real-time StudioState snapshot. */
+  /** GetSnapshot 返回包含实时硬件、目标、权限、活动与统计的完整 StudioState 快照。 */
   getSnapshot: bind<[], StudioState>("StudioService.GetSnapshot", () => []),
-  /** GetState returns the full StudioState snapshot. */
+  /** GetState 返回完整的 StudioState 状态快照（GetSnapshot 的别名）。 */
   getState: bind<[], StudioState>("StudioService.GetState", () => []),
-  /** ImportConfig validates and applies a portable JSON ConfigBundle to live studio state. */
+  /** ImportConfig 校验并导入便携 JSON 配置包，立即同步外观、材质、程序坞策略与 AU05 传输模式。 */
   importConfig: bind<[string], StudioState>("StudioService.ImportConfig", (rawJSON: string) => [rawJSON]),
-  /** InstallHook installs Vibe Key status hooks for antigravity / codex / claude-code / cursor. */
+  /** InstallHook 为支持的 AI 应用一键无损安装状态同步 Hook 并刷新缓存。 */
   installHook: bind<[string], StudioState>("StudioService.InstallHook", (targetID: string) => [targetID]),
-  /** OpenSystemSettings opens macOS Privacy & Security settings for accessibility or input_monitoring. */
+  /** OpenSystemSettings 打开 macOS 隐私与安全性中的辅助功能或输入监控设置面板。 */
   openSystemSettings: bind<[string], void>("StudioService.OpenSystemSettings", (pane: string) => [pane]),
-  /** Ping verifies Go <-> Frontend RPC connectivity. */
+  /** Ping 验证前端与 Go 后端的 RPC 连通性。 */
   ping: bind<[string], string>("StudioService.Ping", (message: string) => [message]),
-  /** ReconnectDevice reconnects the active AU05 transport and refreshes telemetry. */
+  /** ReconnectDevice 重新连接当前 AU05 传输并刷新设备遥测与虚拟参数。 */
   reconnectDevice: bind<[], StudioState>("StudioService.ReconnectDevice", () => []),
-  /** RequestAccessibility triggers the macOS Accessibility permission prompt. */
+  /** RequestAccessibility 触发 macOS 辅助功能系统授权提示并即时刷新权限状态。 */
   requestAccessibility: bind<[], StudioState>("StudioService.RequestAccessibility", () => []),
-  /** ResetLayer restores a single layer back to its factory default keymap and persists. */
+  /** ResetLayer 将指定功能层恢复为出厂默认按键与旋钮映射并落盘。 */
   resetLayer: bind<[number], StudioState>("StudioService.ResetLayer", (layerIndex: number) => [layerIndex]),
-  /** ResetTargetShortcuts clears all per-app shortcut overrides for targetID, restoring built-in defaults. */
+  /** ResetTargetShortcuts 清空指定目标应用的全部自定义快捷键覆写，恢复出厂默认。 */
   resetTargetShortcuts: bind<[string], StudioState>("StudioService.ResetTargetShortcuts", (targetID: string) => [targetID]),
-  /** RunSelfCheck executes live readiness diagnostics and latency measurements. */
+  /** ResetUsageStats 显式重置持久化的今日点按、今日语音、累计触发与 24 小时分布统计。 */
+  resetUsageStats: bind<[], StudioState>("StudioService.ResetUsageStats", () => []),
+  /** RunSelfCheck 执行系统一键就绪自检，测量前景/进程探测耗时并检查权限、豆包输入法、目标、Hook 与硬件。 */
   runSelfCheck: bind<[], SelfCheckReport>("StudioService.RunSelfCheck", () => []),
-  /** SafeDisconnectDevice sends Software Offline synchronously and closes the AU05 handle. */
+  /** SafeDisconnectDevice 同步释放 PTT、发送 Software Offline 归还离线预设并断开 AU05 句柄。 */
   safeDisconnectDevice: bind<[], StudioState>("StudioService.SafeDisconnectDevice", () => []),
-  /**
-   * SaveCustomProfile creates or updates a user-defined JSON app profile.
-   * When input.ID is empty, spec.ID and HookEndpoint are left blank so config.ValidateProfile
-   * runs deriveProfileID (bundleId slug for Chinese names + "custom-" prefix for reserved built-in IDs).
-   */
+  /** SaveCustomProfile 创建或更新用户自定义 AI 应用 Profile（空 ID 自动派生安全标识符）。 */
   saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
-  /**
-   * SetAutoJumpOnKey toggles whether pressing keys automatically jumps to the active AI target
-   * (false = default Global Foreground Mode: keys act in-place on whichever app is frontmost).
-   */
+  /** SetAutoJumpOnKey 切换按键时是否自动跳转到目标 AI 应用（false 为默认全局前景模式）。 */
   setAutoJumpOnKey: bind<[boolean], StudioState>("StudioService.SetAutoJumpOnKey", (enabled: boolean) => [enabled]),
-  /** SetHideDockOnClose updates and persists whether closing the main window hides the Dock icon. */
+  /** SetHideDockOnClose 更新并持久化“关闭窗口时隐藏程序坞图标”开关。 */
   setHideDockOnClose: bind<[boolean], StudioState>("StudioService.SetHideDockOnClose", (hide: boolean) => [hide]),
-  /** SetLayer activates a specific keymap layer (0..N-1). */
+  /** SetLayer 切换当前激活的功能层（0..N-1），窗口隐藏时可选弹出轻提示。 */
   setLayer: bind<[number], StudioState>("StudioService.SetLayer", (layerIndex: number) => [layerIndex]),
-  /** SetLockedTarget pins the active target and switches routing mode to locked. */
+  /** SetLockedTarget 将控制路由锁定到指定目标应用（绝不意外拉起外部窗口）。 */
   setLockedTarget: bind<[string], StudioState>("StudioService.SetLockedTarget", (targetID: string) => [targetID]),
-  /** SetReducedMotion updates and persists the user's reduced-motion preference. */
+  /** SetReducedMotion 更新并持久化减弱动态效果偏好。 */
   setReducedMotion: bind<[boolean], StudioState>("StudioService.SetReducedMotion", (enabled: boolean) => [enabled]),
-  /** SetRoutingMode switches between "auto_follow" and "locked". */
+  /** SetRoutingMode 在自动跟随前景（auto_follow）与锁定目标（locked）两种路由模式间切换。 */
   setRoutingMode: bind<[string], StudioState>("StudioService.SetRoutingMode", (mode: string) => [mode]),
-  /** SetShowHUD updates and persists whether transient layer/target feedback notifications are shown. */
+  /** SetShowHUD 更新并持久化切层与目标锁定系统轻提示开关。 */
   setShowHUD: bind<[boolean], StudioState>("StudioService.SetShowHUD", (enabled: boolean) => [enabled]),
-  /** SetTargetActionShortcut records a per-app shortcut override (or resets that action when keys is empty). */
+  /** SetTargetActionShortcut 录制并保存单个目标应用的自定义动作快捷键（keys 为空则恢复默认）。 */
   setTargetActionShortcut: bind<[string, string, string[]], StudioState>("StudioService.SetTargetActionShortcut", (targetID: string, actionID: string, keys: string[]) => [targetID, actionID, keys]),
-  /**
-   * SetTargetEnabled enables or disables a target app for AU05 auto-follow and actions,
-   * persisting DisabledTargets and falling back cleanly if disabling the active/locked target.
-   */
+  /** SetTargetEnabled 开启或停用单个 AI 应用的控制生效范围，并同步持久化禁用列表。 */
   setTargetEnabled: bind<[string, boolean], StudioState>("StudioService.SetTargetEnabled", (targetID: string, enabled: boolean) => [targetID, enabled]),
-  /** SetTheme updates and persists the studio theme ("system" | "light" | "dark"). */
+  /** SetTheme 更新并持久化应用外观主题（"system" | "light" | "dark"）且同步原生窗口外观。 */
   setTheme: bind<[string], StudioState>("StudioService.SetTheme", (theme: string) => [theme]),
-  /** SetTransportMode switches AU05 between "auto", "hardware", and "virtual". */
+  /** SetTransportMode 在自动识别（auto）、仅实体硬件（hardware）与虚拟模拟器（virtual）间切换。 */
   setTransportMode: bind<[string], StudioState>("StudioService.SetTransportMode", (mode: string) => [mode]),
-  /** SetWindowStyle updates and persists the Meso window material style ("solid" | "glass" | "translucent"). */
+  /** SetWindowStyle 更新并持久化 Meso 窗口背景材质（"solid" | "glass" | "translucent"）。 */
   setWindowStyle: bind<[string], StudioState>("StudioService.SetWindowStyle", (style: string) => [style]),
-  /** SimulateInput dispatches a simulated AU05 physical key/knob gesture through ActionEngine. */
+  /** SimulateInput 通过动作引擎派发一次模拟的 AU05 按键或旋钮手势并广播状态。 */
   simulateInput: bind<[number, string], StudioState>("StudioService.SimulateInput", (control: number, gesture: string) => [control, gesture]),
-  /** SimulateKeyHold dispatches a raw key-down or key-up event (used for Push-to-Talk hold buttons in the UI). */
+  /** SimulateKeyHold 派发原始按键按下或松开事件（供前端实机 PTT 长按测试按钮使用）。 */
   simulateKeyHold: bind<[number, boolean], StudioState>("StudioService.SimulateKeyHold", (control: number, down: boolean) => [control, down]),
-  /** SimulateStatus injects a simulated live AgentStatus update for testing UI & context-smart keys. */
+  /** SimulateStatus 手动注入一条目标 Agent 状态事件（用于调试情境键帽与状态流）。 */
   simulateStatus: bind<[string, string, string], StudioState>("StudioService.SimulateStatus", (targetID: string, status: string, detail: string) => [targetID, status, detail]),
-  /** TriggerAction executes a specific canonical ActionID on a target directly from the UI. */
+  /** TriggerAction 从界面直接向指定目标应用执行一次标准语义动作（快捷测试）。 */
   triggerAction: bind<[string, string], StudioState>("StudioService.TriggerAction", (targetID: string, actionID: string) => [targetID, actionID]),
-  /** UninstallHook removes Vibe Key status hooks for a target. */
+  /** UninstallHook 移除指定 AI 应用的 Vibe Key 状态同步 Hook 并刷新缓存。 */
   uninstallHook: bind<[string], StudioState>("StudioService.UninstallHook", (targetID: string) => [targetID]),
-  /** UpdateDeviceSettings persists device preferences and applies them safely to connected AU05 hardware/virtual device. */
+  /** UpdateDeviceSettings 持久化设备与手势手感参数，并仅对实际发生变化的硬件寄存器下发 HID 写入。 */
   updateDeviceSettings: bind<[HardwareSettings], StudioState>("StudioService.UpdateDeviceSettings", (settings: HardwareSettings) => [settings]),
-  /** UpdateLayerKeymap updates a single layer's keys and knob bindings and persists config. */
+  /** UpdateLayerKeymap 保存单个功能层的按键短按/双击/长按及旋钮绑定并实时同步双击窗口。 */
   updateLayerKeymap: bind<[LayerView], StudioState>("StudioService.UpdateLayerKeymap", (layer: LayerView) => [layer]),
-  /** UpdatePTTConfig updates and persists Push-to-Talk (Doubao Voice Input) settings. */
+  /** UpdatePTTConfig 更新并持久化豆包语音按住说话（Push-to-Talk）配置。 */
   updatePTTConfig: bind<[PTTConfig], StudioState>("StudioService.UpdatePTTConfig", (ptt: PTTConfig) => [ptt]),
 } as const;
 
@@ -355,8 +347,8 @@ export const StudioService = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
-  /** StateUpdated broadcasts StudioState updates from Go to the frontend. */
+  /** StateUpdated 向前端广播完整的 StudioState 状态变更事件。 */
   stateUpdated: event<StudioState>("stateUpdated"),
-  /** DevicePressUpdated streams raw AU05 key/knob edge events for immediate UI highlight. */
+  /** DevicePressUpdated 向前端推送低延迟的原始 AU05 按键/旋钮边沿事件用于即时高亮。 */
   devicePressUpdated: event<InputEvent>("devicePressUpdated"),
 } as const;

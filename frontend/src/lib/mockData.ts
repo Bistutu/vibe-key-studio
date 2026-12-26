@@ -1,6 +1,15 @@
-import type { LayerConfig, StudioState, TargetSummary } from "../types/studio";
+import type {
+  ActivityEntry,
+  DeviceInfo,
+  HookStatus,
+  LayerConfig,
+  StudioState,
+  TargetSummary,
+} from "../types/studio";
 
+// 创建默认 3 层 AU05 按键与旋钮配置
 export function createDefaultLayers(): LayerConfig[] {
+  // Step 1: 依次定义助手层、应用切换层与工作区效率层的默认映射
   return [
     {
       index: 0,
@@ -56,7 +65,9 @@ export function createDefaultLayers(): LayerConfig[] {
   ];
 }
 
-export function createDefaultTargets(nowIso: string): TargetSummary[] {
+// 构建 Antigravity 与 Codex 两个主力 Agent 的模拟配置
+function buildCoreAgentMockTargets(nowIso: string): TargetSummary[] {
+  // Step 1: 组装 Antigravity 与 Codex 的默认匹配规则与已校验快捷键
   return [
     {
       id: "antigravity",
@@ -91,7 +102,7 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
       name: "Codex",
       kind: "builtin",
       accentColor: "#10b981",
-      bundleIds: ["com.openai.codex"],
+      bundleIds: ["com.openai.codex", "com.openai.chat"],
       processNames: ["ChatGPT", "codex"],
       enabled: true,
       running: true,
@@ -115,6 +126,13 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
         toggle_diff: { type: "shortcut", keys: ["cmd", "opt", "b"] },
       },
     },
+  ];
+}
+
+// 构建 T3 Code 与 Claude 系列的模拟配置
+function buildDesktopAndCLIMockTargets(nowIso: string): TargetSummary[] {
+  // Step 1: 组装 T3 Code、Claude Desktop 与 Claude Code (CLI) 预设
+  return [
     {
       id: "t3-code",
       name: "T3 Code",
@@ -135,8 +153,9 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
         send: { type: "shortcut", keys: ["return"] },
         stop: { type: "shortcut", keys: ["escape"] },
         new_chat: { type: "shortcut", keys: ["cmd", "n"] },
-        prev_session: { type: "shortcut", keys: ["cmd", "shift", "["] },
-        next_session: { type: "shortcut", keys: ["cmd", "shift", "]"] },
+        prev_session: { type: "shortcut", keys: ["ctrl", "shift", "tab"] },
+        next_session: { type: "shortcut", keys: ["ctrl", "tab"] },
+        toggle_mode: { type: "shortcut", keys: ["cmd", "shift", "a"] },
       },
     },
     {
@@ -170,7 +189,7 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
       enabled: true,
       running: false,
       status: "done",
-      statusDetail: "上次任务已完成 (HTTP Hook)",
+      statusDetail: "上次任务已完成",
       statusSource: "hook",
       updatedAt: nowIso,
       capabilities: { hooks: true, localApi: false, builtinDictation: false, nativeApprove: true },
@@ -182,6 +201,13 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
         toggle_mode: { type: "shortcut", keys: ["shift", "tab"] },
       },
     },
+  ];
+}
+
+// 构建 Cursor 与 Windsurf 编辑器类 AI 应用的模拟配置
+function buildIDEAgentMockTargets(nowIso: string): TargetSummary[] {
+  // Step 1: 组装 Cursor 与 Windsurf 默认快捷键配置
+  return [
     {
       id: "cursor",
       name: "Cursor",
@@ -201,7 +227,10 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
         approve: { type: "shortcut", keys: ["cmd", "return"] },
         reject: { type: "shortcut", keys: ["cmd", "backspace"] },
         stop: { type: "shortcut", keys: ["cmd", "shift", "backspace"] },
-        new_chat: { type: "shortcut", keys: ["cmd", "n"] },
+        new_chat: { type: "shortcut", keys: ["cmd", "shift", "l"] },
+        prev_session: { type: "shortcut", keys: ["cmd", "["] },
+        next_session: { type: "shortcut", keys: ["cmd", "]"] },
+        toggle_mode: { type: "shortcut", keys: ["cmd", "."] },
       },
     },
     {
@@ -220,11 +249,19 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
       capabilities: { hooks: true, localApi: false, builtinDictation: false, nativeApprove: true },
       actions: {
         focus: { type: "activate" },
-        send: { type: "shortcut", keys: ["cmd", "return"] },
+        send: { type: "shortcut", keys: ["return"] },
         reject: { type: "shortcut", keys: ["cmd", "backspace"] },
         stop: { type: "shortcut", keys: ["escape"] },
+        new_chat: { type: "shortcut", keys: ["cmd", "shift", "l"] },
       },
     },
+  ];
+}
+
+// 构建 Zed 与 OpenCode 两个轻量 AI 工具的模拟配置
+function buildLightweightMockTargets(nowIso: string): TargetSummary[] {
+  // Step 1: 组装 Zed 与 OpenCode 预设条目
+  return [
     {
       id: "zed",
       name: "Zed",
@@ -269,14 +306,150 @@ export function createDefaultTargets(nowIso: string): TargetSummary[] {
   ];
 }
 
-export function createInitialMockState(): StudioState {
-  const nowDate = new Date();
-  const now = nowDate.toISOString();
+// 创建内置 9 个 AI 应用的完整默认目标列表
+export function createDefaultTargets(nowIso: string): TargetSummary[] {
+  return [
+    ...buildCoreAgentMockTargets(nowIso),
+    ...buildDesktopAndCLIMockTargets(nowIso),
+    ...buildIDEAgentMockTargets(nowIso),
+    ...buildLightweightMockTargets(nowIso),
+  ];
+}
+
+// 构建模拟设备初始遥测与参数状态
+function buildDefaultMockDevice(): DeviceInfo {
+  // Step 1: 返回虚拟 AU05 设备的完整连接状态与手感默认值
+  return {
+    transportMode: "virtual",
+    connected: true,
+    bodyOnline: true,
+    vid: "0xFFF1",
+    pid: "0x00DD",
+    product: "Ulanzi AU05 Vibe Key",
+    firmwareVersion: "1.4.6",
+    hardwareVersion: "rev-A",
+    serialNumber: "AU05-SIM-2026",
+    batteryLevel: 87,
+    batteryVoltageMv: 4117,
+    charging: false,
+    interface2Seized: true,
+    connectionHint: "虚拟模拟器已就绪",
+    settings: {
+      standbySec: 300,
+      sleepSec: 3600,
+      micNoiseReduction: 1,
+      ledMode: "working",
+      ledBrightness: 75,
+      longPressMs: 450,
+      doublePressMs: 260,
+      scrollStep: 3,
+      naturalScroll: false,
+    },
+    pressedControls: [],
+  };
+}
+
+// 构建内置支持的一键状态同步 Hook 初始列表
+function buildDefaultMockHooks(nowIso: string): HookStatus[] {
+  // Step 1: 返回 4 个内置支持 Hook 的应用状态项
+  return [
+    {
+      targetId: "antigravity",
+      name: "Antigravity",
+      configPath: "~/.gemini/config/hooks.json",
+      installed: true,
+      supported: true,
+      note: "监听 SessionStart / PreToolUse / PostToolUse / Stop 实时推送状态",
+      lastEventAt: nowIso,
+    },
+    {
+      targetId: "codex",
+      name: "Codex",
+      configPath: "~/.codex/hooks.json",
+      installed: false,
+      supported: true,
+      note: "安装后需在 Codex 内执行一次 /hooks 信任确认；另自动监听 rollout-*.jsonl",
+    },
+    {
+      targetId: "claude-code",
+      name: "Claude Code (CLI)",
+      configPath: "~/.claude/settings.json",
+      installed: true,
+      supported: true,
+      note: "原生 async HTTP Hook，零延迟同步 running / waiting_approval / done",
+      lastEventAt: nowIso,
+    },
+    {
+      targetId: "cursor",
+      name: "Cursor",
+      configPath: "~/.cursor/hooks.json",
+      installed: false,
+      supported: true,
+      note: "通过 beforeSubmitPrompt / preToolUse / stop 同步 Agent 执行状态",
+    },
+  ];
+}
+
+// 构建独立前端开发模式下的示例近期活动列表
+function buildInitialMockActivities(nowDate: Date): ActivityEntry[] {
+  // Step 1: 构造当日相对时间点，避免演示时间越界到未来
+  const curH = nowDate.getHours();
   const todayAt = (hour: number, min: number) => {
     const d = new Date(nowDate);
-    d.setHours(Math.min(hour, nowDate.getHours()), min, 0, 0);
+    d.setHours(Math.min(hour, curH), min, 0, 0);
     return d.toISOString();
   };
+
+  // Step 2: 返回覆盖 PTT、Hook 与按键短按的示例活动
+  return [
+    {
+      id: "act-init-3",
+      timestamp: todayAt(curH, 12),
+      source: "simulator",
+      control: "key1",
+      gesture: "ptt_stop",
+      layerIndex: 0,
+      targetId: "antigravity",
+      targetName: "Antigravity",
+      actionId: "push_to_talk",
+      actionLabel: "按住说话 (豆包 PTT)",
+      ok: true,
+      message: "按住说话结束 (right_opt · 1240ms)",
+    },
+    {
+      id: "act-init-2",
+      timestamp: todayAt(curH, 8),
+      source: "hook",
+      control: "Hook",
+      gesture: "PreToolUse",
+      layerIndex: 0,
+      targetId: "codex",
+      targetName: "Codex",
+      actionId: "approve",
+      actionLabel: "状态更新: 等待审批",
+      ok: true,
+      message: "等待批准命令: npm run build",
+    },
+    {
+      id: "act-init-1",
+      timestamp: todayAt(Math.max(0, curH - 1), 40),
+      source: "simulator",
+      control: "Key 2",
+      gesture: "短按",
+      layerIndex: 0,
+      targetId: "antigravity",
+      targetName: "Antigravity",
+      actionId: "send",
+      actionLabel: "发送消息",
+      ok: true,
+      message: "已发送消息到 Antigravity",
+    },
+  ];
+}
+
+// 构建独立预览模式下的 24 小时初始演示统计分布
+function buildInitialMockUsageStats(nowDate: Date): StudioState["usageStats"] {
+  // Step 1: 按当前小时生成平滑的当日演示计数
   const mockHourly = new Array<number>(24).fill(0);
   const curH = nowDate.getHours();
   if (curH >= 9) mockHourly[9] = 4;
@@ -285,12 +458,32 @@ export function createInitialMockState(): StudioState {
   if (curH >= 14) mockHourly[14] = 8;
   if (curH >= 15) mockHourly[15] = 5;
   mockHourly[curH] = Math.max(mockHourly[curH], 6);
-  const totalToday = mockHourly.reduce((acc, n) => acc + n, 0);
 
+  // Step 2: 汇总今日点击、语音与历史累计计数
+  const totalToday = mockHourly.reduce((acc, n) => acc + n, 0);
+  const y = nowDate.getFullYear();
+  const m = String(nowDate.getMonth() + 1).padStart(2, "0");
+  const d = String(nowDate.getDate()).padStart(2, "0");
+  return {
+    todayDate: `${y}-${m}-${d}`,
+    todayTaps: totalToday,
+    todayVoice: Math.max(2, Math.round(totalToday * 0.35)),
+    totalActions: totalToday + 14,
+    hourlyActivity: mockHourly,
+  };
+}
+
+// 创建独立 Vite 预览与单元测试使用的完整初始状态快照
+export function createInitialMockState(): StudioState {
+  // Step 1: 组装当前时间戳与默认子模块状态
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+
+  // Step 2: 返回完整 StudioState 快照
   return {
     revision: 1,
     appName: "Vibe Key Studio",
-    appVersion: "0.4.0",
+    appVersion: "0.5.0",
     goVersion: "go1.27.5 (standalone mock)",
     platform: "darwin",
     arch: "arm64",
@@ -324,122 +517,12 @@ export function createInitialMockState(): StudioState {
       inputMonitoring: true,
       details: "辅助功能尚未授权：按键快捷键与滚轮将显示引导提示，应用聚焦与 Hook 状态监控仍可正常工作。",
     },
-    device: {
-      transportMode: "virtual",
-      connected: true,
-      bodyOnline: true,
-      vid: "0xFFF1",
-      pid: "0x00DD",
-      product: "Ulanzi AU05 Vibe Key",
-      firmwareVersion: "v1.0.8",
-      hardwareVersion: "rev-A",
-      serialNumber: "AU05-SIM-2026",
-      batteryLevel: 87,
-      batteryVoltageMv: 4117,
-      charging: false,
-      interface2Seized: true,
-      connectionHint: "虚拟模拟器已就绪",
-      settings: {
-        standbySec: 300,
-        sleepSec: 3600,
-        micNoiseReduction: 1,
-        ledMode: "working",
-        ledBrightness: 75,
-        longPressMs: 450,
-        doublePressMs: 260,
-        scrollStep: 3,
-        naturalScroll: false,
-      },
-      pressedControls: [],
-    },
+    device: buildDefaultMockDevice(),
     layers: createDefaultLayers(),
     targets: createDefaultTargets(now),
-    hooks: [
-      {
-        targetId: "antigravity",
-        name: "Antigravity",
-        configPath: "~/.gemini/config/hooks.json",
-        installed: true,
-        supported: true,
-        note: "监听 SessionStart / PreToolUse / PostToolUse / Stop 实时推送状态",
-        lastEventAt: now,
-      },
-      {
-        targetId: "codex",
-        name: "Codex",
-        configPath: "~/.codex/hooks.json",
-        installed: false,
-        supported: true,
-        note: "安装后需在 Codex 内执行一次 /hooks 信任确认；另自动监听 rollout-*.jsonl",
-      },
-      {
-        targetId: "claude-code",
-        name: "Claude Code (CLI)",
-        configPath: "~/.claude/settings.json",
-        installed: true,
-        supported: true,
-        note: "原生 async HTTP Hook，零延迟同步 running / waiting_approval / done",
-        lastEventAt: now,
-      },
-      {
-        targetId: "cursor",
-        name: "Cursor",
-        configPath: "~/.cursor/hooks.json",
-        installed: false,
-        supported: true,
-        note: "通过 beforeSubmitPrompt / preToolUse / stop 同步 Agent 执行状态",
-      },
-    ],
-    activities: [
-      {
-        id: "act-init-3",
-        timestamp: todayAt(curH, 12),
-        source: "simulator",
-        control: "key1",
-        gesture: "ptt_stop",
-        layerIndex: 0,
-        targetId: "antigravity",
-        targetName: "Antigravity",
-        actionId: "push_to_talk",
-        actionLabel: "按住说话 (豆包 PTT)",
-        ok: true,
-        message: "按住说话结束 (right_opt · 1240ms)",
-      },
-      {
-        id: "act-init-2",
-        timestamp: todayAt(curH, 8),
-        source: "hook",
-        control: "Hook",
-        gesture: "PreToolUse",
-        layerIndex: 0,
-        targetId: "codex",
-        targetName: "Codex",
-        actionId: "approve",
-        actionLabel: "状态更新: 等待审批",
-        ok: true,
-        message: "等待批准命令: npm run build",
-      },
-      {
-        id: "act-init-1",
-        timestamp: todayAt(Math.max(0, curH - 1), 40),
-        source: "simulator",
-        control: "Key 2",
-        gesture: "短按",
-        layerIndex: 0,
-        targetId: "antigravity",
-        targetName: "Antigravity",
-        actionId: "send",
-        actionLabel: "发送消息",
-        ok: true,
-        message: "已发送消息到 Antigravity",
-      },
-    ],
-    usageStats: {
-      todayTaps: totalToday,
-      todayVoice: Math.max(2, Math.round(totalToday * 0.35)),
-      totalActions: totalToday + 14,
-      hourlyActivity: mockHourly,
-    },
+    hooks: buildDefaultMockHooks(now),
+    activities: buildInitialMockActivities(nowDate),
+    usageStats: buildInitialMockUsageStats(nowDate),
     updatedAt: now,
   };
 }

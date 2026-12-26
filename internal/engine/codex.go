@@ -20,26 +20,26 @@ import (
 )
 
 const (
-	codexBundleID             = "com.openai.codex"
-	codexFallbackBundleID     = "com.openai.chat"
-	codexAppName              = "ChatGPT"
-	codexDefaultBridgeURL     = "http://127.0.0.1:17373"
-	codexBundledCLIPath       = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
-	codexStandaloneCLIPath    = "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"
-	codexBridgeHTTPTimeout    = 350 * time.Millisecond
+	codexBundleID          = "com.openai.codex"
+	codexFallbackBundleID  = "com.openai.chat"
+	codexAppName           = "ChatGPT"
+	codexDefaultBridgeURL  = "http://127.0.0.1:17373"
+	codexBundledCLIPath    = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+	codexStandaloneCLIPath = "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"
+	codexBridgeHTTPTimeout = 350 * time.Millisecond
 )
 
-// CodexOptions customizes paths, bridge URL, and HTTP client (primarily for tests).
+// CodexOptions 自定义 Codex 适配器的会话目录、Bridge 地址与 HTTP 客户端（主要用于测试）。
 type CodexOptions struct {
 	SessionsDir     string
-	BridgeURL       string // set to "-" to disable bridge probing
+	BridgeURL       string // 设为 "-" 可关闭 Bridge 探测
 	CLIPaths        []string
 	HTTPClient      *http.Client
 	NowFn           func() time.Time
 	ActivationDelay time.Duration
 }
 
-// CodexAdapter is the rich built-in TargetAdapter for OpenAI Codex Desktop & CLI.
+// CodexAdapter 是 OpenAI Codex Desktop 与 CLI 的内置富功能 TargetAdapter 实现。
 type CodexAdapter struct {
 	exec            macos.Executor
 	sessionsDir     string
@@ -51,12 +51,13 @@ type CodexAdapter struct {
 	spec            config.ProfileSpec
 	tailer          jsonlTailCache
 
-	bridgeMu           sync.Mutex
-	bridgeDownUntil    time.Time
+	bridgeMu        sync.Mutex
+	bridgeDownUntil time.Time
 }
 
-// NewCodexAdapter constructs a rich Codex TargetAdapter.
+// NewCodexAdapter 构造 OpenAI Codex 适配器并初始化会话目录、CLI 候选与 Bridge 客户端。
 func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter {
+	// Step 1: 推导默认会话目录、CLI 路径与 Bridge HTTP 客户端。
 	home, _ := os.UserHomeDir()
 	sessionsDir := ""
 	if home != "" {
@@ -69,8 +70,9 @@ func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter 
 	bridgeURL := codexDefaultBridgeURL
 	client := &http.Client{Timeout: codexBridgeHTTPTimeout}
 	nowFn := time.Now
-	actDelay := time.Duration(0) // DarwinExecutor.ActivateApp already polls frontmost + 60ms settle
+	actDelay := time.Duration(0)
 
+	// Step 2: 应用调用方覆写选项并构造适配器实例。
 	if opts != nil {
 		if opts.SessionsDir != "" {
 			sessionsDir = opts.SessionsDir
@@ -109,7 +111,9 @@ func NewCodexAdapter(executor macos.Executor, opts *CodexOptions) *CodexAdapter 
 	}
 }
 
+// defaultCodexProfileSpec 构造 Codex 的内置 ProfileSpec 与经过审计的 macOS 快捷键映射。
 func defaultCodexProfileSpec() config.ProfileSpec {
+	// Step 1: 返回包含双 BundleID 匹配规则、Hook 端点与全部动作的 ProfileSpec。
 	return config.ProfileSpec{
 		Version:     config.CurrentProfileVersion,
 		ID:          "codex",
@@ -152,18 +156,31 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 	}
 }
 
-func (c *CodexAdapter) ID() string          { return c.spec.ID }
-func (c *CodexAdapter) Name() string        { return c.spec.Name }
+// ID 返回 Codex 适配器唯一标识。
+func (c *CodexAdapter) ID() string { return c.spec.ID }
+
+// Name 返回 Codex 显示名称。
+func (c *CodexAdapter) Name() string { return c.spec.Name }
+
+// Description 返回 Codex 功能描述。
 func (c *CodexAdapter) Description() string { return c.spec.Description }
-func (c *CodexAdapter) Kind() string        { return "builtin" }
-func (c *CodexAdapter) Icon() string        { return c.spec.Icon }
+
+// Kind 返回适配器来源类型（builtin）。
+func (c *CodexAdapter) Kind() string { return "builtin" }
+
+// Icon 返回 Codex 图标标识。
+func (c *CodexAdapter) Icon() string { return c.spec.Icon }
+
+// AccentColor 返回 Codex 主题色。
 func (c *CodexAdapter) AccentColor() string { return c.spec.AccentColor }
-func (c *CodexAdapter) MatchRule() targets.MatchRule {
-	return c.spec.Match
-}
-func (c *CodexAdapter) DefaultKeymap() []config.LayerConfig {
-	return config.DefaultLayers()
-}
+
+// MatchRule 返回 Codex 的 BundleID 与进程匹配规则。
+func (c *CodexAdapter) MatchRule() targets.MatchRule { return c.spec.Match }
+
+// DefaultKeymap 返回 Codex 默认三层键位配置。
+func (c *CodexAdapter) DefaultKeymap() []config.LayerConfig { return config.DefaultLayers() }
+
+// Capabilities 返回 Codex 支持的能力声明。
 func (c *CodexAdapter) Capabilities() targets.AdapterCaps {
 	return targets.AdapterCaps{
 		Hooks:            true,
@@ -174,25 +191,24 @@ func (c *CodexAdapter) Capabilities() targets.AdapterCaps {
 	}
 }
 
-// ProfileSpec implements targets.ProfileProvider returning a deep copy so callers cannot mutate internal actions.
+// ProfileSpec 返回 Codex 配置规范的深拷贝。
 func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
 	return deepCopyProfileSpec(c.spec)
 }
 
-// ReadOnlyActions implements targets.ReadOnlyActionsProvider for zero-clone snapshot serialization.
+// ReadOnlyActions 返回零拷贝只读动作映射，供高频快照序列化复用。
 func (c *CodexAdapter) ReadOnlyActions() map[string]config.ActionSpec {
 	return c.spec.Actions
 }
 
-// FocusInputShortcut implements targets.FocusInputHintProvider.
-// Returns nil because ChatGPT.app's focusMainChat shortcut (Shift+Escape) is browser-only
-// (platformDefaultKeybindings.macOS: []), so Tier 2 Electron AXUIElement handles input focus reliably.
+// FocusInputShortcut 返回 nil，因 macOS ChatGPT.app 未绑定 focusMainChat，由 Tier 2 AXUIElement 聚焦。
 func (c *CodexAdapter) FocusInputShortcut() []string {
 	return nil
 }
 
-// DetectCLI finds `codex` on PATH or bundled inside /Applications/ChatGPT.app.
+// DetectCLI 查找 PATH 或桌面应用内置的 codex CLI 可执行路径。
 func (c *CodexAdapter) DetectCLI() string {
+	// Step 1: 先查 PATH，再检查 ChatGPT.app/Codex.app 内置与本地 bin 路径。
 	if p, err := exec.LookPath("codex"); err == nil && p != "" {
 		return p
 	}
@@ -204,7 +220,9 @@ func (c *CodexAdapter) DetectCLI() string {
 	return ""
 }
 
+// DetectRunning 检测 Codex 桌面应用、CLI 进程或本地 Bridge 是否运行中。
 func (c *CodexAdapter) DetectRunning(ctx context.Context) (bool, error) {
+	// Step 1: 优先检查进程存活，未命中时探测本地 Bridge 健康接口。
 	if c.exec != nil {
 		if run, err := c.exec.IsAppRunning(ctx, c.spec.Match.BundleIDs, c.spec.Match.ProcessNames); err == nil && run {
 			return true, nil
@@ -216,7 +234,7 @@ func (c *CodexAdapter) DetectRunning(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// DetectRunningFromSnapshot implements targets.SnapshotAwareAdapter for zero-fork bulk PollOnce.
+// DetectRunningFromSnapshot 基于进程快照与可选 Bridge 探测实现批量运行检测。
 func (c *CodexAdapter) DetectRunningFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) bool {
 	if snap.HasMatch(c.spec.Match.BundleIDs, c.spec.Match.ProcessNames) {
 		return true
@@ -224,13 +242,15 @@ func (c *CodexAdapter) DetectRunningFromSnapshot(ctx context.Context, snap macos
 	return c.probeBridgeHealthy(ctx)
 }
 
-// GetStatusFromSnapshot implements targets.SnapshotAwareAdapter for zero-fork bulk PollOnce.
+// GetStatusFromSnapshot 基于进程快照、本地 Bridge 与 JSONL 会话日志获取实时状态。
 func (c *CodexAdapter) GetStatusFromSnapshot(ctx context.Context, snap macos.RunningSnapshot) (targets.StatusSnapshot, error) {
 	running := snap.HasMatch(c.spec.Match.BundleIDs, c.spec.Match.ProcessNames)
 	return c.statusWithRunning(ctx, running), nil
 }
 
+// GetStatus 探测 Codex 运行状态（优先级：本地 Bridge > 增量 JSONL > 进程存活）。
 func (c *CodexAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, error) {
+	// Step 1: 检测运行状态并在出错时返回离线快照。
 	now := c.nowFn()
 	running, err := c.DetectRunning(ctx)
 	if err != nil {
@@ -244,14 +264,14 @@ func (c *CodexAdapter) GetStatus(ctx context.Context) (targets.StatusSnapshot, e
 	return c.statusWithRunning(ctx, running), nil
 }
 
+// statusWithRunning 按 Bridge -> 进程离线判断 -> JSONL 会话追踪 -> 空闲的优先级合成状态快照。
 func (c *CodexAdapter) statusWithRunning(ctx context.Context, running bool) targets.StatusSnapshot {
+	// Step 1: 优先探测可选 OpenCodexMicro 本地 Bridge（带 5s 失败冷却）。
 	now := c.nowFn()
-	// Tier 1 (optional): OpenCodexMicro loopback bridge on 127.0.0.1:17373 (with 5s failure cooldown).
 	if snap, ok := c.probeBridgeState(ctx, now); ok {
 		return snap
 	}
-
-	// If Codex desktop/CLI is not running and no bridge is alive, report offline promptly (no ghost status).
+	// Step 2: 进程未运行时立即返回离线，否则探测最新 rollout JSONL 会话文件。
 	if !running {
 		return targets.StatusSnapshot{
 			TargetID:  c.ID(),
@@ -260,12 +280,9 @@ func (c *CodexAdapter) statusWithRunning(ctx context.Context, running bool) targ
 			UpdatedAt: now,
 		}
 	}
-
-	// Tier 2 (zero-config): ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl incremental tail watcher.
 	if snap, ok := c.probeLatestSession(now); ok {
 		return snap
 	}
-
 	return targets.StatusSnapshot{
 		TargetID:  c.ID(),
 		Status:    targets.StatusIdle,
@@ -274,19 +291,23 @@ func (c *CodexAdapter) statusWithRunning(ctx context.Context, running bool) targ
 	}
 }
 
+// bridgeCoolingDown 检查本地 Bridge 探测是否仍处于失败冷却期内。
 func (c *CodexAdapter) bridgeCoolingDown(now time.Time) bool {
 	c.bridgeMu.Lock()
 	defer c.bridgeMu.Unlock()
 	return !c.bridgeDownUntil.IsZero() && now.Before(c.bridgeDownUntil)
 }
 
+// markBridgeDown 记录本地 Bridge 不可用并进入 5 秒冷却期。
 func (c *CodexAdapter) markBridgeDown(now time.Time) {
 	c.bridgeMu.Lock()
 	c.bridgeDownUntil = now.Add(5 * time.Second)
 	c.bridgeMu.Unlock()
 }
 
+// probeBridgeHealthy 请求 OpenCodexMicro Bridge 的 /health 端点检测存活状态。
 func (c *CodexAdapter) probeBridgeHealthy(ctx context.Context) bool {
+	// Step 1: 检查地址配置与冷却窗口。
 	if c.bridgeURL == "" || c.httpClient == nil {
 		return false
 	}
@@ -294,6 +315,7 @@ func (c *CodexAdapter) probeBridgeHealthy(ctx context.Context) bool {
 	if c.bridgeCoolingDown(now) {
 		return false
 	}
+	// Step 2: 发起短超时健康检查并在失败时记录冷却。
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.bridgeURL+"/health", nil)
 	if err != nil {
 		return false
@@ -312,7 +334,9 @@ func (c *CodexAdapter) probeBridgeHealthy(ctx context.Context) bool {
 	return true
 }
 
+// probeBridgeState 请求 OpenCodexMicro Bridge 的 /state 端点并解析实时状态。
 func (c *CodexAdapter) probeBridgeState(ctx context.Context, now time.Time) (targets.StatusSnapshot, bool) {
+	// Step 1: 跳过未启用或处于冷却期的 Bridge 请求。
 	if c.bridgeURL == "" || c.httpClient == nil || c.bridgeCoolingDown(now) {
 		return targets.StatusSnapshot{}, false
 	}
@@ -320,6 +344,7 @@ func (c *CodexAdapter) probeBridgeState(ctx context.Context, now time.Time) (tar
 	if err != nil {
 		return targets.StatusSnapshot{}, false
 	}
+	// Step 2: 读取受限响应体并解析为 StatusSnapshot。
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.markBridgeDown(now)
@@ -337,16 +362,15 @@ func (c *CodexAdapter) probeBridgeState(ctx context.Context, now time.Time) (tar
 	return ParseOpenCodexMicroState(body, now)
 }
 
-// ParseOpenCodexMicroState decodes JSON from OpenCodexMicro's `GET /state` endpoint.
+// ParseOpenCodexMicroState 解析 OpenCodexMicro Bridge GET /state 返回的 JSON 状态。
 func ParseOpenCodexMicroState(raw []byte, now time.Time) (targets.StatusSnapshot, bool) {
+	// Step 1: 反序列化顶层载荷并提取 activeTask 覆盖字段。
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil || len(payload) == 0 {
 		return targets.StatusSnapshot{}, false
 	}
-
 	rawState := strings.ToLower(firstString(payload, "status", "state"))
 	detail := firstString(payload, "detail", "title", "activeTitle")
-
 	if active, ok := payload["activeTask"].(map[string]any); ok {
 		if s := strings.ToLower(firstString(active, "status", "state")); s != "" {
 			rawState = s
@@ -356,30 +380,8 @@ func ParseOpenCodexMicroState(raw []byte, now time.Time) (targets.StatusSnapshot
 		}
 	}
 
-	// Scan tasks array so a pending_approval / running task bubbles up cleanly.
-	if tasksRaw, ok := payload["tasks"].([]any); ok {
-		for _, item := range tasksRaw {
-			tm, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			ts := strings.ToLower(firstString(tm, "status", "state"))
-			if ts == "pending_approval" || ts == "waiting_approval" || ts == "pending_reply" {
-				rawState = ts
-				if t := firstString(tm, "title", "name"); t != "" {
-					detail = t
-				}
-				break
-			}
-			if (ts == "running" || ts == "working") && rawState != "running" {
-				rawState = ts
-				if detail == "" {
-					detail = firstString(tm, "title", "name")
-				}
-			}
-		}
-	}
-
+	// Step 2: 扫描 tasks 数组让待审批或运行中的任务向上冒泡，并映射标准状态。
+	rawState, detail = bubbleCodexBridgeTasks(payload["tasks"], rawState, detail)
 	status, ok := mapCodexStatusString(rawState)
 	if !ok {
 		return targets.StatusSnapshot{}, false
@@ -393,7 +395,39 @@ func ParseOpenCodexMicroState(raw []byte, now time.Time) (targets.StatusSnapshot
 	}, true
 }
 
+// bubbleCodexBridgeTasks 扫描 Bridge 的 tasks 数组，优先提升等待审批任务，其次提升运行中任务。
+func bubbleCodexBridgeTasks(tasksField any, rawState, detail string) (string, string) {
+	// Step 1: 校验数组类型并按审批 > 运行中优先级更新状态与详情。
+	tasksRaw, ok := tasksField.([]any)
+	if !ok {
+		return rawState, detail
+	}
+	for _, item := range tasksRaw {
+		tm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ts := strings.ToLower(firstString(tm, "status", "state"))
+		if ts == "pending_approval" || ts == "waiting_approval" || ts == "pending_reply" {
+			rawState = ts
+			if t := firstString(tm, "title", "name"); t != "" {
+				detail = t
+			}
+			break
+		}
+		if (ts == "running" || ts == "working") && rawState != "running" {
+			rawState = ts
+			if detail == "" {
+				detail = firstString(tm, "title", "name")
+			}
+		}
+	}
+	return rawState, detail
+}
+
+// mapCodexStatusString 将 Bridge 状态字符串规范化为标准 AgentStatus。
 func mapCodexStatusString(s string) (targets.AgentStatus, bool) {
+	// Step 1: 忽略大小写匹配标准状态词典。
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "pending_approval", "waiting_approval", "approval_requested", "pending_reply", "needs_input":
 		return targets.StatusWaitingApproval, true
@@ -412,6 +446,7 @@ func mapCodexStatusString(s string) (targets.AgentStatus, bool) {
 	}
 }
 
+// probeLatestSession 通过增量 JSONL 追踪器读取最新的 Codex 会话 rollout 文件。
 func (c *CodexAdapter) probeLatestSession(now time.Time) (targets.StatusSnapshot, bool) {
 	if c.sessionsDir == "" {
 		return targets.StatusSnapshot{}, false
@@ -421,9 +456,9 @@ func (c *CodexAdapter) probeLatestSession(now time.Time) (targets.StatusSnapshot
 	}, ParseCodexRolloutJSONL)
 }
 
-// findLatestCodexSessionFile walks ~/.codex/sessions/YYYY/MM/DD newest-first with early exit,
-// avoiding an O(N) scan across months of historical session directories on every poll.
+// findLatestCodexSessionFile 按 YYYY/MM/DD 逆序早退查找最新的 rollout-*.jsonl 文件，避免全量 O(N) 遍历。
 func findLatestCodexSessionFile(root string) (string, os.FileInfo, bool) {
+	// Step 1: 收集根目录下的年份子目录与顶层扁平 JSONL 文件。
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return "", nil, false
@@ -438,37 +473,41 @@ func findLatestCodexSessionFile(root string) (string, os.FileInfo, bool) {
 		}
 		if strings.HasSuffix(e.Name(), ".jsonl") {
 			if info, iErr := e.Info(); iErr == nil && (flatInfo == nil || info.ModTime().After(flatInfo.ModTime())) {
-				flatInfo = info
-				flatPath = filepath.Join(root, e.Name())
+				flatInfo, flatPath = info, filepath.Join(root, e.Name())
 			}
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(years)))
 
+	// Step 2: 从最新年份/月份/日期目录逐级早退查找。
 	for _, y := range years {
-		yDir := filepath.Join(root, y)
-		months := sortedSubdirsDesc(yDir)
-		for _, m := range months {
-			mDir := filepath.Join(yDir, m)
-			days := sortedSubdirsDesc(mDir)
-			for _, d := range days {
-				dDir := filepath.Join(mDir, d)
-				if p, info, ok := newestJSONLInDir(dDir); ok {
-					return p, info, true
-				}
-			}
-			if p, info, ok := newestJSONLInDir(mDir); ok {
-				return p, info, true
-			}
-		}
-		if p, info, ok := newestJSONLInDir(yDir); ok {
+		if p, info, ok := findLatestJSONLInYearDir(filepath.Join(root, y)); ok {
 			return p, info, true
 		}
 	}
 	return flatPath, flatInfo, flatPath != ""
 }
 
+// findLatestJSONLInYearDir 在单个年份目录下按月/日逆序早退定位最新 JSONL 文件。
+func findLatestJSONLInYearDir(yDir string) (string, os.FileInfo, bool) {
+	// Step 1: 逆序遍历月份与日期子目录，命中即返回。
+	for _, m := range sortedSubdirsDesc(yDir) {
+		mDir := filepath.Join(yDir, m)
+		for _, d := range sortedSubdirsDesc(mDir) {
+			if p, info, ok := newestJSONLInDir(filepath.Join(mDir, d)); ok {
+				return p, info, true
+			}
+		}
+		if p, info, ok := newestJSONLInDir(mDir); ok {
+			return p, info, true
+		}
+	}
+	return newestJSONLInDir(yDir)
+}
+
+// sortedSubdirsDesc 返回目录下所有子目录名称的降序列表。
 func sortedSubdirsDesc(dir string) []string {
+	// Step 1: 读取目录项并筛选子目录后降序排序。
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -483,7 +522,9 @@ func sortedSubdirsDesc(dir string) []string {
 	return dirs
 }
 
+// newestJSONLInDir 返回单个目录内修改时间最新的 .jsonl 文件路径与元数据。
 func newestJSONLInDir(dir string) (string, os.FileInfo, bool) {
+	// Step 1: 遍历目录内 .jsonl 文件并保留最新 ModTime 条目。
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", nil, false
@@ -506,14 +547,13 @@ func newestJSONLInDir(dir string) (string, os.FileInfo, bool) {
 	return bestPath, bestInfo, bestPath != ""
 }
 
-// ParseCodexRolloutJSONL infers live Codex status from a rollout-*.jsonl tail.
-// Scans backward past non-lifecycle metadata events (token_count, turn_context, session_meta).
+// ParseCodexRolloutJSONL 从 Codex rollout-*.jsonl 尾部字节逆序推断实时状态。
 func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targets.StatusSnapshot, bool) {
+	// Step 1: 切分非空行并校验时效性（超过 3 分钟放弃过期日志）。
 	lines := splitNonEmptyLines(tail)
 	if len(lines) == 0 {
 		return targets.StatusSnapshot{}, false
 	}
-
 	age := now.Sub(modTime)
 	if age < 0 {
 		age = 0
@@ -522,8 +562,17 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 		return targets.StatusSnapshot{}, false
 	}
 
-	var last map[string]any
-	var outerType, innerType, detail string
+	// Step 2: 逆序定位最近一条有效生命周期事件并分类映射为 StatusSnapshot。
+	last, outerType, innerType, detail := findLatestCodexEvent(lines)
+	if last == nil {
+		return targets.StatusSnapshot{}, false
+	}
+	return classifyCodexEvent(last, outerType, innerType, detail, modTime, age), true
+}
+
+// findLatestCodexEvent 逆序扫描 Codex JSONL 行，跳过非生命周期元数据并返回核心事件字段。
+func findLatestCodexEvent(lines [][]byte) (map[string]any, string, string, string) {
+	// Step 1: 逆序反序列化每行并展开嵌套 payload 字段。
 	for i := len(lines) - 1; i >= 0; i-- {
 		var obj map[string]any
 		if err := json.Unmarshal(lines[i], &obj); err != nil || len(obj) == 0 {
@@ -545,22 +594,15 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 			firstString(obj, "error") == "" {
 			continue
 		}
-		last = obj
-		outerType = ot
-		innerType = it
-		detail = det
-		break
+		return obj, ot, it, det
 	}
-	if last == nil {
-		return targets.StatusSnapshot{}, false
-	}
+	return nil, "", "", ""
+}
 
-	snap := targets.StatusSnapshot{
-		TargetID:  "codex",
-		Source:    "jsonl",
-		UpdatedAt: modTime,
-	}
-
+// classifyCodexEvent 将单条 Codex rollout 事件映射为标准 StatusSnapshot。
+func classifyCodexEvent(last map[string]any, outerType, innerType, detail string, modTime time.Time, age time.Duration) targets.StatusSnapshot {
+	// Step 1: 按审批 > 错误 > 完成/中止 > 运行中 > 空闲顺序归类。
+	snap := targets.StatusSnapshot{TargetID: "codex", Source: "jsonl", UpdatedAt: modTime}
 	switch {
 	case strings.Contains(innerType, "approval") || strings.Contains(innerType, "permission") ||
 		boolField(last, "requires_approval", "pending_approval"):
@@ -570,7 +612,7 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 		} else {
 			snap.Detail = "等待审批"
 		}
-		return snap, true
+		return snap
 
 	case strings.Contains(innerType, "error") || strings.Contains(innerType, "failed") ||
 		firstString(last, "error") != "":
@@ -579,14 +621,14 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 		if snap.Detail == "" {
 			snap.Detail = "Codex 运行异常"
 		}
-		return snap, true
+		return snap
 
 	case innerType == "task_complete" || innerType == "turn_complete" || innerType == "agent-turn-complete" ||
 		innerType == "agent_turn_complete" || innerType == "turn_aborted":
 		if innerType == "turn_aborted" {
 			snap.Status = targets.StatusIdle
 			snap.Detail = "已中止"
-			return snap, true
+			return snap
 		}
 		if age <= 15*time.Second {
 			snap.Status = targets.StatusDone
@@ -594,7 +636,7 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 		} else {
 			snap.Status = targets.StatusIdle
 		}
-		return snap, true
+		return snap
 
 	case innerType == "task_started" || innerType == "user_message" ||
 		innerType == "agent_reasoning" || innerType == "function_call" ||
@@ -607,15 +649,16 @@ func ParseCodexRolloutJSONL(tail []byte, modTime time.Time, now time.Time) (targ
 			} else {
 				snap.Detail = "Codex 执行中"
 			}
-			return snap, true
+			return snap
 		}
 	}
-
 	snap.Status = targets.StatusIdle
-	return snap, true
+	return snap
 }
 
+// ensureFocused 确保 Codex/ChatGPT 位于前台，否则激活窗口并执行可选稳定等待。
 func (c *CodexAdapter) ensureFocused(ctx context.Context) error {
+	// Step 1: 任一 Codex/ChatGPT BundleID 已在前台时直接返回。
 	if c.exec == nil {
 		return nil
 	}
@@ -623,6 +666,7 @@ func (c *CodexAdapter) ensureFocused(ctx context.Context) error {
 		(strings.EqualFold(front.BundleID, codexBundleID) || strings.EqualFold(front.BundleID, codexFallbackBundleID)) {
 		return nil
 	}
+	// Step 2: 激活桌面应用并按配置短暂等待。
 	if err := c.exec.ActivateApp(ctx, codexBundleID, codexAppName); err != nil {
 		return err
 	}
@@ -636,69 +680,17 @@ func (c *CodexAdapter) ensureFocused(ctx context.Context) error {
 	return nil
 }
 
+// ExecuteAction 在 Codex 上执行标准动作，支持 skipActivate 与 headless codex queue 发送。
 func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionID, params map[string]any) error {
+	// Step 1: 校验执行器并优先处理专属内置动作分支。
 	if c.exec == nil {
 		return fmt.Errorf("codex adapter has no macOS executor")
 	}
-
-	switch action {
-	case targets.ActionFocus:
-		return c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
-
-	case targets.ActionFocusInput:
-		if !targets.SkipActivateFromParams(params) {
-			if err := c.ensureFocused(ctx); err != nil {
-				return err
-			}
-		}
-		_, err := c.exec.FocusInputBox(ctx, codexBundleID, c.FocusInputShortcut())
+	if handled, err := c.executeSpecialAction(ctx, action, params); handled {
 		return err
-
-	case targets.ActionScrollUp:
-		if !targets.SkipActivateFromParams(params) {
-			if err := c.ensureFocused(ctx); err != nil {
-				return err
-			}
-		}
-		return c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, 3))
-
-	case targets.ActionScrollDown:
-		if !targets.SkipActivateFromParams(params) {
-			if err := c.ensureFocused(ctx); err != nil {
-				return err
-			}
-		}
-		return c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, -3))
-
-	case targets.ActionSend:
-		// Headless queue support when caller explicitly supplies thread + message.
-		thread, _ := params["thread"].(string)
-		msg, _ := params["message"].(string)
-		if strings.TrimSpace(thread) != "" && strings.TrimSpace(msg) != "" {
-			if cli := c.DetectCLI(); cli != "" {
-				cmd := exec.CommandContext(ctx, cli, "queue", "--thread", thread, "--message", msg)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					return fmt.Errorf("codex queue: %w (%s)", err, strings.TrimSpace(string(out)))
-				}
-				return nil
-			}
-		}
-		if !targets.SkipActivateFromParams(params) {
-			if err := c.ensureFocused(ctx); err != nil {
-				return err
-			}
-		}
-		return c.exec.SendShortcut(ctx, []string{"return"})
-
-	case targets.ActionDictation:
-		if !targets.SkipActivateFromParams(params) {
-			if err := c.ensureFocused(ctx); err != nil {
-				return err
-			}
-		}
-		return c.exec.TriggerDictation(ctx)
 	}
 
+	// Step 2: 查表执行 ProfileSpec 动作定义。
 	spec, ok := c.spec.Actions[string(action)]
 	if !ok {
 		return fmt.Errorf("codex: unsupported action %q", action)
@@ -720,4 +712,63 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 	default:
 		return fmt.Errorf("codex: unsupported action spec type %q", spec.Type)
 	}
+}
+
+// executeSpecialAction 处理 Codex 的焦点、输入框聚焦、滚动、headless 队列发送及听写动作。
+func (c *CodexAdapter) executeSpecialAction(ctx context.Context, action targets.ActionID, params map[string]any) (bool, error) {
+	// Step 1: 优先处理无需前台切窗的 Focus 与 CLI queue 发送。
+	switch action {
+	case targets.ActionFocus:
+		return true, c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
+	case targets.ActionSend:
+		if queued, err := c.tryHeadlessQueueSend(ctx, params); queued {
+			return true, err
+		}
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return true, err
+			}
+		}
+		return true, c.exec.SendShortcut(ctx, []string{"return"})
+	case targets.ActionFocusInput, targets.ActionScrollUp, targets.ActionScrollDown, targets.ActionDictation:
+		// Step 2: 按 skipActivate 决定是否前置窗口，再派发 macOS 执行原语。
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return true, err
+			}
+		}
+		switch action {
+		case targets.ActionFocusInput:
+			_, err := c.exec.FocusInputBox(ctx, codexBundleID, c.FocusInputShortcut())
+			return true, err
+		case targets.ActionScrollUp:
+			return true, c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, 3))
+		case targets.ActionScrollDown:
+			return true, c.exec.SendScroll(ctx, targets.ScrollDeltaFromParams(params, -3))
+		default:
+			return true, c.exec.TriggerDictation(ctx)
+		}
+	default:
+		return false, nil
+	}
+}
+
+// tryHeadlessQueueSend 在调用方显式传入 thread 与 message 参数且存在 codex CLI 时走无头队列发送。
+func (c *CodexAdapter) tryHeadlessQueueSend(ctx context.Context, params map[string]any) (bool, error) {
+	// Step 1: 检查 thread 与 message 参数及本地 CLI 是否存在。
+	thread, _ := params["thread"].(string)
+	msg, _ := params["message"].(string)
+	if strings.TrimSpace(thread) == "" || strings.TrimSpace(msg) == "" {
+		return false, nil
+	}
+	cli := c.DetectCLI()
+	if cli == "" {
+		return false, nil
+	}
+	// Step 2: 调用 codex queue 子命令并包装错误输出。
+	cmd := exec.CommandContext(ctx, cli, "queue", "--thread", thread, "--message", msg)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return true, fmt.Errorf("codex queue: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return true, nil
 }

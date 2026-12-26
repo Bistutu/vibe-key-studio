@@ -56,7 +56,9 @@ const enabledCount = computed(
   () => props.state.targets.filter((t) => t.enabled !== false).length
 );
 
+// 生成应用列表中每行展示的简洁中文副标题（优先 Hook 同步与自定义快捷键计数）
 function subtitleFor(target: TargetSummary): string {
+  // Step 1: 收集 Hook 同步状态与自定义快捷键数量标签
   const parts: string[] = [];
   if (hookByTargetId.value.get(target.id)) {
     parts.push("Hook 已同步");
@@ -68,12 +70,15 @@ function subtitleFor(target: TargetSummary): string {
   if (parts.length > 0) {
     return parts.join(" · ");
   }
+
+  // Step 2: 无扩展标签时回退为清洗后的运行状态或 Bundle ID
   return formatCleanStatusDetail(target, {
     runningFallback: target.bundleIds[0] || "当前正在运行",
     offlineFallback: target.bundleIds[0] || "未检测到运行实例",
   });
 }
 
+// 重置应用搜索框与筛选标签为默认状态
 function resetFilters() {
   searchQuery.value = "";
   filter.value = "all";

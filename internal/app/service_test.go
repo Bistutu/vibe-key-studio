@@ -918,3 +918,310 @@ func TestStudioService_AutoJumpOnKeyAndHiddenWindowZeroBroadcast(t *testing.T) {
 		t.Fatalf("expected 0 extra TraySummary updates when unchanged, got %d", trayUpdates)
 	}
 }
+
+func TestStudioService_UsageStatsUnboundedPersistenceAndReset(t *testing.T) {
+	cfgDir := t.TempDir()
+	hookDir := t.TempDir()
+	mockExec := macos.NewMockExecutor()
+	mockExec.Permissions = macos.PermissionStatus{Accessibility: true, InputMonitoring: true}
+	mockExec.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+
+	newSvc := func() *StudioService {
+		t.Helper()
+		svc, err := NewStudioService(ServiceOptions{
+			Version:          "0.5.0-test",
+			ConfigDir:        cfgDir,
+			HookHomeDir:      hookDir,
+			HookPort:         0,
+			Executor:         mockExec,
+			InitialTransport: au05.ModeVirtual,
+			DisablePolling:   true,
+			AntigravityOpts:  &engine.AntigravityOptions{BrainDir: hookDir, ActivationDelay: 0},
+			CodexOpts:        &engine.CodexOptions{SessionsDir: hookDir, BridgeURL: "-", ActivationDelay: 0},
+		})
+		if err != nil {
+			t.Fatalf("NewStudioService: %v", err)
+		}
+		if err := StartService(svc, context.Background()); err != nil {
+			t.Fatalf("StartService: %v", err)
+		}
+		return svc
+	}
+
+	svc := newSvc()
+
+	// 1. Passive hook events must NOT affect UsageStats.
+	_, _ = svc.SimulateStatus("antigravity", "running", "passive hook")
+	if got := svc.GetSnapshot().UsageStats; got.TodayTaps != 0 || got.TotalActions != 0 {
+		t.Fatalf("expected passive hook not to increment stats, got %+v", got)
+	}
+
+	// 2. Fire 110 actions (> 100 activity ring cap), including 5 voice actions.
+	for i := 0; i < 105; i++ {
+		if _, err := svc.TriggerAction("antigravity", string(targets.ActionSend)); err != nil {
+			t.Fatalf("TriggerAction send #%d: %v", i, err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := svc.TriggerAction("antigravity", string(targets.ActionPushToTalk)); err != nil {
+			t.Fatalf("TriggerAction voice #%d: %v", i, err)
+		}
+	}
+
+	snap := svc.GetSnapshot()
+	if snap.UsageStats.TodayTaps != 110 || snap.UsageStats.TodayVoice != 5 || snap.UsageStats.TotalActions != 110 {
+		t.Fatalf("expected unbounded stats (110/5/110), got %+v", snap.UsageStats)
+	}
+	sumHourly := 0
+	for _, n := range snap.UsageStats.HourlyActivity {
+		sumHourly += n
+	}
+	if sumHourly != 110 {
+		t.Fatalf("expected HourlyActivity sum=110, got %d", sumHourly)
+	}
+
+	// 3. ClearActivities() must clear activity feed WITHOUT resetting UsageStats.
+	cleared := svc.ClearActivities()
+	if len(cleared.Activities) != 0 {
+		t.Fatalf("expected 0 activities after ClearActivities, got %d", len(cleared.Activities))
+	}
+	if cleared.UsageStats.TodayTaps != 110 || cleared.UsageStats.TodayVoice != 5 || cleared.UsageStats.TotalActions != 110 {
+		t.Fatalf("ClearActivities must not reset UsageStats, got %+v", cleared.UsageStats)
+	}
+
+	// 4. Restart service -> UsageStats must survive via usage_stats.json flush on CloseService.
+	if err := CloseService(svc); err != nil {
+		t.Fatalf("CloseService: %v", err)
+	}
+	svc2 := newSvc()
+	defer func() { _ = CloseService(svc2) }()
+	reloaded := svc2.GetSnapshot()
+	if reloaded.UsageStats.TodayTaps != 110 || reloaded.UsageStats.TodayVoice != 5 || reloaded.UsageStats.TotalActions != 110 {
+		t.Fatalf("expected persisted UsageStats (110/5/110) after restart, got %+v", reloaded.UsageStats)
+	}
+
+	// 5. POST /api/stats/reset clears UsageStats to zero and persists.
+	handler := NewHTTPBridgeHandler(svc2)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/stats/reset", nil)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/stats/reset returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var resetState StudioState
+	if err := json.Unmarshal(rec.Body.Bytes(), &resetState); err != nil {
+		t.Fatalf("unmarshal reset stats state: %v", err)
+	}
+	if resetState.UsageStats.TodayTaps != 0 || resetState.UsageStats.TodayVoice != 0 || resetState.UsageStats.TotalActions != 0 {
+		t.Fatalf("expected zero UsageStats after /api/stats/reset, got %+v", resetState.UsageStats)
+	}
+}
+
+type syncPermExecutor struct {
+	*macos.MockExecutor
+	permCh chan macos.PermissionStatus
+	perms  macos.PermissionStatus
+	lock   chan struct{}
+}
+
+func newSyncPermExecutor(initial macos.PermissionStatus) *syncPermExecutor {
+	e := &syncPermExecutor{
+		MockExecutor: macos.NewMockExecutor(),
+		perms:        initial,
+		lock:         make(chan struct{}, 1),
+	}
+	e.lock <- struct{}{}
+	return e
+}
+
+func (e *syncPermExecutor) CheckPermissions() macos.PermissionStatus {
+	<-e.lock
+	p := e.perms
+	e.lock <- struct{}{}
+	return p
+}
+
+func (e *syncPermExecutor) SetPermissions(p macos.PermissionStatus) {
+	<-e.lock
+	e.perms = p
+	e.lock <- struct{}{}
+}
+
+func TestStudioService_RefreshPermissionsSyncsState(t *testing.T) {
+	tmpDir := t.TempDir()
+	exec := newSyncPermExecutor(macos.PermissionStatus{Accessibility: true, InputMonitoring: true})
+	svc, err := NewStudioService(ServiceOptions{
+		Version:          "0.5.0-test",
+		ConfigDir:        tmpDir,
+		HookHomeDir:      tmpDir,
+		HookPort:         0,
+		Executor:         exec,
+		InitialTransport: au05.ModeVirtual,
+		DisablePolling:   true,
+	})
+	if err != nil {
+		t.Fatalf("NewStudioService: %v", err)
+	}
+	if err := StartService(svc, context.Background()); err != nil {
+		t.Fatalf("StartService: %v", err)
+	}
+	defer func() { _ = CloseService(svc) }()
+
+	// Initial flip from true (startup) -> false should be detected.
+	exec.SetPermissions(macos.PermissionStatus{Accessibility: false, InputMonitoring: false})
+	if !RefreshPermissions(svc) {
+		t.Fatalf("expected RefreshPermissions to report change on true->false")
+	}
+	if RefreshPermissions(svc) {
+		t.Fatalf("expected RefreshPermissions to report no change when unchanged")
+	}
+	if p := svc.GetSnapshot().Permissions; p.Accessibility || p.InputMonitoring {
+		t.Fatalf("expected both permissions false, got %+v", p)
+	}
+
+	// Grant permissions externally -> RefreshPermissions must detect & bump stateRev.
+	revBefore := svc.stateRev.Load()
+	exec.SetPermissions(macos.PermissionStatus{Accessibility: true, InputMonitoring: true})
+	if !RefreshPermissions(svc) {
+		t.Fatalf("expected RefreshPermissions to report change on false->true")
+	}
+	if svc.stateRev.Load() <= revBefore {
+		t.Fatalf("expected stateRev to bump after permission grant")
+	}
+	if p := svc.GetSnapshot().Permissions; !p.Accessibility || !p.InputMonitoring {
+		t.Fatalf("expected both permissions true after refresh, got %+v", p)
+	}
+}
+
+func TestStudioService_ImportConfigSyncsRuntimeCallbacks(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+
+	var syncedTheme, syncedStyle string
+	var syncedHide bool
+	SetThemeSyncCallback(svc, func(v string) { syncedTheme = v })
+	SetWindowStyleSyncCallback(svc, func(v string) { syncedStyle = v })
+	SetHideDockSyncCallback(svc, func(v bool) { syncedHide = v })
+
+	raw, err := svc.ExportConfig()
+	if err != nil {
+		t.Fatalf("ExportConfig: %v", err)
+	}
+	var bundle map[string]any
+	if err := json.Unmarshal([]byte(raw), &bundle); err != nil {
+		t.Fatalf("unmarshal export bundle: %v", err)
+	}
+	cfgMap, ok := bundle["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected config map in export bundle, got %T", bundle["config"])
+	}
+	cfgMap["theme"] = config.ThemeDark
+	cfgMap["windowStyle"] = config.WindowStyleGlass
+	cfgMap["hideDockOnClose"] = true
+	mutated, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("marshal mutated bundle: %v", err)
+	}
+
+	st, err := svc.ImportConfig(string(mutated))
+	if err != nil {
+		t.Fatalf("ImportConfig: %v", err)
+	}
+	if st.Theme != config.ThemeDark || syncedTheme != config.ThemeDark {
+		t.Fatalf("expected theme=dark synced, got state=%q cb=%q", st.Theme, syncedTheme)
+	}
+	if st.WindowStyle != config.WindowStyleGlass || syncedStyle != config.WindowStyleGlass {
+		t.Fatalf("expected windowStyle=glass synced, got state=%q cb=%q", st.WindowStyle, syncedStyle)
+	}
+	if !st.HideDockOnClose || !syncedHide {
+		t.Fatalf("expected hideDockOnClose=true synced, got state=%v cb=%v", st.HideDockOnClose, syncedHide)
+	}
+}
+
+func TestStudioService_DeleteCustomProfileCleansOverridesAndDisabled(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+
+	if _, err := svc.SaveCustomProfile(CustomProfileInput{
+		Name:      "Cleanup Bot",
+		BundleIDs: []string{"com.example.cleanupbot"},
+		Actions: map[string]config.ActionSpec{
+			"send": {Type: "shortcut", Keys: []string{"return"}},
+		},
+	}); err != nil {
+		t.Fatalf("SaveCustomProfile: %v", err)
+	}
+	if _, err := svc.SetTargetActionShortcut("cleanup-bot", "send", []string{"cmd", "return"}); err != nil {
+		t.Fatalf("SetTargetActionShortcut: %v", err)
+	}
+	if _, err := svc.SetTargetEnabled("cleanup-bot", false); err != nil {
+		t.Fatalf("SetTargetEnabled: %v", err)
+	}
+
+	if _, err := svc.DeleteCustomProfile("cleanup-bot"); err != nil {
+		t.Fatalf("DeleteCustomProfile: %v", err)
+	}
+
+	loaded, err := svc.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	if _, exists := loaded.ShortcutOverrides["cleanup-bot"]; exists {
+		t.Fatalf("expected ShortcutOverrides[cleanup-bot] to be cleaned up")
+	}
+	if !loaded.IsTargetEnabled("cleanup-bot") {
+		t.Fatalf("expected cleanup-bot removed from DisabledTargets, got %v", loaded.DisabledTargets)
+	}
+}
+
+func TestStudioService_UpdateDeviceSettingsDiffOnlyHardwareWrites(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	ctx := context.Background()
+
+	// Diverge virtual device registers directly without touching cfg so we can detect unintended writes.
+	if err := svc.au05Mgr.SetBrightness(ctx, 17); err != nil {
+		t.Fatalf("SetBrightness(17): %v", err)
+	}
+	if err := svc.au05Mgr.SetStandbySeconds(ctx, 420); err != nil {
+		t.Fatalf("SetStandbySeconds(420): %v", err)
+	}
+
+	// 1. Update ONLY gesture-feel fields (keep all 5 hardware register fields identical to cfg).
+	svc.mu.RLock()
+	base := svc.cfg.Device
+	svc.mu.RUnlock()
+	feelOnly := HardwareSettings{
+		StandbySec:        base.StandbySec,
+		SleepSec:          base.SleepSec,
+		MicNoiseReduction: int(base.MicNRLevel),
+		LEDMode:           ledModeCodeToString(base.LEDMode),
+		LEDBrightness:     int(base.LEDBrightness),
+		LongPressMs:       700,
+		DoublePressMs:     360,
+		ScrollStep:        7,
+		NaturalScroll:     true,
+	}
+	st, err := svc.UpdateDeviceSettings(feelOnly)
+	if err != nil {
+		t.Fatalf("UpdateDeviceSettings feel-only: %v", err)
+	}
+	if st.Device.Settings.ScrollStep != 7 || !st.Device.Settings.NaturalScroll {
+		t.Fatalf("expected gesture-feel fields saved, got %+v", st.Device.Settings)
+	}
+	if got := svc.au05Mgr.State().Brightness; got != 17 {
+		t.Fatalf("feel-only update must NOT write Brightness EEPROM; expected 17, got %d", got)
+	}
+	if got := svc.au05Mgr.State().StandbySeconds; got != 420 {
+		t.Fatalf("feel-only update must NOT write StandbySeconds EEPROM; expected 420, got %d", got)
+	}
+
+	// 2. Now change ONLY LEDBrightness to 55 -> writes Brightness (55) while leaving StandbySeconds (420) untouched.
+	feelOnly.LEDBrightness = 55
+	if _, err := svc.UpdateDeviceSettings(feelOnly); err != nil {
+		t.Fatalf("UpdateDeviceSettings brightness-only: %v", err)
+	}
+	if got := svc.au05Mgr.State().Brightness; got != 55 {
+		t.Fatalf("expected changed Brightness=55 written to device, got %d", got)
+	}
+	if got := svc.au05Mgr.State().StandbySeconds; got != 420 {
+		t.Fatalf("unchanged StandbySeconds must remain 420, got %d", got)
+	}
+}

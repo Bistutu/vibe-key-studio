@@ -929,3 +929,262 @@ func TestManagerInterface2SeizedAndVoltageTelemetryAndReleaseOnSleepClose(t *tes
 		t.Fatalf("expected Interface 2 released synchronously on Close()")
 	}
 }
+
+// TestManagerHeartbeatAutoRecoveryRespectsPauseAndSleep 回归验证 Bug #7：
+// 暂停（SafeDisconnect）、系统休眠（HandleSystemSleep）或关闭后，后台心跳自愈绝不会偷偷重新打开 HID 句柄。
+func TestManagerHeartbeatAutoRecoveryRespectsPauseAndSleep(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		created []*VirtualTransport
+	)
+	mgr := NewManager(ManagerOptions{
+		InitialMode:                 ModeHardware,
+		HeartbeatInterval:           25 * time.Millisecond,
+		SoftwareOnlineRearmInterval: 10 * time.Second,
+		TelemetryInterval:           10 * time.Second,
+		RequestTimeout:              300 * time.Millisecond,
+		HardwareFactory: func() DeviceTransport {
+			mu.Lock()
+			defer mu.Unlock()
+			vt := NewVirtualTransport()
+			created = append(created, vt)
+			return vt
+		},
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected && mgr.State().SoftwareOnline {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !mgr.State().Connected {
+		t.Fatalf("expected initial connection before pause")
+	}
+
+	// 1. SafeDisconnect 后触发 reconnectIfActive 不得唤醒或新建传输层。
+	if err := mgr.SafeDisconnect(); err != nil {
+		t.Fatalf("SafeDisconnect error: %v", err)
+	}
+	mgr.reconnectIfActive()
+	mu.Lock()
+	afterPause := len(created)
+	mu.Unlock()
+	mgr.mu.Lock()
+	paused := mgr.paused
+	mgr.mu.Unlock()
+	if afterPause != 1 || !paused || mgr.State().Connected {
+		t.Fatalf("reconnectIfActive leaked across pause: created=%d paused=%v state=%+v", afterPause, paused, mgr.State())
+	}
+
+	// 2. Reconnect 后恢复正常，再进入 HandleSystemSleep，reconnectIfActive 仍不得重连。
+	if err := mgr.Reconnect(); err != nil {
+		t.Fatalf("Reconnect error: %v", err)
+	}
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	mgr.HandleSystemSleep()
+	mgr.reconnectIfActive()
+	mu.Lock()
+	afterSleep := len(created)
+	mu.Unlock()
+	mgr.mu.Lock()
+	sleeping := mgr.sleeping
+	mgr.mu.Unlock()
+	if afterSleep != 2 || !sleeping || mgr.State().Connected {
+		t.Fatalf("reconnectIfActive leaked across sleep: created=%d sleeping=%v state=%+v", afterSleep, sleeping, mgr.State())
+	}
+
+	// 3. Close 后 reconnectIfActive 不得重连。
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close error: %v", err)
+	}
+	mgr.reconnectIfActive()
+	mu.Lock()
+	afterClose := len(created)
+	mu.Unlock()
+	if afterClose != 2 {
+		t.Fatalf("reconnectIfActive leaked after Close: created=%d", afterClose)
+	}
+}
+
+// TestManagerStandbyWakeViaOnlinePollRefreshesBatteryImmediately 回归验证 Bug #11：
+// 设备从待机态通过 OpDeviceOnline 轮询转为在线时，必须立即补查电量与充电状态而非等待下一个 15s 遥测周期。
+func TestManagerStandbyWakeViaOnlinePollRefreshesBatteryImmediately(t *testing.T) {
+	vt := NewVirtualTransport()
+	vt.SetDeviceOnline(false)
+
+	mgr := NewManager(ManagerOptions{
+		InitialMode:                 ModeHardware,
+		HeartbeatInterval:           50 * time.Millisecond,
+		SoftwareOnlineRearmInterval: 30 * time.Second,
+		TelemetryInterval:           30 * time.Second,
+		RequestTimeout:              300 * time.Millisecond,
+		HardwareFactory:             func() DeviceTransport { return vt },
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected && !mgr.State().DeviceOnline {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !mgr.State().Connected || mgr.State().DeviceOnline {
+		t.Fatalf("expected connected standby state, got %+v", mgr.State())
+	}
+
+	// 模拟设备待机期间电量尚未查出（-1），随后机身唤醒且电量变化为 63% / 3890mV / 充电中。
+	mgr.mu.Lock()
+	mgr.state.BatteryPercent = -1
+	mgr.state.BatteryVoltageMV = 0
+	mgr.state.Charging = false
+	mgr.mu.Unlock()
+
+	vt.mu.Lock()
+	vt.batteryPercent = 63
+	vt.batteryMV = 3890
+	vt.charging = true
+	vt.deviceOnline = true
+	vt.mu.Unlock()
+
+	// 仅触发一次 OpDeviceOnline 查询（与待机遥测路径完全一致），验证自动补查电量与充电状态。
+	if _, err := mgr.queryOp(context.Background(), OpDeviceOnline); err != nil {
+		t.Fatalf("queryOp(OpDeviceOnline) error: %v", err)
+	}
+
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.State()
+		if st.DeviceOnline && st.BatteryPercent == 63 && st.BatteryVoltageMV == 3890 && st.Charging {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected immediate battery+charging refresh on standby wake, got %+v", mgr.State())
+}
+
+type mockRetrySeizeTransport struct {
+	*VirtualTransport
+	seizeMu    sync.Mutex
+	allowSeize bool
+	seized     bool
+	retryCalls int
+}
+
+func (m *mockRetrySeizeTransport) Interface2Seized() bool {
+	m.seizeMu.Lock()
+	defer m.seizeMu.Unlock()
+	return m.seized
+}
+
+func (m *mockRetrySeizeTransport) RetryInterface2Seize() bool {
+	m.seizeMu.Lock()
+	defer m.seizeMu.Unlock()
+	m.retryCalls++
+	if m.allowSeize {
+		m.seized = true
+	}
+	return m.seized
+}
+
+// TestManagerRetryInterface2Seize 回归验证 Bug #12：
+// 输入监控权限延迟授予后，调用 Manager.RetryInterface2Seize() 可无中断重试独占接口 2 并广播最新状态。
+func TestManagerRetryInterface2Seize(t *testing.T) {
+	mt := &mockRetrySeizeTransport{VirtualTransport: NewVirtualTransport()}
+	mgr := NewManager(ManagerOptions{
+		InitialMode:                 ModeHardware,
+		HeartbeatInterval:           100 * time.Millisecond,
+		SoftwareOnlineRearmInterval: 10 * time.Second,
+		TelemetryInterval:           10 * time.Second,
+		RequestTimeout:              300 * time.Millisecond,
+		HardwareFactory:             func() DeviceTransport { return mt },
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+	defer mgr.Close()
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if mgr.State().Interface2Seized {
+		t.Fatalf("expected Interface2Seized=false before permission grant")
+	}
+
+	// 权限未授予时重试返回 false。
+	if mgr.RetryInterface2Seize() {
+		t.Fatalf("expected RetryInterface2Seize=false before permission grant")
+	}
+	if mgr.State().Interface2Seized {
+		t.Fatalf("expected state.Interface2Seized still false")
+	}
+
+	// 权限授予后重试返回 true，且状态订阅者立即收到 Interface2Seized=true。
+	var (
+		subMu       sync.Mutex
+		sawSeized   bool
+	)
+	unsub := mgr.SubscribeState(func(st DeviceState) {
+		if st.Interface2Seized {
+			subMu.Lock()
+			sawSeized = true
+			subMu.Unlock()
+		}
+	})
+	defer unsub()
+
+	mt.seizeMu.Lock()
+	mt.allowSeize = true
+	mt.seizeMu.Unlock()
+
+	if !mgr.RetryInterface2Seize() {
+		t.Fatalf("expected RetryInterface2Seize=true after permission grant")
+	}
+	if !mgr.State().Interface2Seized {
+		t.Fatalf("expected state.Interface2Seized=true after retry")
+	}
+	subMu.Lock()
+	notified := sawSeized
+	subMu.Unlock()
+	if !notified {
+		t.Fatalf("expected state subscriber notified when Interface2Seized flipped to true")
+	}
+}
+
+// TestMaxDoublePressWindowAlignedWithConfig 回归验证 Bug #16：
+// au05.MaxDoublePressWindow 与 internal/config 上限严格对齐为 500ms。
+func TestMaxDoublePressWindowAlignedWithConfig(t *testing.T) {
+	if MaxDoublePressWindow != 500*time.Millisecond {
+		t.Fatalf("MaxDoublePressWindow = %v, want 500ms", MaxDoublePressWindow)
+	}
+	mgr := NewManager(ManagerOptions{
+		InitialMode:       ModeVirtual,
+		DoublePressWindow: 600 * time.Millisecond,
+	})
+	if got := mgr.DoublePressWindow(); got != 500*time.Millisecond {
+		t.Fatalf("initial DoublePressWindow(600ms) = %v, want 500ms", got)
+	}
+	mgr.SetDoublePressWindow(600 * time.Millisecond)
+	if got := mgr.DoublePressWindow(); got != 500*time.Millisecond {
+		t.Fatalf("SetDoublePressWindow(600ms) = %v, want 500ms", got)
+	}
+}

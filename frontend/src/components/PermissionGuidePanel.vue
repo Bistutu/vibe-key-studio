@@ -30,6 +30,7 @@ const isAuthorized = computed(() => props.state.permissions.accessibility);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let spinTimer: ReturnType<typeof setTimeout> | null = null;
 
+// 停止权限状态自动轮询定时器
 function stopPolling() {
   if (pollTimer !== null) {
     clearInterval(pollTimer);
@@ -37,13 +38,16 @@ function stopPolling() {
   }
 }
 
+// 仅在未授权、面板可见且窗口前台可见时启停 1 秒轻量轮询
 function syncPolling() {
+  // Step 1: 判定当前是否满足自动检测条件
   const shouldPoll =
     props.active &&
     !props.state.permissions.accessibility &&
     typeof document !== "undefined" &&
     !document.hidden;
 
+  // Step 2: 按条件启动或立即销毁定时器，确保授权后零空转
   if (shouldPoll && pollTimer === null) {
     pollTimer = setInterval(() => {
       if (!document.hidden) {
@@ -55,10 +59,12 @@ function syncPolling() {
   }
 }
 
+// 响应页面可见性切换以同步启停权限检测
 function onVisibilityChange() {
   syncPolling();
 }
 
+// 手动触发一次权限重新检测并播放图标旋转反馈
 function onRecheck() {
   recheckSpinning.value = true;
   emit("refreshState");

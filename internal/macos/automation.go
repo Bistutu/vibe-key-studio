@@ -34,8 +34,9 @@ var blockedOpenURLSchemes = map[string]bool{
 	"x-man-page":  true,
 }
 
-// ValidateOpenURL ensures rawURL has a non-empty, non-blocked scheme safe to pass to `/usr/bin/open --`.
+// ValidateOpenURL 校验待传递给 `/usr/bin/open --` 的 URL 非空且不包含危险协议。
 func ValidateOpenURL(rawURL string) (string, error) {
+	// Step 1: 提取协议头并拦截本地文件、终端、脚本及远程桌面等高危协议。
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return "", errors.New("empty URL")
@@ -58,9 +59,8 @@ var (
 	headlessMode         atomic.Bool
 	mainThreadDispatchMu sync.RWMutex
 	mainThreadDispatchFn func(func())
-	// testIsMainThreadMode overrides isMainThread() in unit tests so Go scheduler
-	// placement on OS thread 0 cannot flake main-thread dispatcher tests:
-	// 0 = real NSThread.isMainThread (default), 1 = force non-main, 2 = force main.
+	// testIsMainThreadMode 在单元测试中覆写 isMainThread()，防止 Go 调度器落到 OS 线程 0 引发抖动：
+	// 0 = 真实 NSThread.isMainThread（默认），1 = 强制非主线程，2 = 强制主线程。
 	testIsMainThreadMode atomic.Int32
 
 	watchedCLIMu     sync.RWMutex
@@ -68,11 +68,9 @@ var (
 	watchedCLINames  []string
 )
 
-// SetWatchedCLIProcesses restricts RunningApps CLI process enumeration to only the given
-// process names (case-insensitive, e.g. []string{"claude", "opencode"}).
-// Passing an empty non-nil slice disables CLI scanning completely (0 syscalls).
-// Passing nil clears the filter and restores full CLI process enumeration.
+// SetWatchedCLIProcesses 限制 RunningApps 仅扫描指定的 CLI 进程名（空非 nil 切片表示跳过扫描，nil 恢复全量扫描）。
 func SetWatchedCLIProcesses(names []string) {
+	// Step 1: 在写锁下更新过滤模式与去重小写后的关注进程名切片。
 	watchedCLIMu.Lock()
 	defer watchedCLIMu.Unlock()
 	if names == nil {
@@ -94,6 +92,7 @@ func SetWatchedCLIProcesses(names []string) {
 	watchedCLINames = out
 }
 
+// getWatchedCLIProcesses 读取当前是否开启 CLI 进程白名单过滤及其目标名称切片。
 func getWatchedCLIProcesses() (filtered bool, names []string) {
 	watchedCLIMu.RLock()
 	filtered = watchedCLIActive
@@ -102,25 +101,24 @@ func getWatchedCLIProcesses() (filtered bool, names []string) {
 	return filtered, names
 }
 
-// SetHeadlessMode disables AppKit NSWorkspace caching (which requires a running main NSRunLoop)
-// so headless CLI daemons (--headless-bridge, cmd/real-check) always observe fresh frontmost/running apps.
+// SetHeadlessMode 控制是否禁用 AppKit NSWorkspace 运行循环缓存（供无头 CLI 与桥接模式使用）。
 func SetHeadlessMode(headless bool) {
 	headlessMode.Store(headless)
 }
 
-// IsHeadlessMode reports whether headless mode is enabled.
+// IsHeadlessMode 返回当前是否处于无头运行模式。
 func IsHeadlessMode() bool {
 	return headlessMode.Load()
 }
 
-// SetMainThreadDispatcher registers an optional synchronous main-thread marshal hook
-// (used in AppKit GUI mode to satisfy Carbon HIToolbox TIS main-thread requirements).
+// SetMainThreadDispatcher 注册可选的 AppKit 主线程同步派发器（满足 Carbon TIS 与 NSWorkspace 注册线程要求）。
 func SetMainThreadDispatcher(fn func(func())) {
 	mainThreadDispatchMu.Lock()
 	mainThreadDispatchFn = fn
 	mainThreadDispatchMu.Unlock()
 }
 
+// getMainThreadDispatcher 在读锁下获取当前注册的主线程派发器。
 func getMainThreadDispatcher() func(func()) {
 	mainThreadDispatchMu.RLock()
 	defer mainThreadDispatchMu.RUnlock()
@@ -167,8 +165,9 @@ type RunningSnapshot struct {
 	ProcessNames map[string]bool // lowercase process name -> running
 }
 
-// HasMatch reports whether any bundleID or processName is present in the snapshot.
+// HasMatch 检查给定 Bundle ID 或进程名列表是否存在于当前运行快照中。
 func (s RunningSnapshot) HasMatch(bundleIDs []string, processNames []string) bool {
+	// Step 1: 依次在 BundleID 映射与进程名集合中执行大小写不敏感匹配。
 	for _, b := range bundleIDs {
 		if lb := strings.ToLower(strings.TrimSpace(b)); lb != "" {
 			if _, ok := s.BundleIDs[lb]; ok {
@@ -189,7 +188,7 @@ func (s RunningSnapshot) HasMatch(bundleIDs []string, processNames []string) boo
 // FocusInputResult reports how FocusInputBox focused (or fell back from focusing) the chat composer.
 type FocusInputResult struct {
 	Focused bool   `json:"focused"`
-	Method  string `json:"method"` // "already_focused" | "shortcut" | "ax_focused" | "ax_click" | "terminal" | "fallback"
+	Method  string `json:"method"` // "already_focused" | "shortcut" | "ax_focused" | "ax_cached" | "ax_click" | "terminal" | "fallback"
 	Detail  string `json:"detail,omitempty"`
 }
 
@@ -271,10 +270,9 @@ var modifierFlags = map[string]uint64{
 	"fn":          FlagSecondaryFn,
 }
 
-// implicitKeyFlags returns the hardware-matching CGEventFlags macOS attaches to arrow,
-// navigation, and function keys so Electron/AppKit shortcut matchers recognize them reliably.
+// implicitKeyFlags 返回 macOS 硬件键盘为方向键、导航键及功能键附加的隐式修饰位，提升 Electron/AppKit 识别率。
 func implicitKeyFlags(keyName string, keyCode uint16) uint64 {
-	// Arrow keys (left=0x7B, right=0x7C, down=0x7D, up=0x7E) carry NumericPad + SecondaryFn on macOS.
+	// Step 1: 方向键附加 NumericPad+SecondaryFn，导航键与 F1..F20 附加 SecondaryFn。
 	if keyCode >= 0x7B && keyCode <= 0x7E {
 		return FlagNumericPad | FlagSecondaryFn
 	}
@@ -308,47 +306,19 @@ var keyCodes = map[string]uint16{
 	";": 0x29, "\\": 0x2A, ",": 0x2B, "/": 0x2C, ".": 0x2F, "`": 0x32,
 
 	// Control & Navigation
-	"return":        0x24,
-	"tab":           0x30,
-	"space":         0x31,
-	"backspace":     0x33,
-	"escape":        0x35,
-	"capslock":      0x39,
-	"fn":            0x3F,
-	"home":          0x73,
-	"pageup":        0x74,
-	"forwarddelete": 0x75,
-	"end":           0x77,
-	"pagedown":      0x79,
-	"left":          0x7B,
-	"right":         0x7C,
-	"down":          0x7D,
-	"up":            0x7E,
+	"return": 0x24, "tab": 0x30, "space": 0x31, "backspace": 0x33,
+	"escape": 0x35, "capslock": 0x39, "fn": 0x3F,
+	"home": 0x73, "pageup": 0x74, "forwarddelete": 0x75,
+	"end": 0x77, "pagedown": 0x79,
+	"left": 0x7B, "right": 0x7C, "down": 0x7D, "up": 0x7E,
 
 	// Function keys (F1-F20)
-	"f1":  0x7A,
-	"f2":  0x78,
-	"f3":  0x63,
-	"f4":  0x76,
-	"f5":  0x60,
-	"f6":  0x61,
-	"f7":  0x62,
-	"f8":  0x64,
-	"f9":  0x65,
-	"f10": 0x6D,
-	"f11": 0x67,
-	"f12": 0x6F,
-	"f13": 0x69,
-	"f14": 0x6B,
-	"f15": 0x71,
-	"f16": 0x6A,
-	"f17": 0x40,
-	"f18": 0x4F,
-	"f19": 0x50,
-	"f20": 0x5A,
+	"f1": 0x7A, "f2": 0x78, "f3": 0x63, "f4": 0x76, "f5": 0x60,
+	"f6": 0x61, "f7": 0x62, "f8": 0x64, "f9": 0x65, "f10": 0x6D,
+	"f11": 0x67, "f12": 0x6F, "f13": 0x69, "f14": 0x6B, "f15": 0x71,
+	"f16": 0x6A, "f17": 0x40, "f18": 0x4F, "f19": 0x50, "f20": 0x5A,
 }
 
-// Known terminal macOS bundle IDs where activating the window already focuses the CLI prompt.
 var terminalBundleIDs = map[string]bool{
 	"com.googlecode.iterm2":  true,
 	"com.apple.terminal":     true,
@@ -363,13 +333,42 @@ var terminalBundleIDs = map[string]bool{
 	"co.zeit.hyper":          true,
 }
 
-// IsTerminalBundleID reports whether bundleID belongs to a known macOS terminal emulator.
+var keyNameAliases = map[string]string{
+	"command": "cmd", "meta": "cmd", "super": "cmd", "⌘": "cmd",
+	"left_command": "left_cmd", "lcmd": "left_cmd", "lcommand": "left_cmd",
+	"right_command": "right_cmd", "rcmd": "right_cmd", "rcommand": "right_cmd",
+	"control": "ctrl", "ctl": "ctrl", "⌃": "ctrl",
+	"left_control": "left_ctrl", "lctrl": "left_ctrl", "lcontrol": "left_ctrl",
+	"right_control": "right_ctrl", "rctrl": "right_ctrl", "rcontrol": "right_ctrl",
+	"option": "opt", "alt": "opt", "⌥": "opt",
+	"left_option": "left_opt", "left_alt": "left_opt", "lopt": "left_opt", "lalt": "left_opt",
+	"right_option": "right_opt", "right_alt": "right_opt", "ropt": "right_opt", "ralt": "right_opt", "右option": "right_opt",
+	"⇧": "shift", "lshift": "left_shift", "rshift": "right_shift",
+	"globe": "fn",
+	"enter": "return", "cr": "return", "↩": "return", "⏎": "return",
+	"esc": "escape", "⎋": "escape",
+	"⇥": "tab", "spacebar": "space",
+	"delete": "backspace", "del": "backspace", "bksp": "backspace", "⌫": "backspace",
+	"fwddelete": "forwarddelete", "⌦": "forwarddelete",
+	"caps": "capslock", "caps_lock": "capslock", "⇪": "capslock",
+	"arrowup": "up", "↑": "up", "arrowdown": "down", "↓": "down",
+	"arrowleft": "left", "←": "left", "arrowright": "right", "→": "right",
+	"page_up": "pageup", "pgup": "pageup", "page_down": "pagedown", "pgdn": "pagedown",
+	"period": ".", "dot": ".", "comma": ",", "slash": "/", "backslash": "\\",
+	"backtick": "`", "grave": "`", "minus": "-", "dash": "-",
+	"equal": "=", "equals": "=", "plus": "=",
+	"lbracket": "[", "bracketleft": "[", "rbracket": "]", "bracketright": "]",
+	"semicolon": ";", "quote": "'", "apostrophe": "'",
+}
+
+// IsTerminalBundleID 判断给定 Bundle ID 是否属于常见 macOS 终端模拟器。
 func IsTerminalBundleID(bundleID string) bool {
 	return terminalBundleIDs[strings.ToLower(strings.TrimSpace(bundleID))]
 }
 
-// NormalizeKeyName canonicalizes modifier and key aliases (e.g. "⌘" -> "cmd", "right_option" -> "right_opt").
+// NormalizeKeyName 将修饰键与按键别名（如 "⌘"、"right_option"、"↑"）规范化为统一键名。
 func NormalizeKeyName(raw string) string {
+	// Step 1: 单独处理字面空格与正负号，避免被 TrimSpace 或分隔符替换破坏。
 	if raw == " " {
 		return "space"
 	}
@@ -377,98 +376,26 @@ func NormalizeKeyName(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	// Preserve literal punctuation keys before replacing "-" with "_".
 	switch trimmed {
 	case "-":
 		return "-"
 	case "+":
 		return "="
 	}
+
+	// Step 2: 统一转为下划线小写并查静态别名表。
 	k := strings.ToLower(trimmed)
 	k = strings.ReplaceAll(k, "-", "_")
 	k = strings.ReplaceAll(k, " ", "_")
-	switch k {
-	case "command", "meta", "super", "⌘":
-		return "cmd"
-	case "left_command", "lcmd", "lcommand":
-		return "left_cmd"
-	case "right_command", "rcmd", "rcommand":
-		return "right_cmd"
-	case "control", "ctl", "⌃":
-		return "ctrl"
-	case "left_control", "lctrl", "lcontrol":
-		return "left_ctrl"
-	case "right_control", "rctrl", "rcontrol":
-		return "right_ctrl"
-	case "option", "alt", "⌥":
-		return "opt"
-	case "left_option", "left_alt", "lopt", "lalt":
-		return "left_opt"
-	case "right_option", "right_alt", "ropt", "ralt", "右option":
-		return "right_opt"
-	case "⇧":
-		return "shift"
-	case "lshift":
-		return "left_shift"
-	case "rshift":
-		return "right_shift"
-	case "globe":
-		return "fn"
-	case "enter", "cr", "↩", "⏎":
-		return "return"
-	case "esc", "⎋":
-		return "escape"
-	case "⇥":
-		return "tab"
-	case "spacebar":
-		return "space"
-	case "delete", "del", "bksp", "⌫":
-		return "backspace"
-	case "fwddelete", "⌦":
-		return "forwarddelete"
-	case "caps", "caps_lock", "⇪":
-		return "capslock"
-	case "arrowup", "↑":
-		return "up"
-	case "arrowdown", "↓":
-		return "down"
-	case "arrowleft", "←":
-		return "left"
-	case "arrowright", "→":
-		return "right"
-	case "page_up", "pgup":
-		return "pageup"
-	case "page_down", "pgdn":
-		return "pagedown"
-	case "period", "dot":
-		return "."
-	case "comma":
-		return ","
-	case "slash":
-		return "/"
-	case "backslash":
-		return "\\"
-	case "backtick", "grave":
-		return "`"
-	case "minus", "dash":
-		return "-"
-	case "equal", "equals", "plus":
-		return "="
-	case "lbracket", "bracketleft":
-		return "["
-	case "rbracket", "bracketright":
-		return "]"
-	case "semicolon":
-		return ";"
-	case "quote", "apostrophe":
-		return "'"
-	default:
-		return k
+	if canonical, ok := keyNameAliases[k]; ok {
+		return canonical
 	}
+	return k
 }
 
-// expandKeyTokens splits combined strings like "cmd+shift+p", "cmd++", "cmd + -", and "cmd+ " cleanly.
+// expandKeyTokens 将 "cmd+shift+p"、"cmd++"、"cmd + -" 与 "cmd+ " 等组合写法拆分为规范按键序列。
 func expandKeyTokens(keys []string) []string {
+	// Step 1: 逐个拆分输入串，妥善保留末尾字面加号（cmd++）与末尾空格（cmd+ ）。
 	var out []string
 	for _, token := range keys {
 		if token == " " {
@@ -484,7 +411,6 @@ func expandKeyTokens(keys []string) []string {
 			continue
 		}
 		if strings.Contains(token, "+") {
-			// Handle trailing literal "+" (e.g. "cmd++" or "cmd + +") and trailing space ("cmd+ ").
 			hasTrailingPlus := strings.HasSuffix(trimmed, "++") || strings.HasSuffix(trimmed, "+ +")
 			hasTrailingSpace := !hasTrailingPlus && strings.HasSuffix(token, "+ ")
 			work := token
@@ -493,9 +419,7 @@ func expandKeyTokens(keys []string) []string {
 			} else if hasTrailingSpace {
 				work = strings.TrimSuffix(token, " ")
 			}
-
-			parts := strings.Split(work, "+")
-			for _, p := range parts {
+			for _, p := range strings.Split(work, "+") {
 				if np := NormalizeKeyName(p); np != "" {
 					out = append(out, np)
 				}
@@ -514,9 +438,9 @@ func expandKeyTokens(keys []string) []string {
 	return out
 }
 
-// ParseHoldKey parses a Push-to-Talk trigger key spec (solo modifier like ["right_opt"] or
-// a standard key/combo like ["ctrl", "opt", "space"] / ["f18"]). Double-tap specs are rejected.
+// ParseHoldKey 解析 Push-to-Talk 按住触发键（独立修饰键或常规组合键），拒绝不支持长按的双击配置。
 func ParseHoldKey(keys []string) (HoldSpec, error) {
+	// Step 1: 展开键位并优先匹配独立修饰键（如 right_opt）。
 	tokens := expandKeyTokens(keys)
 	if len(tokens) == 0 {
 		return HoldSpec{}, fmt.Errorf("%w: empty hold key list", ErrInvalidShortcut)
@@ -531,6 +455,8 @@ func ParseHoldKey(keys []string) (HoldSpec, error) {
 			}, nil
 		}
 	}
+
+	// Step 2: 拦截双击写法并复用 ParseShortcut 解析常规组合键。
 	if len(tokens) == 2 && tokens[0] == tokens[1] {
 		return HoldSpec{}, fmt.Errorf("%w: double-tap %v is not a holdable PTT key", ErrInvalidShortcut, keys)
 	}
@@ -549,50 +475,40 @@ func ParseHoldKey(keys []string) (HoldSpec, error) {
 	}, nil
 }
 
-// ParseShortcut converts key names (e.g. ["cmd", "shift", "o"] or ["fn", "fn"]) into a macOS Shortcut.
+// ParseShortcut 将按键名序列解析为带虚拟键码、设备修饰位与隐式键位的 macOS Shortcut。
 func ParseShortcut(keys []string) (Shortcut, error) {
+	// Step 1: 展开按键词元并优先识别双击修饰键或双击常规键（如 ["fn","fn"]）。
 	tokens := expandKeyTokens(keys)
 	if len(tokens) == 0 {
 		return Shortcut{}, fmt.Errorf("%w: empty key list", ErrInvalidShortcut)
 	}
-
-	// Special double-tap detection (e.g. ["fn", "fn"], ["escape", "escape"], ["opt", "opt"]).
 	if len(tokens) == 2 && tokens[0] == tokens[1] {
 		tok := tokens[0]
 		if mod, ok := soloModifiers[tok]; ok {
 			return Shortcut{
-				KeyCode:        mod.keyCode,
-				Flags:          mod.flags,
-				IsDoubleTap:    true,
-				IsSoloModifier: true,
-				KeyName:        tok,
+				KeyCode: mod.keyCode, Flags: mod.flags,
+				IsDoubleTap: true, IsSoloModifier: true, KeyName: tok,
 			}, nil
 		}
 		if code, ok := keyCodes[tok]; ok {
 			return Shortcut{
-				KeyCode:     code,
-				Flags:       modifierFlags[tok] | implicitKeyFlags(tok, code),
-				IsDoubleTap: true,
-				KeyName:     tok,
+				KeyCode: code, Flags: modifierFlags[tok] | implicitKeyFlags(tok, code),
+				IsDoubleTap: true, KeyName: tok,
 			}, nil
 		}
 	}
 
+	// Step 2: 累积修饰位并校验存在唯一主按键。
 	var flags uint64
 	var mods []string
 	var mainKey string
 	seenMod := make(map[string]bool)
-
 	for i, tok := range tokens {
-		isLast := i == len(tokens)-1
 		if mask, isMod := modifierFlags[tok]; isMod {
-			// Allow "fn" as the sole/final key if no other non-modifier key exists.
-			if isLast && mainKey == "" && tok == "fn" {
+			if i == len(tokens)-1 && mainKey == "" && tok == "fn" {
 				return Shortcut{
-					KeyCode:        soloModifiers["fn"].keyCode,
-					Flags:          FlagSecondaryFn,
-					IsSoloModifier: true,
-					KeyName:        "fn",
+					KeyCode: soloModifiers["fn"].keyCode, Flags: FlagSecondaryFn,
+					IsSoloModifier: true, KeyName: "fn",
 				}, nil
 			}
 			if !seenMod[tok] {
@@ -608,19 +524,17 @@ func ParseShortcut(keys []string) (Shortcut, error) {
 		mainKey = tok
 	}
 
+	// Step 3: 查找主按键虚拟键码并叠加方向/导航/功能键的隐式修饰位。
 	if mainKey == "" {
 		return Shortcut{}, fmt.Errorf("%w: no primary key in %v", ErrInvalidShortcut, keys)
 	}
-
 	code, ok := keyCodes[mainKey]
 	if !ok {
 		return Shortcut{}, fmt.Errorf("%w: unknown key %q", ErrInvalidShortcut, mainKey)
 	}
-	flags |= implicitKeyFlags(mainKey, code)
-
 	return Shortcut{
 		KeyCode:   code,
-		Flags:     flags,
+		Flags:     flags | implicitKeyFlags(mainKey, code),
 		KeyName:   mainKey,
 		Modifiers: mods,
 	}, nil
@@ -639,8 +553,9 @@ var (
 	reLSAppPID    = regexp.MustCompile(`\bpid\s*=\s*(\d+)`)
 )
 
-// ParseLSAppInfo parses the output of `lsappinfo info -only bundleid,name,pid <asn>`.
+// ParseLSAppInfo 解析 `lsappinfo info -only bundleid,name,pid` 命令输出为 FrontmostApp 结构。
 func ParseLSAppInfo(raw string) FrontmostApp {
+	// Step 1: 使用正则依次提取应用名、Bundle ID 与整型 PID。
 	var app FrontmostApp
 	if m := reLSAppName.FindStringSubmatch(raw); len(m) > 1 {
 		app.Name = m[1]
@@ -656,8 +571,9 @@ func ParseLSAppInfo(raw string) FrontmostApp {
 	return app
 }
 
-// MatchLSAppList checks whether any bundleID or app/process name appears in `lsappinfo list` output.
+// MatchLSAppList 判断 `lsappinfo list` 原始文本中是否包含目标 Bundle ID 或应用名。
 func MatchLSAppList(raw string, bundleIDs []string, processNames []string) bool {
+	// Step 1: 构建大小写不敏感的目标集合。
 	if raw == "" {
 		return false
 	}
@@ -674,6 +590,7 @@ func MatchLSAppList(raw string, bundleIDs []string, processNames []string) bool 
 		}
 	}
 
+	// Step 2: 扫描 lsappinfo 文本，命中任意 Bundle ID 或应用名即返回 true。
 	for _, m := range reLSAppBundle.FindAllStringSubmatch(raw, -1) {
 		if len(m) > 1 && wantBundles[strings.ToLower(m[1])] {
 			return true
@@ -707,8 +624,9 @@ type MockExecutor struct {
 	Calls             []RecordedCall
 }
 
-// NewMockExecutor creates a MockExecutor with Accessibility and InputMonitoring enabled by default.
+// NewMockExecutor 创建默认已授予辅助功能与输入监控权限的线程安全测试替身。
 func NewMockExecutor() *MockExecutor {
+	// Step 1: 初始化默认权限、运行应用映射与豆包示例输入源。
 	return &MockExecutor{
 		Permissions: PermissionStatus{
 			Accessibility:   true,
@@ -724,7 +642,9 @@ func NewMockExecutor() *MockExecutor {
 	}
 }
 
+// record 在互斥锁保护下追加方法调用记录，并在配置了注入错误时返回对应错误。
 func (m *MockExecutor) record(method string, args ...any) error {
+	// Step 1: 记录调用轨迹并返回预设的模拟错误（若有）。
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Calls = append(m.Calls, RecordedCall{Method: method, Args: args})
@@ -736,7 +656,7 @@ func (m *MockExecutor) record(method string, args ...any) error {
 	return nil
 }
 
-// RecordedCalls returns a snapshot copy of all recorded calls.
+// RecordedCalls 返回已记录调用列表的快照拷贝。
 func (m *MockExecutor) RecordedCalls() []RecordedCall {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -745,13 +665,14 @@ func (m *MockExecutor) RecordedCalls() []RecordedCall {
 	return cp
 }
 
-// ResetCalls clears recorded calls.
+// ResetCalls 清空测试替身已记录的全部方法调用。
 func (m *MockExecutor) ResetCalls() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Calls = nil
 }
 
+// CheckPermissions 返回模拟的权限状态并记录本次调用。
 func (m *MockExecutor) CheckPermissions() PermissionStatus {
 	_ = m.record("CheckPermissions")
 	m.mu.Lock()
@@ -759,21 +680,24 @@ func (m *MockExecutor) CheckPermissions() PermissionStatus {
 	return m.Permissions
 }
 
+// RequestAccessibility 记录请求辅助功能权限的模拟调用。
 func (m *MockExecutor) RequestAccessibility() error {
 	return m.record("RequestAccessibility")
 }
 
+// OpenSystemSettings 记录打开系统设置面板的模拟调用。
 func (m *MockExecutor) OpenSystemSettings(pane string) error {
 	return m.record("OpenSystemSettings", pane)
 }
 
-// SetFrontmost updates MockExecutor.Frontmost safely under m.mu for concurrent/-race tests.
+// SetFrontmost 在互斥锁下更新模拟前景应用，供并发与 -race 测试安全调用。
 func (m *MockExecutor) SetFrontmost(app FrontmostApp) {
 	m.mu.Lock()
 	m.Frontmost = app
 	m.mu.Unlock()
 }
 
+// FrontmostApp 返回当前模拟前景应用信息。
 func (m *MockExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
 	if err := m.record("FrontmostApp"); err != nil {
 		return FrontmostApp{}, err
@@ -783,7 +707,9 @@ func (m *MockExecutor) FrontmostApp(_ context.Context) (FrontmostApp, error) {
 	return m.Frontmost, nil
 }
 
+// RunningApps 根据 m.Running 构造包含 BundleIDs 与 ProcessNames 的模拟运行快照。
 func (m *MockExecutor) RunningApps(_ context.Context) (RunningSnapshot, error) {
+	// Step 1: 记录调用并在持锁状态下将模拟运行表拆分为 BundleID 与进程名。
 	if err := m.record("RunningApps"); err != nil {
 		return RunningSnapshot{}, err
 	}
@@ -812,7 +738,9 @@ func (m *MockExecutor) RunningApps(_ context.Context) (RunningSnapshot, error) {
 	return snap, nil
 }
 
+// IsAppRunning 检查模拟运行表中是否命中任意给定 Bundle ID 或进程名。
 func (m *MockExecutor) IsAppRunning(_ context.Context, bundleIDs []string, processNames []string) (bool, error) {
+	// Step 1: 记录调用并检查 Bundle ID 与进程名是否在 m.Running 中为真。
 	if err := m.record("IsAppRunning", bundleIDs, processNames); err != nil {
 		return false, err
 	}
@@ -831,15 +759,19 @@ func (m *MockExecutor) IsAppRunning(_ context.Context, bundleIDs []string, proce
 	return false, nil
 }
 
+// ActivateApp 记录激活应用的模拟调用。
 func (m *MockExecutor) ActivateApp(_ context.Context, bundleID string, appName string) error {
 	return m.record("ActivateApp", bundleID, appName)
 }
 
+// HideApp 记录隐藏应用的模拟调用。
 func (m *MockExecutor) HideApp(_ context.Context, bundleID string, appName string) error {
 	return m.record("HideApp", bundleID, appName)
 }
 
+// SendShortcut 校验快捷键语法、记录调用并在缺少模拟辅助功能权限时返回错误。
 func (m *MockExecutor) SendShortcut(_ context.Context, keys []string) error {
+	// Step 1: 先校验快捷键合法性，再记录调用并检查模拟权限。
 	if _, err := ParseShortcut(keys); err != nil {
 		return err
 	}
@@ -855,7 +787,9 @@ func (m *MockExecutor) SendShortcut(_ context.Context, keys []string) error {
 	return nil
 }
 
+// SendScroll 记录滚轮事件并在缺少模拟辅助功能权限时返回错误。
 func (m *MockExecutor) SendScroll(_ context.Context, deltaY int) error {
+	// Step 1: 读取模拟权限、记录调用并返回权限校验结果。
 	m.mu.Lock()
 	hasAX := m.Permissions.Accessibility
 	m.mu.Unlock()
@@ -868,6 +802,7 @@ func (m *MockExecutor) SendScroll(_ context.Context, deltaY int) error {
 	return nil
 }
 
+// RunAppleScript 记录脚本执行并返回预设的模拟输出。
 func (m *MockExecutor) RunAppleScript(_ context.Context, script string) (string, error) {
 	if err := m.record("RunAppleScript", script); err != nil {
 		return "", err
@@ -877,7 +812,9 @@ func (m *MockExecutor) RunAppleScript(_ context.Context, script string) (string,
 	return m.AppleScriptResult, nil
 }
 
+// TriggerDictation 记录触发系统听写并在缺少模拟辅助功能权限时返回错误。
 func (m *MockExecutor) TriggerDictation(_ context.Context) error {
+	// Step 1: 读取模拟权限并记录调用结果。
 	m.mu.Lock()
 	hasAX := m.Permissions.Accessibility
 	m.mu.Unlock()
@@ -890,11 +827,14 @@ func (m *MockExecutor) TriggerDictation(_ context.Context) error {
 	return nil
 }
 
+// OpenURL 记录打开链接的模拟调用。
 func (m *MockExecutor) OpenURL(_ context.Context, rawURL string) error {
 	return m.record("OpenURL", rawURL)
 }
 
+// HoldKeyDown 校验按住触发键语法、记录调用并校验模拟辅助功能权限。
 func (m *MockExecutor) HoldKeyDown(_ context.Context, keys []string) error {
+	// Step 1: 校验触发键规格后记录按下事件并检查模拟权限。
 	if _, err := ParseHoldKey(keys); err != nil {
 		return err
 	}
@@ -910,7 +850,9 @@ func (m *MockExecutor) HoldKeyDown(_ context.Context, keys []string) error {
 	return nil
 }
 
+// HoldKeyUp 校验按住触发键语法、记录释放调用并校验模拟辅助功能权限。
 func (m *MockExecutor) HoldKeyUp(_ context.Context, keys []string) error {
+	// Step 1: 校验触发键规格后记录抬起事件并检查模拟权限。
 	if _, err := ParseHoldKey(keys); err != nil {
 		return err
 	}
@@ -926,7 +868,9 @@ func (m *MockExecutor) HoldKeyUp(_ context.Context, keys []string) error {
 	return nil
 }
 
+// FocusInputBox 模拟三层输入框聚焦行为（无权限降级、自定义结果、终端、快捷键或 AX 聚焦）。
 func (m *MockExecutor) FocusInputBox(_ context.Context, bundleID string, fallbackShortcut []string) (FocusInputResult, error) {
+	// Step 1: 记录调用并读取当前模拟权限与自定义聚焦配置。
 	if err := m.record("FocusInputBox", bundleID, append([]string(nil), fallbackShortcut...)); err != nil {
 		return FocusInputResult{Focused: false, Method: "fallback", Detail: err.Error()}, err
 	}
@@ -936,12 +880,9 @@ func (m *MockExecutor) FocusInputBox(_ context.Context, bundleID string, fallbac
 	customRes := m.FocusResult
 	m.mu.Unlock()
 
+	// Step 2: 按权限、自定义结果、终端、快捷键及默认 AX 顺序返回聚焦结果。
 	if !hasAX {
-		return FocusInputResult{
-			Focused: false,
-			Method:  "fallback",
-			Detail:  "accessibility permission required",
-		}, nil
+		return FocusInputResult{Focused: false, Method: "fallback", Detail: "accessibility permission required"}, nil
 	}
 	if customSet {
 		return customRes, nil
@@ -955,6 +896,7 @@ func (m *MockExecutor) FocusInputBox(_ context.Context, bundleID string, fallbac
 	return FocusInputResult{Focused: true, Method: "ax_focused", Detail: bundleID}, nil
 }
 
+// SelectInputSource 校验输入源 ID 非空并记录模拟切换调用。
 func (m *MockExecutor) SelectInputSource(_ context.Context, sourceID string) error {
 	if strings.TrimSpace(sourceID) == "" {
 		return ErrInputSourceNotFound
@@ -962,6 +904,7 @@ func (m *MockExecutor) SelectInputSource(_ context.Context, sourceID string) err
 	return m.record("SelectInputSource", sourceID)
 }
 
+// ListInputSourceIDs 返回模拟已启用输入源 ID 列表的拷贝。
 func (m *MockExecutor) ListInputSourceIDs() []string {
 	_ = m.record("ListInputSourceIDs")
 	m.mu.Lock()

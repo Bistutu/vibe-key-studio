@@ -89,7 +89,9 @@ const groupedOptions = computed<OptionGroup[]>(() => {
   return groups;
 });
 
+// 根据触发按钮在视口中的位置自动计算向下或向上弹出的菜单定位样式
 function updatePosition() {
+  // Step 1: 计算触发器下方与上方可用空间以决定展开方向
   const el = triggerRef.value;
   if (!el) return;
   const rect = el.getBoundingClientRect();
@@ -100,6 +102,7 @@ function updatePosition() {
   const minWidth = Math.max(rect.width, 152);
   const left = Math.min(rect.left, window.innerWidth - minWidth - 8);
 
+  // Step 2: 写入固定定位坐标与最大高度约束
   if (openAbove) {
     menuStyle.value = {
       position: "fixed",
@@ -121,16 +124,21 @@ function updatePosition() {
   }
 }
 
+// 打开弹出菜单并高亮定位到当前选中项
 async function openMenu() {
+  // Step 1: 设定展开态与初始高亮索引并计算浮层位置
   if (props.disabled) return;
   open.value = true;
   const idx = props.options.findIndex((o) => o.value === props.modelValue);
   activeIndex.value = idx >= 0 ? idx : 0;
   updatePosition();
+
+  // Step 2: 等待 DOM 渲染后将当前高亮项滚入可视区
   await nextTick();
   scrollActiveIntoView();
 }
 
+// 关闭弹出菜单并按需恢复触发按钮键盘焦点
 function closeMenu(restoreFocus = false) {
   if (!open.value) return;
   open.value = false;
@@ -139,17 +147,20 @@ function closeMenu(restoreFocus = false) {
   }
 }
 
+// 切换弹出菜单展开与收起状态
 function toggleMenu() {
   if (open.value) closeMenu(true);
   else openMenu();
 }
 
+// 选中非禁用选项、向外派发新值并收起菜单
 function selectOption(opt: MacSelectOption) {
   if (opt.disabled) return;
   emit("update:modelValue", opt.value);
   closeMenu(true);
 }
 
+// 将当前键盘高亮项平滑滚动到下拉菜单可视区域内
 function scrollActiveIntoView() {
   const menu = menuRef.value;
   if (!menu || activeIndex.value < 0) return;
@@ -157,7 +168,9 @@ function scrollActiveIntoView() {
   item?.scrollIntoView({ block: "nearest" });
 }
 
+// 按指定步长循环移动键盘高亮索引并跳过禁用项
 function moveActive(delta: number) {
+  // Step 1: 循环遍历选项数组寻找下一个可用条目并滚动可见
   const len = props.options.length;
   if (len === 0) return;
   let next = activeIndex.value;
@@ -171,25 +184,37 @@ function moveActive(delta: number) {
   }
 }
 
+// 处理触发器上的方向键、Home/End、回车、空格、Escape 与 Tab 键盘无障碍交互
 function onTriggerKeydown(ev: KeyboardEvent) {
+  // Step 1: 处理上下方向键与首尾跳转键
   if (props.disabled) return;
   if (ev.key === "ArrowDown") {
     ev.preventDefault();
     if (!open.value) openMenu();
     else moveActive(1);
-  } else if (ev.key === "ArrowUp") {
+    return;
+  }
+  if (ev.key === "ArrowUp") {
     ev.preventDefault();
     if (!open.value) openMenu();
     else moveActive(-1);
-  } else if (ev.key === "Home" && open.value) {
+    return;
+  }
+  if (ev.key === "Home" && open.value) {
     ev.preventDefault();
     activeIndex.value = 0;
     scrollActiveIntoView();
-  } else if (ev.key === "End" && open.value) {
+    return;
+  }
+  if (ev.key === "End" && open.value) {
     ev.preventDefault();
     activeIndex.value = Math.max(0, props.options.length - 1);
     scrollActiveIntoView();
-  } else if (ev.key === "Enter" || ev.key === " ") {
+    return;
+  }
+
+  // Step 2: 处理确认选中、Escape 取消与 Tab 离焦关闭
+  if (ev.key === "Enter" || ev.key === " ") {
     ev.preventDefault();
     if (!open.value) {
       openMenu();
@@ -205,6 +230,7 @@ function onTriggerKeydown(ev: KeyboardEvent) {
   }
 }
 
+// 捕获阶段拦截文档 Escape 键，仅收起下拉框而不误关外层弹窗
 function onDocumentKeydown(ev: KeyboardEvent) {
   if (!open.value) return;
   if (ev.key === "Escape") {
@@ -214,6 +240,7 @@ function onDocumentKeydown(ev: KeyboardEvent) {
   }
 }
 
+// 点击触发器与菜单外部区域时自动收起下拉框
 function onDocumentPointerDown(ev: PointerEvent) {
   if (!open.value) return;
   const target = ev.target as Node | null;
@@ -222,11 +249,13 @@ function onDocumentPointerDown(ev: PointerEvent) {
   closeMenu(false);
 }
 
+// 窗口尺寸变化时实时更新浮层菜单锚点位置
 function onWindowResize() {
   if (!open.value) return;
   updatePosition();
 }
 
+// 祖先滚动容器滚动时自动收起浮层菜单，避免菜单脱锚飘浮
 function onAncestorScroll(ev: Event) {
   if (!open.value) return;
   if (ev.target && menuRef.value?.contains(ev.target as Node)) return;

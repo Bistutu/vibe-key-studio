@@ -25,6 +25,7 @@ const dialogRef = ref<HTMLDivElement | null>(null);
 const nameInputRef = ref<HTMLInputElement | null>(null);
 let previouslyFocused: HTMLElement | null = null;
 
+// 收集弹窗内当前可见且可聚焦的交互元素列表，用于键盘焦点陷阱
 function getFocusableElements(): HTMLElement[] {
   const root = dialogRef.value;
   if (!root) return [];
@@ -35,7 +36,9 @@ function getFocusableElements(): HTMLElement[] {
   );
 }
 
+// 处理弹窗打开时的 Escape 关闭与 Tab/Shift+Tab 循环焦点陷阱
 function onGlobalKeydown(ev: KeyboardEvent) {
+  // Step 1: 弹窗未打开或已被内部下拉框消费的事件直接放行
   if (!props.open) return;
   if (ev.defaultPrevented) return;
   if (ev.key === "Escape" && !props.saving) {
@@ -43,6 +46,8 @@ function onGlobalKeydown(ev: KeyboardEvent) {
     emit("close");
     return;
   }
+
+  // Step 2: 拦截 Tab 键将焦点严格循环锁定在弹窗内首尾元素之间
   if (ev.key === "Tab") {
     const focusables = getFocusableElements();
     if (focusables.length === 0) return;
@@ -107,6 +112,7 @@ const form = reactive({
   customActionValue: "",
 });
 
+// 将以 + 分隔的快捷键字符串拆分为规范小写数组
 function splitKeys(raw: string): string[] {
   return raw
     .split("+")
@@ -114,7 +120,9 @@ function splitKeys(raw: string): string[] {
     .filter(Boolean);
 }
 
+// 根据编辑态或新建态重置表单所有字段
 function resetFromProps() {
+  // Step 1: 编辑已有配置时回填全部字段与扩展动作
   if (props.editing) {
     form.id = props.editing.id;
     form.name = props.editing.name;
@@ -128,19 +136,21 @@ function resetFromProps() {
     const custom = props.editing.actions.custom;
     form.customActionType = custom?.type ?? "http";
     form.customActionValue = custom?.url ?? custom?.script ?? custom?.command ?? "";
-  } else {
-    form.id = "";
-    form.name = "";
-    form.bundleId = "";
-    form.processName = "";
-    form.accentColor = "#324e78";
-    form.voiceShortcut = "fn+fn";
-    form.sendShortcut = "return";
-    form.stopShortcut = "escape";
-    form.newChatShortcut = "cmd+n";
-    form.customActionType = "http";
-    form.customActionValue = "";
+    return;
   }
+
+  // Step 2: 新建配置时恢复出厂默认值
+  form.id = "";
+  form.name = "";
+  form.bundleId = "";
+  form.processName = "";
+  form.accentColor = "#324e78";
+  form.voiceShortcut = "fn+fn";
+  form.sendShortcut = "return";
+  form.stopShortcut = "escape";
+  form.newChatShortcut = "cmd+n";
+  form.customActionType = "http";
+  form.customActionValue = "";
 }
 
 watch(
@@ -159,6 +169,7 @@ watch(
   { immediate: true }
 );
 
+// 一键填充预设快速模板的标识与快捷键
 function applyStarter(starter: QuickStarter) {
   form.name = starter.name;
   form.bundleId = starter.bundleId;
@@ -168,7 +179,9 @@ function applyStarter(starter: QuickStarter) {
   form.newChatShortcut = starter.newChatShortcut;
 }
 
+// 非破坏性合并表单字段与既有动作映射后提交自定义应用配置
 function submit() {
+  // Step 1: 校验名称并基于既有动作非破坏性合并核心快捷键
   if (!form.name.trim()) return;
   const baseActions: CustomProfileInput["actions"] = props.editing
     ? JSON.parse(JSON.stringify(props.editing.actions ?? {}))
@@ -181,6 +194,8 @@ function submit() {
     stop: { ...(baseActions.stop ?? {}), type: "shortcut", keys: splitKeys(form.stopShortcut) },
     new_chat: { ...(baseActions.new_chat ?? {}), type: "shortcut", keys: splitKeys(form.newChatShortcut) },
   };
+
+  // Step 2: 合并可选扩展动作（HTTP / URL / AppleScript / CLI / 快捷键）
   const customVal = form.customActionValue.trim();
   if (customVal) {
     const prevCustom = baseActions.custom?.type === form.customActionType ? baseActions.custom : undefined;
@@ -202,6 +217,7 @@ function submit() {
     delete actions.custom;
   }
 
+  // Step 3: 保留其余 Bundle ID 与进程名并向上派发保存事件
   const extraBundleIds = props.editing ? props.editing.bundleIds.slice(1).filter(Boolean) : [];
   const bundleIds = form.bundleId.trim()
     ? [form.bundleId.trim(), ...extraBundleIds.filter((b) => b !== form.bundleId.trim())]

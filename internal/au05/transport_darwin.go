@@ -33,7 +33,7 @@ const (
 	kIOReturnNotPermitted    int32 = -536870174 // 0xe00002e2
 )
 
-// HIDDeviceInfo describes a discovered macOS IOKit HID interface (read-only diagnostics).
+// HIDDeviceInfo 描述 macOS IOKit 枚举到的 HID 接口元数据（只读诊断用）。
 type HIDDeviceInfo struct {
 	VendorID         uint16 `json:"vendorId"`
 	ProductID        uint16 `json:"productId"`
@@ -54,8 +54,7 @@ type darwinHIDAPI struct {
 	memcpy func(dst unsafe.Pointer, src uintptr, n uintptr) uintptr
 
 	// CoreFoundation
-	kCFRunLoopDefaultMode uintptr
-
+	kCFRunLoopDefaultMode     uintptr
 	cfStringCreateWithCString func(alloc uintptr, cStr *byte, encoding uint32) uintptr
 	cfStringGetCString        func(theString uintptr, buffer *byte, bufferSize int64, encoding uint32) bool
 	cfNumberGetValue          func(number uintptr, theType int64, valuePtr *int32) bool
@@ -67,13 +66,11 @@ type darwinHIDAPI struct {
 	cfRunLoopRunInMode        func(mode uintptr, seconds float64, returnAfterSourceHandled bool) int32
 	cfRunLoopStop             func(rl uintptr)
 
-	// IOKit Service enumeration (avoids IOHIDManagerOpen failing when Interface 2 is blocked)
-	ioServiceMatching            func(name *byte) uintptr
-	ioServiceGetMatchingServices func(mainPort uint32, matching uintptr, existing *uint32) int32
-	ioIteratorNext               func(iterator uint32) uint32
-	ioObjectRelease              func(object uint32) int32
-
-	// IOKit HIDDevice (granular per-interface open & runloop scheduling)
+	// IOKit 服务枚举与 HID 设备接口
+	ioServiceMatching                      func(name *byte) uintptr
+	ioServiceGetMatchingServices           func(mainPort uint32, matching uintptr, existing *uint32) int32
+	ioIteratorNext                         func(iterator uint32) uint32
+	ioObjectRelease                        func(object uint32) int32
 	ioHIDDeviceCreate                      func(alloc uintptr, service uint32) uintptr
 	ioHIDDeviceGetProperty                 func(dev, key uintptr) uintptr
 	ioHIDDeviceOpen                        func(dev uintptr, options uint32) int32
@@ -83,9 +80,8 @@ type darwinHIDAPI struct {
 	ioHIDDeviceRegisterRemovalCallback     func(dev, cb, ctx uintptr)
 	ioHIDDeviceRegisterInputReportCallback func(dev, report uintptr, reportLen int64, cb, ctx uintptr)
 	ioHIDDeviceSetReport                   func(dev uintptr, reportType uint32, reportID int64, report *byte, reportLen int64) int32
-
-	ioHIDCheckAccess   func(reqType uint32) uint32
-	ioHIDRequestAccess func(reqType uint32) bool
+	ioHIDCheckAccess                       func(reqType uint32) uint32
+	ioHIDRequestAccess                     func(reqType uint32) bool
 }
 
 var (
@@ -93,7 +89,9 @@ var (
 	hidAPI     *darwinHIDAPI
 )
 
+// getDarwinHIDAPI 懒加载并缓存 macOS libSystem、CoreFoundation 与 IOKit 动态库符号。
 func getDarwinHIDAPI() (*darwinHIDAPI, error) {
+	// Step 1: 通过 sync.Once 仅初始化一次所有系统框架句柄与函数指针。
 	hidAPIOnce.Do(func() {
 		api := &darwinHIDAPI{}
 		libc, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
@@ -118,198 +116,82 @@ func getDarwinHIDAPI() (*darwinHIDAPI, error) {
 		purego.RegisterLibFunc(&api.malloc, libc, "malloc")
 		purego.RegisterLibFunc(&api.free, libc, "free")
 		purego.RegisterLibFunc(&api.memcpy, libc, "memcpy")
-
-		symRunLoopMode, err := purego.Dlsym(cf, "kCFRunLoopDefaultMode")
-		if err != nil {
-			api.initErr = fmt.Errorf("dlsym kCFRunLoopDefaultMode: %w", err)
+		if err := registerCoreFoundationFuncs(api, cf); err != nil {
+			api.initErr = err
 			hidAPI = api
 			return
 		}
-		var rlMode uintptr
-		api.memcpy(unsafe.Pointer(&rlMode), symRunLoopMode, unsafe.Sizeof(rlMode))
-		api.kCFRunLoopDefaultMode = rlMode
-
-		purego.RegisterLibFunc(&api.cfStringCreateWithCString, cf, "CFStringCreateWithCString")
-		purego.RegisterLibFunc(&api.cfStringGetCString, cf, "CFStringGetCString")
-		purego.RegisterLibFunc(&api.cfNumberGetValue, cf, "CFNumberGetValue")
-		purego.RegisterLibFunc(&api.cfGetTypeID, cf, "CFGetTypeID")
-		purego.RegisterLibFunc(&api.cfStringGetTypeID, cf, "CFStringGetTypeID")
-		purego.RegisterLibFunc(&api.cfNumberGetTypeID, cf, "CFNumberGetTypeID")
-		purego.RegisterLibFunc(&api.cfRelease, cf, "CFRelease")
-		purego.RegisterLibFunc(&api.cfRunLoopGetCurrent, cf, "CFRunLoopGetCurrent")
-		purego.RegisterLibFunc(&api.cfRunLoopRunInMode, cf, "CFRunLoopRunInMode")
-		purego.RegisterLibFunc(&api.cfRunLoopStop, cf, "CFRunLoopStop")
-
-		purego.RegisterLibFunc(&api.ioServiceMatching, iokit, "IOServiceMatching")
-		purego.RegisterLibFunc(&api.ioServiceGetMatchingServices, iokit, "IOServiceGetMatchingServices")
-		purego.RegisterLibFunc(&api.ioIteratorNext, iokit, "IOIteratorNext")
-		purego.RegisterLibFunc(&api.ioObjectRelease, iokit, "IOObjectRelease")
-
-		purego.RegisterLibFunc(&api.ioHIDDeviceCreate, iokit, "IOHIDDeviceCreate")
-		purego.RegisterLibFunc(&api.ioHIDDeviceGetProperty, iokit, "IOHIDDeviceGetProperty")
-		purego.RegisterLibFunc(&api.ioHIDDeviceOpen, iokit, "IOHIDDeviceOpen")
-		purego.RegisterLibFunc(&api.ioHIDDeviceClose, iokit, "IOHIDDeviceClose")
-		purego.RegisterLibFunc(&api.ioHIDDeviceScheduleWithRunLoop, iokit, "IOHIDDeviceScheduleWithRunLoop")
-		purego.RegisterLibFunc(&api.ioHIDDeviceUnscheduleFromRunLoop, iokit, "IOHIDDeviceUnscheduleFromRunLoop")
-		purego.RegisterLibFunc(&api.ioHIDDeviceRegisterRemovalCallback, iokit, "IOHIDDeviceRegisterRemovalCallback")
-		purego.RegisterLibFunc(&api.ioHIDDeviceRegisterInputReportCallback, iokit, "IOHIDDeviceRegisterInputReportCallback")
-		purego.RegisterLibFunc(&api.ioHIDDeviceSetReport, iokit, "IOHIDDeviceSetReport")
-
-		if _, err := purego.Dlsym(iokit, "IOHIDCheckAccess"); err == nil {
-			purego.RegisterLibFunc(&api.ioHIDCheckAccess, iokit, "IOHIDCheckAccess")
-		}
-		if _, err := purego.Dlsym(iokit, "IOHIDRequestAccess"); err == nil {
-			purego.RegisterLibFunc(&api.ioHIDRequestAccess, iokit, "IOHIDRequestAccess")
-		}
-
+		registerIOKitFuncs(api, iokit)
 		hidAPI = api
 	})
 	return hidAPI, hidAPI.initErr
 }
 
-// CheckHIDAccess checks macOS Input Monitoring permission via IOHIDCheckAccess.
-func CheckHIDAccess() AccessStatus {
-	api, err := getDarwinHIDAPI()
-	if err != nil || api.ioHIDCheckAccess == nil {
-		return AccessStatus{Granted: false, Status: "unknown"}
-	}
-	switch api.ioHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
-	case kIOHIDAccessTypeGranted:
-		return AccessStatus{Granted: true, Status: "granted"}
-	case kIOHIDAccessTypeDenied:
-		return AccessStatus{Granted: false, Status: "denied"}
-	default:
-		return AccessStatus{Granted: false, Status: "unknown"}
-	}
-}
-
-// RequestHIDAccess prompts macOS Input Monitoring permission via IOHIDRequestAccess.
-func RequestHIDAccess() bool {
-	api, err := getDarwinHIDAPI()
-	if err != nil || api.ioHIDRequestAccess == nil {
-		return false
-	}
-	return api.ioHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-}
-
-func cfString(api *darwinHIDAPI, s string) uintptr {
-	b := append([]byte(s), 0)
-	return api.cfStringCreateWithCString(0, &b[0], kCFStringEncodingUTF8)
-}
-
-func getDeviceInt32Prop(api *darwinHIDAPI, dev uintptr, keyName string) (int32, bool) {
-	k := cfString(api, keyName)
-	if k == 0 {
-		return 0, false
-	}
-	defer api.cfRelease(k)
-	val := api.ioHIDDeviceGetProperty(dev, k)
-	if val == 0 || api.cfGetTypeID(val) != api.cfNumberGetTypeID() {
-		return 0, false
-	}
-	var out int32
-	if !api.cfNumberGetValue(val, kCFNumberSInt32Type, &out) {
-		return 0, false
-	}
-	return out, true
-}
-
-func getDeviceStringProp(api *darwinHIDAPI, dev uintptr, keyName string) string {
-	k := cfString(api, keyName)
-	if k == 0 {
-		return ""
-	}
-	defer api.cfRelease(k)
-	val := api.ioHIDDeviceGetProperty(dev, k)
-	if val == 0 || api.cfGetTypeID(val) != api.cfStringGetTypeID() {
-		return ""
-	}
-	buf := make([]byte, 256)
-	if !api.cfStringGetCString(val, &buf[0], int64(len(buf)), kCFStringEncodingUTF8) {
-		return ""
-	}
-	for i, c := range buf {
-		if c == 0 {
-			return string(buf[:i])
-		}
-	}
-	return string(buf)
-}
-
-// ListMatchingHIDDevices enumerates IOHIDDevice services matching filterVID (or all if 0)
-// without opening them — useful for read-only diagnostics in au05-probe.
-func ListMatchingHIDDevices(filterVID uint16) ([]HIDDeviceInfo, error) {
-	api, err := getDarwinHIDAPI()
+// registerCoreFoundationFuncs 注册 CoreFoundation 字符串、数值与 RunLoop 符号。
+func registerCoreFoundationFuncs(api *darwinHIDAPI, cf uintptr) error {
+	// Step 1: 解析 kCFRunLoopDefaultMode 全局符号并解引用得到实际 CFStringRef。
+	symRunLoopMode, err := purego.Dlsym(cf, "kCFRunLoopDefaultMode")
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("dlsym kCFRunLoopDefaultMode: %w", err)
 	}
-	className := append([]byte("IOHIDDevice"), 0)
-	matching := api.ioServiceMatching(&className[0])
-	if matching == 0 {
-		return nil, errors.New("IOServiceMatching(IOHIDDevice) returned nil")
-	}
-	var iter uint32
-	ret := api.ioServiceGetMatchingServices(0, matching, &iter)
-	if ret != kIOReturnSuccess {
-		if iter != 0 {
-			api.ioObjectRelease(iter)
-		}
-		return nil, fmt.Errorf("IOServiceGetMatchingServices failed: 0x%08x", uint32(ret))
-	}
-	if iter == 0 {
-		return nil, nil
-	}
-	defer api.ioObjectRelease(iter)
+	var rlMode uintptr
+	api.memcpy(unsafe.Pointer(&rlMode), symRunLoopMode, unsafe.Sizeof(rlMode))
+	api.kCFRunLoopDefaultMode = rlMode
 
-	var out []HIDDeviceInfo
-	for {
-		svc := api.ioIteratorNext(iter)
-		if svc == 0 {
-			break
-		}
-		dev := api.ioHIDDeviceCreate(0, svc)
-		api.ioObjectRelease(svc)
-		if dev == 0 {
-			continue
-		}
-		vid, _ := getDeviceInt32Prop(api, dev, "VendorID")
-		if filterVID == 0 || uint16(vid) == filterVID {
-			pid, _ := getDeviceInt32Prop(api, dev, "ProductID")
-			up, _ := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
-			u, _ := getDeviceInt32Prop(api, dev, "PrimaryUsage")
-			maxIn, _ := getDeviceInt32Prop(api, dev, "MaxInputReportSize")
-			maxOut, _ := getDeviceInt32Prop(api, dev, "MaxOutputReportSize")
-			out = append(out, HIDDeviceInfo{
-				VendorID:         uint16(vid),
-				ProductID:        uint16(pid),
-				PrimaryUsagePage: uint16(up),
-				PrimaryUsage:     uint16(u),
-				Product:          getDeviceStringProp(api, dev, "Product"),
-				Manufacturer:     getDeviceStringProp(api, dev, "Manufacturer"),
-				MaxInputReport:   maxIn,
-				MaxOutputReport:  maxOut,
-			})
-		}
-		api.cfRelease(dev)
-	}
-	return out, nil
+	// Step 2: 注册所有 CoreFoundation C API 包装器。
+	purego.RegisterLibFunc(&api.cfStringCreateWithCString, cf, "CFStringCreateWithCString")
+	purego.RegisterLibFunc(&api.cfStringGetCString, cf, "CFStringGetCString")
+	purego.RegisterLibFunc(&api.cfNumberGetValue, cf, "CFNumberGetValue")
+	purego.RegisterLibFunc(&api.cfGetTypeID, cf, "CFGetTypeID")
+	purego.RegisterLibFunc(&api.cfStringGetTypeID, cf, "CFStringGetTypeID")
+	purego.RegisterLibFunc(&api.cfNumberGetTypeID, cf, "CFNumberGetTypeID")
+	purego.RegisterLibFunc(&api.cfRelease, cf, "CFRelease")
+	purego.RegisterLibFunc(&api.cfRunLoopGetCurrent, cf, "CFRunLoopGetCurrent")
+	purego.RegisterLibFunc(&api.cfRunLoopRunInMode, cf, "CFRunLoopRunInMode")
+	purego.RegisterLibFunc(&api.cfRunLoopStop, cf, "CFRunLoopStop")
+	return nil
 }
 
-// Global callback registry so purego.NewCallback thunks are allocated strictly ONCE
-// (purego thunks are never freed and have a process-wide cap).
-var (
-	hidRegMu    sync.RWMutex
-	hidRegNext  uintptr = 1
-	hidRegistry         = map[uintptr]*IOKitTransport{}
+// registerIOKitFuncs 注册 IOKit 服务枚举、HID 设备读写与权限查询符号。
+func registerIOKitFuncs(api *darwinHIDAPI, iokit uintptr) {
+	// Step 1: 注册核心服务匹配与 HID 设备生命周期符号。
+	purego.RegisterLibFunc(&api.ioServiceMatching, iokit, "IOServiceMatching")
+	purego.RegisterLibFunc(&api.ioServiceGetMatchingServices, iokit, "IOServiceGetMatchingServices")
+	purego.RegisterLibFunc(&api.ioIteratorNext, iokit, "IOIteratorNext")
+	purego.RegisterLibFunc(&api.ioObjectRelease, iokit, "IOObjectRelease")
+	purego.RegisterLibFunc(&api.ioHIDDeviceCreate, iokit, "IOHIDDeviceCreate")
+	purego.RegisterLibFunc(&api.ioHIDDeviceGetProperty, iokit, "IOHIDDeviceGetProperty")
+	purego.RegisterLibFunc(&api.ioHIDDeviceOpen, iokit, "IOHIDDeviceOpen")
+	purego.RegisterLibFunc(&api.ioHIDDeviceClose, iokit, "IOHIDDeviceClose")
+	purego.RegisterLibFunc(&api.ioHIDDeviceScheduleWithRunLoop, iokit, "IOHIDDeviceScheduleWithRunLoop")
+	purego.RegisterLibFunc(&api.ioHIDDeviceUnscheduleFromRunLoop, iokit, "IOHIDDeviceUnscheduleFromRunLoop")
+	purego.RegisterLibFunc(&api.ioHIDDeviceRegisterRemovalCallback, iokit, "IOHIDDeviceRegisterRemovalCallback")
+	purego.RegisterLibFunc(&api.ioHIDDeviceRegisterInputReportCallback, iokit, "IOHIDDeviceRegisterInputReportCallback")
+	purego.RegisterLibFunc(&api.ioHIDDeviceSetReport, iokit, "IOHIDDeviceSetReport")
 
+	// Step 2: 可选注册 macOS 10.15+ 输入监控权限查询与申请接口。
+	if _, err := purego.Dlsym(iokit, "IOHIDCheckAccess"); err == nil {
+		purego.RegisterLibFunc(&api.ioHIDCheckAccess, iokit, "IOHIDCheckAccess")
+	}
+	if _, err := purego.Dlsym(iokit, "IOHIDRequestAccess"); err == nil {
+		purego.RegisterLibFunc(&api.ioHIDRequestAccess, iokit, "IOHIDRequestAccess")
+	}
+}
+
+// 全局回调注册表：确保 purego.NewCallback 仅分配一次（进程级有数量上限且不释放）。
+var (
+	hidRegMu         sync.RWMutex
+	hidRegNext       uintptr = 1
+	hidRegistry              = map[uintptr]*IOKitTransport{}
 	hidCallbacksOnce sync.Once
 	cbDeviceRemoved  uintptr
 	cbInputReport    uintptr
 )
 
+// ensureHIDCallbacks 仅初始化一次 IOKit 设备拔出与输入报文 C 回调桥接函数。
 func ensureHIDCallbacks() {
+	// Step 1: 使用 sync.Once 创建两个全局复用的 purego 回调句柄。
 	hidCallbacksOnce.Do(func() {
-		// IOHIDCallback: void (*)(void *context, IOReturn result, void *sender)
 		cbDeviceRemoved = purego.NewCallback(func(ctx uintptr, result int32, sender uintptr) {
 			hidRegMu.RLock()
 			t := hidRegistry[ctx]
@@ -318,7 +200,6 @@ func ensureHIDCallbacks() {
 				t.handleRemoved(sender)
 			}
 		})
-		// IOHIDReportCallback: void (*)(void *ctx, IOReturn res, void *sender, IOHIDReportType type, uint32 reportID, uint8 *report, CFIndex len)
 		cbInputReport = purego.NewCallback(func(ctx uintptr, result int32, sender uintptr, reportType uint32, reportID uint32, report uintptr, reportLen int64) {
 			hidRegMu.RLock()
 			t := hidRegistry[ctx]
@@ -344,24 +225,20 @@ type hidDispatchEvent struct {
 	err       error
 }
 
-// IOKitTransport implements DeviceTransport on macOS using purego + IOKit.framework (CGO_ENABLED=0).
-// Per MrCroxx/olanzi's macOS findings, it avoids IOHIDManagerOpen (which fails the whole open if
-// Interface 2 keyboard lacks Input Monitoring) and instead enumerates IOHIDDevice services via
-// IOServiceGetMatchingServices, creating and opening ONLY AU05 Vendor Interface 3
-// (VID 0xFFF1, PID 0x00DD, PrimaryUsagePage 0xFFFC) with explicit IOHIDDeviceScheduleWithRunLoop.
+// IOKitTransport 通过 purego + IOKit.framework 实现纯 Go（CGO_ENABLED=0）macOS AU05 HID 驱动。
 type IOKitTransport struct {
-	// SkipInterface2Seize disables optional Interface 2 (0x0C) seizing (used by read-only diagnostic probes).
+	// SkipInterface2Seize 禁用接口 2（0x0C）独占抓取（供只读诊断探针使用）。
 	SkipInterface2Seize bool
 
 	mu   sync.Mutex
-	ioMu sync.RWMutex // RLock in SendReport, Lock around IOHIDDeviceClose + CFRelease
+	ioMu sync.RWMutex // SendReport 持读锁，设备关闭/释放持写锁，彻底消除 UAF
 
 	api          *darwinHIDAPI
 	ctxID        uintptr
 	runLoop      uintptr
 	device       uintptr
-	seizedIface2 uintptr // optional Interface 2 (0x0C) handle opened with kIOHIDOptionsTypeSeizeDevice
-	reportBuf    uintptr // libc-allocated raw buffer pinned outside Go GC; freed only after <-doneCh
+	seizedIface2 uintptr // 可选接口 2（0x0C）独占句柄，用于拦截离线 WorkBuddy 快捷键
+	reportBuf    uintptr // libc 分配的非 GC 原始报文缓冲区，仅在 <-doneCh 后释放
 	lastErr      string
 	closed       bool
 	started      bool
@@ -375,20 +252,24 @@ type IOKitTransport struct {
 	onConn   func(bool, error)
 }
 
-// NewIOKitTransport creates a pure-Go macOS IOKit HID transport for the AU05 Vibe Key.
+// NewIOKitTransport 创建 macOS 实机 AU05 IOKit HID 传输实例。
 func NewIOKitTransport() *IOKitTransport {
 	return &IOKitTransport{}
 }
 
+// Name 返回实机 IOKit 传输层名称。
 func (t *IOKitTransport) Name() string { return "iokit" }
 
+// Start 初始化 libc 缓冲区、异步事件分发协程与绑定 OS 线程的 CFRunLoop 工作线程。
 func (t *IOKitTransport) Start(onReport func(report []byte), onConn func(connected bool, err error)) error {
+	// Step 1: 加载系统框架符号并确保全局回调已注册。
 	api, err := getDarwinHIDAPI()
 	if err != nil {
 		return err
 	}
 	ensureHIDCallbacks()
 
+	// Step 2: 在互斥锁下分配非 GC 缓冲区、初始化通道并注册到全局路由表。
 	t.mu.Lock()
 	if t.started {
 		t.mu.Unlock()
@@ -399,14 +280,8 @@ func (t *IOKitTransport) Start(onReport func(report []byte), onConn func(connect
 		t.mu.Unlock()
 		return errors.New("au05 iokit: libc malloc(256) returned NULL")
 	}
-
-	t.api = api
-	t.onReport = onReport
-	t.onConn = onConn
-	t.closed = false
-	t.started = true
-	t.lastErr = ""
-	t.reportBuf = buf
+	t.api, t.onReport, t.onConn = api, onReport, onConn
+	t.closed, t.started, t.lastErr, t.reportBuf = false, true, "", buf
 	t.stopCh = make(chan struct{})
 	t.doneCh = make(chan struct{})
 	t.dispatchCh = make(chan hidDispatchEvent, 128)
@@ -418,54 +293,45 @@ func (t *IOKitTransport) Start(onReport func(report []byte), onConn func(connect
 	hidRegNext++
 	hidRegistry[t.ctxID] = t
 	hidRegMu.Unlock()
-	dispatchCh := t.dispatchCh
-	dispatchDone := t.dispatchDone
+	dispatchCh, dispatchDone := t.dispatchCh, t.dispatchDone
 	t.mu.Unlock()
 
+	// Step 3: 启动 FIFO 回调派发协程与固定 OS 线程的 RunLoop 协程并等待首次扫描完成。
 	go t.dispatchWorker(dispatchCh, dispatchDone)
-
 	readyCh := make(chan struct{}, 1)
 	go t.runLoopWorker(readyCh)
 	<-readyCh
 	return nil
 }
 
-// dispatchWorker delivers onReport and onConn callbacks strictly in FIFO order off
-// runLoopWorker, so re-entrant Close() calls from subscribers never self-deadlock.
+// dispatchWorker 按严格 FIFO 顺序在独立协程中投递回调，避免订阅方重入 Close 造成自死锁。
 func (t *IOKitTransport) dispatchWorker(ch <-chan hidDispatchEvent, done chan struct{}) {
+	// Step 1: 持续消费事件通道直至 Close 释放，关闭后自动忽略过期事件。
 	defer close(done)
 	for ev := range ch {
 		t.mu.Lock()
-		closed := t.closed
-		onReport := t.onReport
-		onConn := t.onConn
+		closed, onReport, onConn := t.closed, t.onReport, t.onConn
 		t.mu.Unlock()
-
-		// Suppress stale connected=true or reports after Close().
 		if closed {
 			continue
 		}
-		switch ev.kind {
-		case hidEventReport:
-			if onReport != nil {
-				onReport(ev.report)
-			}
-		case hidEventConn:
-			if onConn != nil {
-				onConn(ev.connected, ev.err)
-			}
+		if ev.kind == hidEventReport && onReport != nil {
+			onReport(ev.report)
+		} else if ev.kind == hidEventConn && onConn != nil {
+			onConn(ev.connected, ev.err)
 		}
 	}
 }
 
+// enqueueEvent 将报文或连接事件写入分发通道；满载时淘汰最旧非连接报文以保全最新抬起与拔出事件。
 func (t *IOKitTransport) enqueueEvent(ev hidDispatchEvent) {
+	// Step 1: 尝试快速非阻塞入队，若已关闭则直接返回。
 	t.mu.Lock()
 	if t.closed || t.dispatchCh == nil {
 		t.mu.Unlock()
 		return
 	}
-	ch := t.dispatchCh
-	stop := t.stopCh
+	ch, stop := t.dispatchCh, t.stopCh
 	t.mu.Unlock()
 
 	select {
@@ -476,8 +342,7 @@ func (t *IOKitTransport) enqueueEvent(ev hidDispatchEvent) {
 	default:
 	}
 
-	// Channel is full: evict an oldest non-conn report so newest events (e.g. GestureUp
-	// PTT release) and connection transitions (USB unplug) are never silently dropped.
+	// Step 2: 通道满时循环淘汰一条最旧的非连接事件并重试入队。
 	for range 4 {
 		select {
 		case old, ok := <-ch:
@@ -505,100 +370,85 @@ func (t *IOKitTransport) enqueueEvent(ev hidDispatchEvent) {
 	}
 }
 
+// runLoopWorker 在锁定 OS 线程上驱动 IOKit HID 事件循环并在断连时以退避定时器扫描热插拔。
 func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
-	// IOHIDDevice callbacks must execute on a pinned OS thread running its CFRunLoop.
+	// Step 1: 绑定当前协程到固定 OS 线程，保存 CFRunLoop 句柄并执行首次设备扫描。
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(t.doneCh)
 
 	api := t.api
 	rl := api.cfRunLoopGetCurrent()
-
 	t.mu.Lock()
 	t.runLoop = rl
 	stopCh := t.stopCh
 	t.mu.Unlock()
 
-	// Perform an immediate initial scan before signaling Start() ready.
 	t.scanAndOpenVendorDevice(rl)
 	readyCh <- struct{}{}
 
-	// Adaptive backoff when disconnected: 500ms -> 1s -> 1.5s -> 2s via Go timer + stopCh.
-	// Never call CFRunLoopRunInMode on an empty background RunLoop (returns immediately & spins 100% CPU).
-	// When connected, connectedSec=30s eliminates 4Hz idle wakeups (120x fewer wakeups/hr) while
-	// HID input/removal callbacks and Close()->CFRunLoopStop still wake with 0ms latency.
+	// Step 2: 已连接时通过 30s CFRunLoopRunInMode 零延迟响应 HID 回调；断连时退避扫描。
 	const (
 		minBackoff   = 500 * time.Millisecond
 		maxBackoff   = 2 * time.Second
 		backoffStep  = 500 * time.Millisecond
 		connectedSec = 30.0
 	)
-	backoff := minBackoff
-	wasConnected := t.IsConnected()
-
-	for {
-		t.mu.Lock()
-		closed := t.closed
-		t.mu.Unlock()
-		if closed {
-			break
-		}
-
+	backoff, wasConnected := minBackoff, t.IsConnected()
+	for !t.isClosed() {
 		if t.IsConnected() {
-			wasConnected = true
-			backoff = minBackoff
-			// Connected: RunLoop has the scheduled IOHIDDevice source, so CFRunLoopRunInMode
-			// genuinely blocks until HID report/removal callback or 250ms timeout.
+			wasConnected, backoff = true, minBackoff
 			api.cfRunLoopRunInMode(api.kCFRunLoopDefaultMode, connectedSec, false)
 			continue
 		}
-
 		if wasConnected {
-			wasConnected = false
-			backoff = minBackoff
+			wasConnected, backoff = false, minBackoff
 		}
-
-		timer := time.NewTimer(backoff)
-		select {
-		case <-stopCh:
-			timer.Stop()
-			goto teardown
-		case <-timer.C:
-		}
-
-		t.mu.Lock()
-		closed = t.closed
-		t.mu.Unlock()
-		if closed {
+		if !waitReconnectBackoff(stopCh, backoff) || t.isClosed() {
 			break
 		}
-
 		t.scanAndOpenVendorDevice(rl)
 		if !t.IsConnected() && backoff < maxBackoff {
-			backoff += backoffStep
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
+			backoff = min(backoff+backoffStep, maxBackoff)
 		}
 	}
 
-teardown:
-	// Tear down any open device cleanly on the same CFRunLoop thread, serialized against SendReport.
+	// Step 3: 退出前在同一线程安全释放 HID 设备与接口 2 句柄。
 	t.closeDeviceLocked(rl)
-
 	t.mu.Lock()
 	t.runLoop = 0
 	t.mu.Unlock()
 }
 
+// waitReconnectBackoff 使用 Go 定时器等待断连重扫退避时间，并在 stopCh 关闭时立即唤醒。
+func waitReconnectBackoff(stopCh <-chan struct{}, d time.Duration) bool {
+	// Step 1: 创建单次定时器并确保函数退出时停止，避免泄漏定时器资源。
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	// Step 2: 阻塞等待退避到期或传输层停止信号。
+	select {
+	case <-stopCh:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// isClosed 返回传输层是否已收到关闭信号。
+func (t *IOKitTransport) isClosed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
+}
+
+// closeDeviceLocked 在 ioMu 写锁下注销回调、反调度、关闭并释放接口 3 与接口 2 句柄。
 func (t *IOKitTransport) closeDeviceLocked(rl uintptr) {
+	// Step 1: 持 ioMu 写锁原子取走设备句柄，阻止并发 SendReport 访问已释放对象。
 	t.ioMu.Lock()
-	dev := t.device
-	t.device = 0
-	iface2 := t.seizedIface2
-	t.seizedIface2 = 0
-	api := t.api
-	buf := t.reportBuf
+	dev, iface2, api, buf := t.device, t.seizedIface2, t.api, t.reportBuf
+	t.device, t.seizedIface2 = 0, 0
+
+	// Step 2: 依次释放接口 3（厂商通道）与接口 2（可选独占句柄）。
 	if dev != 0 && api != nil {
 		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, 0, 0, 0)
 		api.ioHIDDeviceRegisterRemovalCallback(dev, 0, 0)
@@ -615,88 +465,9 @@ func (t *IOKitTransport) closeDeviceLocked(rl uintptr) {
 	t.ioMu.Unlock()
 }
 
-// trySeizeInterface2 best-effort seizes AU05 Interface 2 (UsagePage 0x0C, Standard HID)
-// with kIOHIDOptionsTypeSeizeDevice so firmware offline hotkeys (e.g. WorkBuddy popup on
-// standby wake) never reach macOS AppleUserHIDEventDriver while Vibe Key Studio is active.
-// If macOS Input Monitoring permission is absent (0xe00002e2), this degrades gracefully
-// without affecting Interface 3 (0xFFFC).
-func (t *IOKitTransport) trySeizeInterface2() {
-	api := t.api
-	if api == nil {
-		return
-	}
-	className := append([]byte("IOHIDDevice"), 0)
-	matching := api.ioServiceMatching(&className[0])
-	if matching == 0 {
-		return
-	}
-	var iter uint32
-	if api.ioServiceGetMatchingServices(0, matching, &iter) != kIOReturnSuccess {
-		if iter != 0 {
-			api.ioObjectRelease(iter)
-		}
-		return
-	}
-	if iter == 0 {
-		return
-	}
-	defer api.ioObjectRelease(iter)
-
-	for {
-		svc := api.ioIteratorNext(iter)
-		if svc == 0 {
-			break
-		}
-		dev := api.ioHIDDeviceCreate(0, svc)
-		api.ioObjectRelease(svc)
-		if dev == 0 {
-			continue
-		}
-
-		vid, okV := getDeviceInt32Prop(api, dev, "VendorID")
-		pid, okP := getDeviceInt32Prop(api, dev, "ProductID")
-		up, okU := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
-		if !okV || !okP || !okU || uint16(vid) != VendorID || uint16(pid) != ProductID || uint16(up) != standardHIDUsagePage {
-			api.cfRelease(dev)
-			continue
-		}
-
-		if ret := api.ioHIDDeviceOpen(dev, kIOHIDOptionsTypeSeizeDevice); ret != kIOReturnSuccess {
-			api.cfRelease(dev)
-			continue
-		}
-
-		t.mu.Lock()
-		closed := t.closed
-		t.mu.Unlock()
-		if closed {
-			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
-			api.cfRelease(dev)
-			return
-		}
-
-		t.ioMu.Lock()
-		if t.device == 0 || t.seizedIface2 != 0 {
-			t.ioMu.Unlock()
-			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
-			api.cfRelease(dev)
-			return
-		}
-		t.seizedIface2 = dev
-		t.ioMu.Unlock()
-		return
-	}
-}
-
-// Interface2Seized reports whether AU05 Interface 2 (0x0C) is currently seized to suppress offline hotkeys.
-func (t *IOKitTransport) Interface2Seized() bool {
-	t.ioMu.RLock()
-	seized := t.seizedIface2 != 0
-	t.ioMu.RUnlock()
-	return seized
-}
-
+// scanAndOpenVendorDevice 枚举 IOHIDDevice 服务并仅打开 AU05 厂商接口 3（0xFFFC）。
 func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
+	// Step 1: 创建 IOHIDDevice 服务迭代器用于逐接口精确匹配。
 	t.scanCount.Add(1)
 	api := t.api
 	className := append([]byte("IOHIDDevice"), 0)
@@ -705,83 +476,31 @@ func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
 		return
 	}
 	var iter uint32
-	if api.ioServiceGetMatchingServices(0, matching, &iter) != kIOReturnSuccess {
+	if api.ioServiceGetMatchingServices(0, matching, &iter) != kIOReturnSuccess || iter == 0 {
 		if iter != 0 {
 			api.ioObjectRelease(iter)
 		}
 		return
 	}
-	if iter == 0 {
-		return
-	}
 	defer api.ioObjectRelease(iter)
 
+	// Step 2: 遍历全部 HID 接口，找到第一个成功打开的 AU05 接口 3 即完成连接。
 	var lastOpenErr error
 	for {
 		svc := api.ioIteratorNext(iter)
 		if svc == 0 {
 			break
 		}
-		dev := api.ioHIDDeviceCreate(0, svc)
-		api.ioObjectRelease(svc)
-		if dev == 0 {
-			continue
-		}
-
-		vid, okV := getDeviceInt32Prop(api, dev, "VendorID")
-		pid, okP := getDeviceInt32Prop(api, dev, "ProductID")
-		up, okU := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
-		if !okV || !okP || !okU || uint16(vid) != VendorID || uint16(pid) != ProductID || uint16(up) != VendorUsagePage {
-			api.cfRelease(dev)
-			continue
-		}
-
-		ret := api.ioHIDDeviceOpen(dev, kIOHIDOptionsTypeNone)
-		if ret != kIOReturnSuccess {
-			api.cfRelease(dev)
-			switch ret {
-			case kIOReturnNotPermitted:
-				lastOpenErr = fmt.Errorf("IOHIDDeviceOpen permission denied (0x%08x): grant Input Monitoring", uint32(ret))
-			case kIOReturnExclusiveAccess:
-				lastOpenErr = fmt.Errorf("IOHIDDeviceOpen exclusive access conflict (0x%08x): quit Ulanzi Studio or another AU05 driver", uint32(ret))
-			default:
-				lastOpenErr = fmt.Errorf("IOHIDDeviceOpen failed: 0x%08x", uint32(ret))
-			}
-			// Continue scanning remaining HID interfaces instead of aborting on first open error.
-			continue
-		}
-
-		t.mu.Lock()
-		closed := t.closed
-		buf := t.reportBuf
-		ctxID := t.ctxID
-		if !closed {
-			t.lastErr = ""
-		}
-		t.mu.Unlock()
-
-		if closed {
-			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
-			api.cfRelease(dev)
+		opened, openErr := t.tryOpenVendorService(rl, svc)
+		if opened {
 			return
 		}
-
-		t.ioMu.Lock()
-		t.device = dev
-		api.ioHIDDeviceScheduleWithRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
-		api.ioHIDDeviceRegisterRemovalCallback(dev, cbDeviceRemoved, ctxID)
-		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, ReportSize, cbInputReport, ctxID)
-		t.ioMu.Unlock()
-
-		// Optional non-fatal seize of Interface 2 (0x0C) to suppress offline WorkBuddy hotkeys.
-		if !t.SkipInterface2Seize {
-			t.trySeizeInterface2()
+		if openErr != nil {
+			lastOpenErr = openErr
 		}
-
-		t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: true})
-		return
 	}
 
+	// Step 3: 若全部匹配接口均打开失败，仅在错误信息变化时向上层去重上报。
 	if lastOpenErr != nil {
 		t.mu.Lock()
 		changed := t.lastErr != lastOpenErr.Error()
@@ -793,14 +512,76 @@ func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
 	}
 }
 
+// tryOpenVendorService 检查单个 IOKit 服务是否为 AU05 接口 3，并尝试打开、绑定 RunLoop 与可选抓取接口 2。
+func (t *IOKitTransport) tryOpenVendorService(rl uintptr, svc uint32) (bool, error) {
+	// Step 1: 创建 IOHIDDevice 句柄并立即释放底层 IOService 引用，核验 VID/PID/UsagePage。
+	api := t.api
+	dev := api.ioHIDDeviceCreate(0, svc)
+	api.ioObjectRelease(svc)
+	if dev == 0 {
+		return false, nil
+	}
+	vid, okV := getDeviceInt32Prop(api, dev, "VendorID")
+	pid, okP := getDeviceInt32Prop(api, dev, "ProductID")
+	up, okU := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
+	if !okV || !okP || !okU || uint16(vid) != VendorID || uint16(pid) != ProductID || uint16(up) != VendorUsagePage {
+		api.cfRelease(dev)
+		return false, nil
+	}
+
+	// Step 2: 打开接口 3 并处理权限拒绝或冲突错误。
+	if ret := api.ioHIDDeviceOpen(dev, kIOHIDOptionsTypeNone); ret != kIOReturnSuccess {
+		api.cfRelease(dev)
+		return false, classifyHIDOpenError(ret)
+	}
+	t.mu.Lock()
+	closed, buf, ctxID := t.closed, t.reportBuf, t.ctxID
+	if !closed {
+		t.lastErr = ""
+	}
+	t.mu.Unlock()
+	if closed {
+		api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
+		api.cfRelease(dev)
+		return true, nil
+	}
+
+	// Step 3: 持 ioMu 写锁绑定 RunLoop 与输入/拔出回调，并可选独占接口 2 拦截离线快捷键。
+	t.ioMu.Lock()
+	t.device = dev
+	api.ioHIDDeviceScheduleWithRunLoop(dev, rl, api.kCFRunLoopDefaultMode)
+	api.ioHIDDeviceRegisterRemovalCallback(dev, cbDeviceRemoved, ctxID)
+	api.ioHIDDeviceRegisterInputReportCallback(dev, buf, ReportSize, cbInputReport, ctxID)
+	t.ioMu.Unlock()
+
+	if !t.SkipInterface2Seize {
+		t.trySeizeInterface2()
+	}
+	t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: true})
+	return true, nil
+}
+
+// classifyHIDOpenError 将 IOHIDDeviceOpen 返回的 IOReturn 映射为可读诊断错误。
+func classifyHIDOpenError(ret int32) error {
+	// Step 1: 根据权限拒绝、独占冲突与其他 IOReturn 错误码返回清晰中文/英文诊断信息。
+	switch ret {
+	case kIOReturnNotPermitted:
+		return fmt.Errorf("IOHIDDeviceOpen permission denied (0x%08x): grant Input Monitoring", uint32(ret))
+	case kIOReturnExclusiveAccess:
+		return fmt.Errorf("IOHIDDeviceOpen exclusive access conflict (0x%08x): quit Ulanzi Studio or another AU05 driver", uint32(ret))
+	default:
+		return fmt.Errorf("IOHIDDeviceOpen failed: 0x%08x", uint32(ret))
+	}
+}
+
+// handleRemoved 在 USB 接收器拔出时安全关闭接口 3 与接口 2 句柄并派发断连通知。
 func (t *IOKitTransport) handleRemoved(device uintptr) {
+	// Step 1: 读取当前 RunLoop 与缓冲区指针，并在 ioMu 写锁下校验句柄匹配。
 	if device == 0 {
 		return
 	}
-
 	t.mu.Lock()
-	rl := t.runLoop
-	buf := t.reportBuf
+	rl, buf := t.runLoop, t.reportBuf
 	t.mu.Unlock()
 
 	t.ioMu.Lock()
@@ -808,10 +589,10 @@ func (t *IOKitTransport) handleRemoved(device uintptr) {
 		t.ioMu.Unlock()
 		return
 	}
-	api := t.api
-	t.device = 0
-	iface2 := t.seizedIface2
-	t.seizedIface2 = 0
+	api, iface2 := t.api, t.seizedIface2
+	t.device, t.seizedIface2 = 0, 0
+
+	// Step 2: 依次反注册回调、关闭并释放接口 3 及接口 2，随后通知上层断连。
 	api.ioHIDDeviceRegisterInputReportCallback(device, buf, 0, 0, 0)
 	api.ioHIDDeviceRegisterRemovalCallback(device, 0, 0)
 	if rl != 0 {
@@ -824,56 +605,48 @@ func (t *IOKitTransport) handleRemoved(device uintptr) {
 		api.cfRelease(iface2)
 	}
 	t.ioMu.Unlock()
-
 	t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: false})
 }
 
+// handleInputReport 从非 GC 缓冲区复制入站厂商 HID 报文，标准化 0x55 前缀后入队分发。
 func (t *IOKitTransport) handleInputReport(result int32, reportID uint32, reportPtr uintptr, reportLen int64) {
+	// Step 1: 过滤错误状态、空指针及非 0x55 厂商 Report ID。
 	if result != kIOReturnSuccess || reportPtr == 0 || reportLen <= 0 {
 		return
 	}
-	// Filter out non-vendor report IDs (only 0x55 or unnumbered 0 allowed).
 	if reportID != 0 && reportID != uint32(VendorReportID) {
 		return
 	}
 	if reportLen > 256 {
 		reportLen = 256
 	}
-	// Copy out of libc buffer immediately into a Go slice before leaving the callback.
+
+	// Step 2: 立即将 C 缓冲区数据拷贝至 Go 切片并在需要时补齐 0x55 Report ID 头。
 	cp := make([]byte, int(reportLen))
 	t.api.memcpy(unsafe.Pointer(&cp[0]), reportPtr, uintptr(reportLen))
 	runtime.KeepAlive(cp)
-
-	// Normalize if macOS stripped the leading Report ID byte (63B or unprefixed 64B payload).
 	if reportID == uint32(VendorReportID) && cp[0] != VendorReportID && len(cp) >= ReportSize-1 {
 		prefixed := make([]byte, ReportSize)
 		prefixed[0] = VendorReportID
 		copy(prefixed[1:], cp[:ReportSize-1])
 		cp = prefixed
 	}
-
 	t.enqueueEvent(hidDispatchEvent{kind: hidEventReport, report: cp})
 }
 
+// SendReport 在 ioMu 读锁保护下通过 IOHIDDeviceSetReport 发送 64 字节 0x55 加密报文。
 func (t *IOKitTransport) SendReport(report [ReportSize]byte) error {
+	// Step 1: 持 ioMu 读锁检查设备有效性并直接传递 *byte 指针调用 IOKit 写入接口。
 	t.ioMu.RLock()
-	dev := t.device
-	api := t.api
+	dev, api := t.device, t.api
 	if dev == 0 || api == nil {
 		t.ioMu.RUnlock()
 		return errors.New("au05 iokit device not connected")
 	}
-	// Per MrCroxx/olanzi (vibekey.py): pass Report ID 0x55 AND the 64-byte wire buffer
-	// starting with 0x55 ([0x55] + ciphertext[:63]). Pass &report[0] as *byte (Rule 4 safe).
-	ret := api.ioHIDDeviceSetReport(
-		dev,
-		kIOHIDReportTypeOutput,
-		int64(VendorReportID),
-		&report[0],
-		int64(len(report)),
-	)
+	ret := api.ioHIDDeviceSetReport(dev, kIOHIDReportTypeOutput, int64(VendorReportID), &report[0], int64(len(report)))
 	t.ioMu.RUnlock()
 
+	// Step 2: 转换 IOKit 返回码为明确的错误提示。
 	if ret != kIOReturnSuccess {
 		if ret == kIOReturnNotPermitted {
 			return fmt.Errorf("IOHIDDeviceSetReport permission denied (0x%08x)", uint32(ret))
@@ -883,6 +656,7 @@ func (t *IOKitTransport) SendReport(report [ReportSize]byte) error {
 	return nil
 }
 
+// IsConnected 返回接口 3 设备句柄当前是否已打开。
 func (t *IOKitTransport) IsConnected() bool {
 	t.ioMu.RLock()
 	connected := t.device != 0
@@ -890,7 +664,9 @@ func (t *IOKitTransport) IsConnected() bool {
 	return connected
 }
 
+// Close 停止 RunLoop、等待设备句柄释放后清理 libc 缓冲区并关闭事件分发通道。
 func (t *IOKitTransport) Close() error {
+	// Step 1: 原子标记关闭并取出同步句柄（保留 reportBuf 直到 RunLoop 线程彻底退出）。
 	t.mu.Lock()
 	if t.closed || !t.started {
 		t.closed = true
@@ -898,31 +674,26 @@ func (t *IOKitTransport) Close() error {
 		return nil
 	}
 	t.closed = true
-	rl := t.runLoop
-	api := t.api
-	stopCh := t.stopCh
-	done := t.doneCh
-	dispatchCh := t.dispatchCh
+	rl, api, stopCh, done, dispatchCh, ctxID := t.runLoop, t.api, t.stopCh, t.doneCh, t.dispatchCh, t.ctxID
 	t.dispatchCh = nil
-	ctxID := t.ctxID
 	t.mu.Unlock()
 
+	// Step 2: 唤醒退避定时器与 CFRunLoop，并等待 runLoopWorker 完成设备关闭。
 	if stopCh != nil {
 		close(stopCh)
 	}
 	if rl != 0 && api != nil {
 		api.cfRunLoopStop(rl)
 	}
-	// Wait for runLoopWorker teardown FIRST while t.reportBuf is still valid.
 	if done != nil {
 		<-done
 	}
 
+	// Step 3: 从全局注册表摘除、释放 libc 缓冲区并关闭 FIFO 事件通道。
 	hidRegMu.Lock()
 	delete(hidRegistry, ctxID)
 	hidRegMu.Unlock()
 
-	// Free libc report buffer strictly AFTER runLoopWorker has stopped and unregistered callbacks.
 	t.mu.Lock()
 	buf := t.reportBuf
 	t.reportBuf = 0
@@ -931,8 +702,6 @@ func (t *IOKitTransport) Close() error {
 	if buf != 0 && api != nil {
 		api.free(buf)
 	}
-
-	// Now that runLoopWorker has exited, no further sends to dispatchCh can occur.
 	if dispatchCh != nil {
 		close(dispatchCh)
 	}
