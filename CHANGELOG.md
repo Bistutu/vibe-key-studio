@@ -4,6 +4,24 @@ All notable changes to **Vibe Key Studio** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### Fixed & Added
+
+- **Real AU05 Hardware Battery (`100%` + Voltage) & WorkBuddy Popup Suppression (`internal/au05/`, `cmd/au05-probe/`)**:
+  - Fixed real AU05 `OpBattery` (`81 01 02 11 [mv_lo] [mv_hi] [pct] [chg]`) parsing where low-byte millivolts (`0x1018` = `4120 mV`) were previously misread as `24%`; now decodes exact `pt[6]` percentage (`100%`) + `BatteryVoltageMV` (`4.12V`) and fixes `ParseVersionReply` (`1.4.6` instead of `65.0.0`).
+  - Eliminated WorkBuddy-edition (`AU05-X`) popup interruptions via optional non-fatal Interface 2 (`PrimaryUsagePage 0x0C`) `IOHIDDeviceOpen(kIOHIDOptionsTypeSeizeDevice)` (gracefully skipped without failing Interface 3 when Input Monitoring is not granted, and synchronously released on Close / SafeDisconnect / Sleep) plus unconditional `Software Online` keepalive re-arming even from standby.
+- **Default Global Foreground Mode (`internal/config/`, `internal/engine/`, `internal/app/`)**:
+  - Added `AutoJumpOnKey` (default `false`, configurable in `设置 › 通用`): Key 1 (Doubao Push-to-Talk), Knob Scroll, and Keys 2/3 act directly on whichever app is currently frontmost (using adapted AI shortcuts when an enabled AI app is active, or universal `Return`/`Escape` fallbacks in Chrome/WeChat/Notes — never hijacking focus away!), while Knob Short Press (`ActionFocus`) remains the dedicated explicit Show / Toggle-Back AI App button.
+  - Added `com.openai.chat` as secondary fallback bundle ID for Codex alongside primary `com.openai.codex`.
+- **100×–18,000× First-Principles Performance Architecture (`internal/macos/`, `internal/au05/`, `internal/targets/`, `internal/engine/`, `internal/app/`, `main.go`, `frontend/`)**:
+  - Event-driven macOS `NSWorkspace` observer (`DidActivate`/`DidLaunch`/`DidTerminate`): cached `FrontmostApp` **`4.03 ns / 0 B / 0 allocs`** (**858×** faster vs `3.46 µs`), zero-alloc `purego.SyscallN` filtered CLI scan (`0 allocs/op` vs `14,661`, `0 ns` when no CLI target enabled), 120× fewer HID RunLoop wakeups (`connectedSec` `0.25s → 30s`), and 60s standby telemetry.
+  - Zero-work hidden-in-tray & O(1) monotonic revision dirty-check: `BenchmarkBroadcastHiddenWindowSkip` **`20.67 ns / 0 B / 0 allocs`** (**17,953×** faster vs `371 µs / 283 KB`), `BenchmarkBroadcastDirtyCheckSkip` **`20.91 ns / 0 B / 0 allocs`** (**17,747×**), `BenchmarkGetSnapshot` **`5.84 µs / 46 allocs`** (**44.7×** faster, zero JSON deep copies), `[100]ActivityEntry` ring buffer & static action map (`0 B/op`), pre-interned AX `CFStringRef` keys + 250ms scroll rect cache (`53.1 ns, 0 allocs`) + 60s Tier-2 composer coord cache (`52.2 ns, 0 allocs`), single-marshal SSE fan-out, and Vue `shallowRef` + diff-guarded DOM/storage sync.
+- **Airy 5-Item Meso Sidebar IA, `AppsView` Hub & Animated macOS TCC Permission Guide (`frontend/`)**:
+  - Simplified the sidebar from a 9-app wall to 5 calm top-level items (`首页`, `按键与旋钮`, `AI 应用`, `场景配方`, `使用统计`) + single quiet active-context pill + unmistakable **`配置按键与旋钮 ›`** CTA under the Home AU05 Hero.
+  - Added dedicated **`AppsView.vue` Hub** (search, `全部/已启用/运行中` filter, inline `生效` switches, `+ 添加自定义`, in-app drill-down with zero OS window launches).
+  - Added calm Home Permission Banner and 2-tab GPU-animated **`PermissionGuideModal` / `PermissionGuidePanel`** (`首次授权` & `重装后已勾选仍无效？` demonstrating `−` remove stale signature → `+` re-add → switch ON → green `✓`) with zero-waste 1s auto-poll gated strictly on unauthorized visibility. Passed `audit_meso_ui.py --strict` with **0 errors, 0 warnings**.
+
 ## [0.3.0] - 2026-12-26
 
 ### Changed & Added

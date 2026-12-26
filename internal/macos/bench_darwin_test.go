@@ -272,3 +272,184 @@ func TestScrollCursorTargetingDebounceAndEventSources(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestWorkspaceObserverAXInterningAndCaches(t *testing.T) {
+	if err := darwinLib.load(); err != nil {
+		t.Fatalf("darwinLib.load(): %v", err)
+	}
+
+	// 1. All 15 static AX CFStringRef keys are pre-interned at load time.
+	for _, attr := range []string{
+		"AXRole", "AXSubrole", "AXEditable", "AXChildren", "AXPosition", "AXSize",
+		"AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement", "AXFocused",
+		"AXHidden", "AXEnabled", "AXValue", "AXSelectedText", "AXManualAccessibility",
+	} {
+		ref, owned := darwinLib.internAXKey(attr)
+		if ref == 0 || owned {
+			t.Fatalf("expected pre-interned non-owned CFStringRef for %q, got ref=%v owned=%v", attr, ref, owned)
+		}
+	}
+
+	// 2. scrollWindowRectCache hit, TTL expiry, invalidate, and invalidatePID.
+	sc := &scrollWindowRectCache{}
+	now := time.Now()
+	sc.set(42, cgPoint{X: 100, Y: 200}, cgSize{W: 900, H: 600}, now)
+	if pt, sz, ok := sc.get(42, now.Add(100*time.Millisecond)); !ok || pt.X != 100 || sz.W != 900 {
+		t.Fatalf("expected cache hit within 250ms, got (%+v, %+v, %v)", pt, sz, ok)
+	}
+	if _, _, ok := sc.get(42, now.Add(300*time.Millisecond)); ok {
+		t.Fatal("expected cache miss past 250ms TTL")
+	}
+	sc.set(42, cgPoint{X: 100, Y: 200}, cgSize{W: 900, H: 600}, now)
+	sc.invalidatePID(99)
+	if _, _, ok := sc.get(42, now.Add(50*time.Millisecond)); !ok {
+		t.Fatal("invalidatePID for different pid should not clear pid 42")
+	}
+	sc.invalidatePID(42)
+	if _, _, ok := sc.get(42, now.Add(50*time.Millisecond)); ok {
+		t.Fatal("expected cache miss after invalidatePID(42)")
+	}
+	sc.set(42, cgPoint{X: 100, Y: 200}, cgSize{W: 900, H: 600}, now)
+	sc.invalidate()
+	if _, _, ok := sc.get(42, now.Add(50*time.Millisecond)); ok {
+		t.Fatal("expected cache miss after invalidate()")
+	}
+
+	// 3. composerCoordCache hit, resize miss, TTL expiry, and invalidatePID.
+	cc := newComposerCoordCache(60*time.Second, 8)
+	cc.set(77, "com.google.antigravity", cgSize{W: 1200, H: 800}, 600, 740, now)
+	if rx, ry, ok := cc.get(77, "COM.GOOGLE.ANTIGRAVITY", cgSize{W: 1200, H: 800}, now.Add(10*time.Second)); !ok || rx != 600 || ry != 740 {
+		t.Fatalf("expected composer cache hit, got (%v, %v, %v)", rx, ry, ok)
+	}
+	if _, _, ok := cc.get(77, "com.google.antigravity", cgSize{W: 1100, H: 800}, now.Add(10*time.Second)); ok {
+		t.Fatal("expected composer cache miss after window resize")
+	}
+	if _, _, ok := cc.get(77, "com.google.antigravity", cgSize{W: 1200, H: 800}, now.Add(61*time.Second)); ok {
+		t.Fatal("expected composer cache miss past 60s TTL")
+	}
+	cc.set(77, "com.google.antigravity", cgSize{W: 1200, H: 800}, 600, 740, now)
+	cc.invalidatePID(77)
+	if _, _, ok := cc.get(77, "com.google.antigravity", cgSize{W: 1200, H: 800}, now.Add(time.Second)); ok {
+		t.Fatal("expected composer cache miss after invalidatePID")
+	}
+
+	// 4. Filtered CLI process enumeration (empty watched = 0 syscalls; watched list = only matching names).
+	exec := &DarwinExecutor{}
+	SetWatchedCLIProcesses([]string{})
+	defer SetWatchedCLIProcesses(nil)
+	names := make(map[string]bool)
+	if !exec.fillCLIProcesses(names) || len(names) != 0 {
+		t.Fatalf("expected empty watched list to skip CLI scan cleanly, got %v", names)
+	}
+	SetWatchedCLIProcesses([]string{"claude", "opencode", "launchd"})
+	if !exec.fillCLIProcesses(names) {
+		t.Fatal("expected filtered fillCLIProcesses to succeed")
+	}
+	for k := range names {
+		if k != "claude" && k != "opencode" && k != "launchd" {
+			t.Fatalf("unexpected non-watched process name %q in filtered scan", k)
+		}
+	}
+
+	// 5. NSWorkspace observer registration, cached FrontmostApp, and safe callback teardown.
+	notified := make(chan struct{}, 1)
+	SetWorkspaceChangeCallback(func() {
+		select {
+		case notified <- struct{}{}:
+		default:
+		}
+	})
+	defer ClearWorkspaceChangeCallback()
+
+	if !HasWorkspaceObserver() {
+		t.Fatal("expected HasWorkspaceObserver() == true after SetWorkspaceChangeCallback")
+	}
+	app, err := exec.FrontmostApp(context.Background())
+	if err != nil || (app.BundleID == "" && app.Name == "" && app.PID <= 0) {
+		t.Fatalf("expected cached FrontmostApp to succeed, got (%+v, %v)", app, err)
+	}
+	workspaceObs.notifyAsync()
+	select {
+	case <-notified:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("expected workspace change callback to fire asynchronously")
+	}
+	ClearWorkspaceChangeCallback()
+}
+
+func BenchmarkFrontmostAppCached(b *testing.B) {
+	if !StartWorkspaceObserver() {
+		b.Skip("NSWorkspace observer unavailable")
+	}
+	exec := &DarwinExecutor{}
+	ctx := context.Background()
+	if _, err := exec.FrontmostApp(ctx); err != nil {
+		b.Fatalf("warmup FrontmostApp: %v", err)
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := exec.FrontmostApp(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkFillCLIProcessesFiltered(b *testing.B) {
+	if err := darwinLib.load(); err != nil {
+		b.Fatalf("darwinLib.load(): %v", err)
+	}
+	SetWatchedCLIProcesses([]string{"claude", "opencode"})
+	defer SetWatchedCLIProcesses(nil)
+
+	exec := &DarwinExecutor{}
+	names := make(map[string]bool, 4)
+	// Warmup pool.
+	_ = exec.fillCLIProcesses(names)
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		clear(names)
+		if !exec.fillCLIProcesses(names) {
+			b.Fatal("fillCLIProcesses returned false")
+		}
+	}
+}
+
+func BenchmarkScrollWindowRectCacheHit(b *testing.B) {
+	if !StartWorkspaceObserver() {
+		b.Skip("NSWorkspace observer unavailable")
+	}
+	exec := &DarwinExecutor{}
+	ctx := context.Background()
+	front, err := exec.FrontmostApp(ctx)
+	if err != nil || front.PID <= 0 {
+		b.Fatalf("FrontmostApp: %+v, %v", front, err)
+	}
+	scrollWinCache.set(front.PID, cgPoint{X: 100, Y: 100}, cgSize{W: 1200, H: 800}, time.Now().Add(time.Hour))
+	defer scrollWinCache.invalidate()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, _, ok := exec.frontmostFocusedWindowRect(ctx); !ok {
+			b.Fatal("expected scroll window rect cache hit")
+		}
+	}
+}
+
+func BenchmarkFocusInputBoxCacheHit(b *testing.B) {
+	cc := newComposerCoordCache(60*time.Second, 64)
+	now := time.Now()
+	winSz := cgSize{W: 1200, H: 800}
+	cc.set(1234, "com.google.antigravity", winSz, 600, 720, now)
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, _, ok := cc.get(1234, "com.google.antigravity", winSz, now); !ok {
+			b.Fatal("expected composer cache hit")
+		}
+	}
+}

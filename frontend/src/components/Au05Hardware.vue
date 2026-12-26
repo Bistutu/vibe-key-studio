@@ -252,7 +252,7 @@ onUnmounted(() => {
 }
 
 .au05-root.is-overview {
-  --au05-u: var(--au05-scale, clamp(0.84px, 0.178cqh, 1.24px));
+  --au05-u: var(--au05-scale, clamp(0.78px, 0.168cqh, 1.18px));
   cursor: pointer;
   border-radius: calc(15 * var(--au05-u));
   transition: transform var(--dur-base) var(--ease-meso);

@@ -289,6 +289,7 @@ func (m *TargetManager) ApplyConfig(cfg *config.AppConfig) {
 	}
 	m.frontEpoch++
 	m.mu.Unlock()
+	m.syncWatchedCLIProcesses()
 	m.notify()
 }
 
@@ -350,8 +351,54 @@ func (m *TargetManager) SetTargetEnabled(id string, enabled bool) error {
 	}
 	m.frontEpoch++
 	m.mu.Unlock()
+	m.syncWatchedCLIProcesses()
 	m.notify()
 	return nil
+}
+
+// syncWatchedCLIProcesses informs internal/macos of the exact RequireProcess CLI names
+// needed by currently enabled targets so fillCLIProcesses skips unneeded PID scans.
+func (m *TargetManager) syncWatchedCLIProcesses() {
+	if _, isMock := m.exec.(*macos.MockExecutor); isMock {
+		return
+	}
+	m.mu.RLock()
+	watched := make([]string, 0, 2)
+	seen := make(map[string]struct{})
+	for _, id := range m.order {
+		if !m.isEnabledLocked(id) {
+			continue
+		}
+		if a, ok := m.adapters[id]; ok {
+			if req := strings.ToLower(strings.TrimSpace(a.MatchRule().RequireProcess)); req != "" {
+				if _, dup := seen[req]; !dup {
+					seen[req] = struct{}{}
+					watched = append(watched, req)
+				}
+			}
+		}
+	}
+	m.mu.RUnlock()
+	macos.SetWatchedCLIProcesses(watched)
+}
+
+// CachedFrontmost returns the most recently observed frontmost macOS app in O(1) without syscalls.
+func (m *TargetManager) CachedFrontmost() macos.FrontmostApp {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.frontmost
+}
+
+// MatchFrontmostTarget returns the enabled TargetAdapter matching front (honoring RequireProcess
+// and excluding Vibe Key Studio), or nil if front is a non-AI app.
+func (m *TargetManager) MatchFrontmostTarget(front macos.FrontmostApp) TargetAdapter {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	id := m.matchFrontmostLocked(front)
+	if id == "" {
+		return nil
+	}
+	return m.adapters[id]
 }
 
 // LastNonTargetApp returns the most recently observed non-target macOS app (excluding Vibe Key Studio).
@@ -392,10 +439,10 @@ func (m *TargetManager) notify() {
 	}
 }
 
-// Start begins periodic frontmost-app and target-status polling until Stop or ctx cancel.
+// Start begins event-driven NSWorkspace reaction + calm maintenance polling until Stop or ctx cancel.
 func (m *TargetManager) Start(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
-		interval = 2 * time.Second
+		interval = 15 * time.Second
 	}
 	m.mu.Lock()
 	if m.cancelPoll != nil {
@@ -406,10 +453,28 @@ func (m *TargetManager) Start(ctx context.Context, interval time.Duration) {
 	done := make(chan struct{})
 	m.cancelPoll = cancel
 	m.pollDone = done
+	_, isMock := m.exec.(*macos.MockExecutor)
 	m.mu.Unlock()
+
+	wsSigCh := make(chan struct{}, 1)
+	if !isMock {
+		m.syncWatchedCLIProcesses()
+		macos.SetWorkspaceChangeCallback(func() {
+			select {
+			case wsSigCh <- struct{}{}:
+			default:
+			}
+		})
+		macos.StartWorkspaceObserver()
+	}
 
 	go func() {
 		defer close(done)
+		defer func() {
+			if !isMock {
+				macos.ClearWorkspaceChangeCallback()
+			}
+		}()
 		m.PollOnce(pollCtx)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -417,6 +482,8 @@ func (m *TargetManager) Start(ctx context.Context, interval time.Duration) {
 			select {
 			case <-pollCtx.Done():
 				return
+			case <-wsSigCh:
+				m.PollOnce(pollCtx)
 			case <-ticker.C:
 				m.PollOnce(pollCtx)
 			}
@@ -455,11 +522,13 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 	m.mu.RLock()
 	startFrontEpoch := m.frontEpoch
 	adapters := make([]TargetAdapter, 0, len(m.order))
+	enabledByID := make(map[string]bool, len(m.order))
 	prevStatuses := make(map[string]AgentStatus, len(m.order))
 	startStatusEpochs := make(map[string]uint64, len(m.order))
 	for _, id := range m.order {
 		if a, ok := m.adapters[id]; ok {
 			adapters = append(adapters, a)
+			enabledByID[id] = m.isEnabledLocked(id)
 			prevStatuses[id] = m.statuses[id].Status
 			startStatusEpochs[id] = m.statusEpochs[id]
 		}
@@ -496,6 +565,21 @@ func (m *TargetManager) PollOnce(ctx context.Context) {
 		var err error
 
 		if hasBulkSnap {
+			// Fast skip for disabled targets that aren't running in the bulk snapshot (avoids T3 SQLite/TCP/JSONL work).
+			if !enabledByID[a.ID()] && !matchRuleRunningFromSnapshot(a.MatchRule(), runSnap) {
+				results = append(results, probeResult{
+					id:      a.ID(),
+					running: false,
+					snap: StatusSnapshot{
+						TargetID:  a.ID(),
+						Status:    StatusOffline,
+						Source:    "process",
+						UpdatedAt: now,
+					},
+					hasSnap: true,
+				})
+				continue
+			}
 			if sa, ok := a.(SnapshotAwareAdapter); ok {
 				run = sa.DetectRunningFromSnapshot(pollCtx, runSnap)
 				snap, err = sa.GetStatusFromSnapshot(pollCtx, runSnap)
@@ -1023,6 +1107,53 @@ func (m *TargetManager) GetStatus(id string) StatusSnapshot {
 	}
 }
 
+// ListTargetsShallow returns UI-ready TargetInfo snapshots without deep-cloning full ProfileSpecs
+// (uses ReadOnlyActions when available so StudioService.buildSnapshot avoids ~100 KB of per-call cloning).
+func (m *TargetManager) ListTargetsShallow(_ context.Context) ([]TargetInfo, []map[string]config.ActionSpec) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make([]TargetInfo, 0, len(m.order))
+	acts := make([]map[string]config.ActionSpec, 0, len(m.order))
+	frontID := m.matchFrontmostLocked(m.frontmost)
+
+	for _, id := range m.order {
+		a, ok := m.adapters[id]
+		if !ok {
+			continue
+		}
+		rule := a.MatchRule()
+		info := TargetInfo{
+			ID:           a.ID(),
+			Name:         a.Name(),
+			Description:  a.Description(),
+			Kind:         a.Kind(),
+			Icon:         a.Icon(),
+			AccentColor:  a.AccentColor(),
+			BundleIDs:    rule.BundleIDs,
+			ProcessNames: rule.ProcessNames,
+			Running:      m.running[id],
+			Enabled:      m.isEnabledLocked(id),
+			Frontmost:    id == frontID,
+			Active:       id == m.activeTargetID,
+			Locked:       m.routingMode == config.RoutingLocked && id == m.lockedTargetID,
+			Status:       m.statuses[id],
+			Capabilities: a.Capabilities(),
+		}
+		var actionMap map[string]config.ActionSpec
+		if rap, ok := a.(ReadOnlyActionsProvider); ok {
+			actionMap = rap.ReadOnlyActions()
+		} else if pp, ok := a.(ProfileProvider); ok {
+			if ps := pp.ProfileSpec(); ps != nil {
+				actionMap = ps.Actions
+			}
+		}
+		out = append(out, info)
+		acts = append(acts, actionMap)
+	}
+	return out, acts
+}
+
 // ListTargets returns UI-ready TargetInfo snapshots in registration order.
 func (m *TargetManager) ListTargets(_ context.Context) []TargetInfo {
 	m.mu.RLock()
@@ -1113,6 +1244,7 @@ func (m *TargetManager) DeleteCustomProfile(id string) error {
 	m.removeAdapterLocked(id)
 	m.frontEpoch++
 	m.mu.Unlock()
+	m.syncWatchedCLIProcesses()
 	m.notify()
 	return nil
 }

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"testing"
+	"time"
 
 	"vibe-key-studio/internal/au05"
 	"vibe-key-studio/internal/engine"
@@ -63,7 +64,8 @@ func BenchmarkBroadcastDirtyCheckSkip(b *testing.B) {
 	})
 	defer unsub()
 
-	// Prime the structural hash once.
+	// Allow initial async VirtualTransport telemetry refresh to settle, then prime broadcast state once.
+	time.Sleep(30 * time.Millisecond)
 	svc.broadcastState()
 	emitted = 0
 
@@ -76,5 +78,19 @@ func BenchmarkBroadcastDirtyCheckSkip(b *testing.B) {
 	}
 	if emitted != 0 {
 		b.Fatalf("expected 0 emitted broadcasts while idle, got %d", emitted)
+	}
+}
+
+func BenchmarkBroadcastHiddenWindowSkip(b *testing.B) {
+	svc := newBenchStudioService(b)
+	SetWindowVisible(svc, false)
+	svc.broadcastState() // settle initial rev
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if svc.broadcastState() {
+			b.Fatal("expected hidden window broadcastState to skip full snapshot")
+		}
 	}
 }

@@ -20,29 +20,29 @@ A pure-Go (`CGO_ENABLED=0`) macOS menu-bar studio that speaks directly to the AU
 
 ---
 
-## Preview (`v0.3.0` Meso-Inspired Native macOS UI)
+## Preview (`v0.4.0` Meso-Inspired Native macOS UI)
 
-Clean 2-pane floating sheet architecture with **Auto / Light / Dark** appearance, **Solid / Glass / Translucent** native window styles, and optional **Hide Dock Icon on Close**, fitting cleanly inside `880×620` (min `760×540`) with zero clutter:
+Airy **5-item sidebar + floating rounded sheet** architecture with **aspect-locked proportional resize (`780×550`–`1080×760`, default `880×620`)**, **Auto / Light / Dark** appearance, **Solid / Glass / Translucent** native vibrancy, optional **Hide Dock Icon on Close**, and an **animated macOS Accessibility permission guide** (solving stale post-reinstall TCC signatures):
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/images/home-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/images/home-light.png" />
-    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.3.0 Home Bento Overview" width="880" />
+    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.4.0 Home Bento Overview" width="880" />
   </picture>
 </p>
 
 <details>
-<summary>View Home Overview, AU05 Device Studio, AI App Profile & General Settings</summary>
+<summary>View Home Overview, AU05 Keys & Knob Studio, AI Apps Hub & General Settings</summary>
 
 <table>
   <tr>
     <td><img src="./docs/images/home-light.png" alt="Home Bento Overview (Light Mode)" /></td>
-    <td><img src="./docs/images/deck-dark.png" alt="AU05 Device Studio with Safe Virtual Preview and Doubao PTT (Dark Mode)" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="AU05 Keys & Knob Studio with Safe Virtual Preview and Doubao PTT (Dark Mode)" /></td>
   </tr>
   <tr>
-    <td><img src="./docs/images/targets-light.png" alt="Dedicated AI App Profile (Codex Routing, Hooks & Shortcuts)" /></td>
-    <td><img src="./docs/images/settings-light.png" alt="Settings › General (Window Style, Appearance & Dock Toggle)" /></td>
+    <td><img src="./docs/images/targets-light.png" alt="AI Apps Hub (Search, Filter, Per-App Enable & Shortcut Recording)" /></td>
+    <td><img src="./docs/images/settings-light.png" alt="Settings › General (Global Foreground Mode, Window Style & Dock Toggle)" /></td>
   </tr>
 </table>
 
@@ -52,24 +52,26 @@ Clean 2-pane floating sheet architecture with **Auto / Light / Dark** appearance
 
 ## Key Features
 
-- **Direct Pure-Go AU05 HID Driver (No Ulanzi Studio Needed)**
-  - Uses `ebitengine/purego` to open **only** AU05 Vendor Interface 3 (`VID 0xFFF1`, `PID 0x00DD`, `Usage Page 0xFFFC`, Report `0x55`) via `IOKit.framework`, avoiding conflicts with macOS keyboard HID drivers on Interface 2.
-  - Implements **zero-allocation (`0 allocs/op`)** 32-round TEA/ECB framing, `20ms` mechanical switch debounce (`0ms` initial down latency for PTT), `Software Online` handoff, 1 Hz heartbeat, macOS **Sleep/Wake & exit synchronous `Software Offline`** restoration, App Nap protection, and a built-in **Virtual Simulator**.
-- **Push-to-Talk (Doubao Voice Input) & 3-Tier Input Box Auto-Focus**
-  - Layer 1 Key 1 defaults to `push_to_talk`, emitting pure-Go `CoreGraphics` `kCGEventFlagsChanged` events for **Right Option (`right_opt`)** — fully customizable to Left Option, Right Command, Fn/Globe, or any custom shortcut.
-  - **3-Tier Auto-Focus**: Tier 0 (`0ms` pass-through if focus is already inside a text box or terminal) → Tier 1 (native focus shortcut for Cursor / Windsurf / Zed) → Tier 2 (`AXUIElement` with `AXManualAccessibility=true` locating the bottom-most editable `AXTextArea` in Electron apps like Antigravity, Codex, T3 Code, with cursor-restoring click fallback).
-  - Optional automatic Doubao IME activation (`com.bytedance.inputmethod.doubaoime` via Carbon `TISSelectInputSource`), optional auto-send (`Return`) on release, and a safety release watchdog so modifiers never stay stuck.
-- **9 Built-in AI Assistants + Zero-Code Custom Profiles & Config Backup**
-  - Ships with rich & declarative adapters for **Antigravity**, **Codex**, **Claude Desktop**, **T3 Code**, **Claude Code (CLI)** (supporting iTerm2, Terminal, Ghostty, Warp, Tabby, Alacritty, WezTerm, Kitty — strictly gated on active `claude` process), **Cursor**, **Windsurf**, **Zed**, and **OpenCode**.
-  - Supports **Auto-Follow Active App** (sticky to the last matched AI app when switching to Finder, browser, or Vibe Key Studio itself) and **Locked Target** mode.
-  - Add any custom macOS app directly from the UI (`~/.config/vibe-key-studio/profiles/*.json`), plus atomic **Config Export / Import** bundles with pre-write validation.
-- **Dynamic Context-Aware Keycaps, Loopback Hooks & One-Click Self-Check**
-  - Built-in localhost-only webhook receiver (`http://127.0.0.1:17865/v1/hook/{targetId}`, fail-open `200 {}`) and one-click idempotent Hook Installers (with `.bak` backups) for Antigravity, Codex, Claude Code, and Cursor.
-  - Keycaps dynamically reflect live agent state: glowing amber **Approve** & rose **Reject** when `waiting_approval`, **Stop** while `running`, and **Send / New Chat** when idle.
-  - Includes a calm **3-step readiness card**, **One-Click System Self-Check** (permissions, Doubao IME, AI targets, Hook server, probe latency, AU05 hardware), and **Reset Layer Defaults**.
-- **Meso-Inspired Native macOS UI, Window Styles & 100× Performance**
-  - Supports **Auto / Light / Dark** themes, **Solid / Glass / Translucent** native window vibrancy, **Hide Dock Icon on Close**, safe virtual preview stage, GPU-only micro-animations, and full **`reducedMotion` / `prefers-reduced-motion`** support.
-  - Hot-loop subprocess forks eliminated: measured on Apple M1 Pro (`CGO_ENABLED=0`) — `FrontmostApp` **`~3.5 µs`** (**>4,000×** faster than `lsappinfo`), bulk 9-target `PollOnce` **`~3–4 ms`** (`10.5 µs` hot loop), T3 SQLite cache hit **`~6.3 µs`**, AU05 TEA codec **`0 B/op, 0 allocs/op`**, validated by 10,000-event leak-free soak tests.
+- **Direct Pure-Go AU05 HID Driver (Exact 100% Battery + WorkBuddy Popup Suppression)**
+  - Uses `ebitengine/purego` to speak directly to AU05 Vendor Interface 3 (`VID 0xFFF1`, `PID 0x00DD`, `Usage Page 0xFFFC`, Report `0x55`) via `IOKit.framework`, with optional non-fatal Interface 2 seize (`kIOHIDOptionsTypeSeizeDevice`) to block WorkBuddy-edition offline popups while running (gracefully skipped without Input Monitoring, synchronously released on close/sleep).
+  - Decodes real hardware `OpBattery` frames (`mV` voltage + exact `0..100%`) and firmware versions (`1.4.6`), with **zero-allocation (`0 allocs/op`)** 32-round TEA/ECB framing, full 4-control Short/Double/Long gesture matrix (`0ms` down latency for PTT), automatic standby-wake `Software Online` re-arming, synchronous `Software Offline` restoration, and a built-in **Virtual Simulator**.
+- **Default Global Foreground Mode + Doubao Push-to-Talk (PTT)**
+  - Default `autoJumpOnKey: false`: **Key 1 (Doubao Right Option PTT)** and **Knob Scroll** act directly on whichever app is currently frontmost (Chrome, WeChat, Notes, Codex, Antigravity) without stealing focus; **Keys 2 & 3** dispatch app-specific shortcuts in enabled AI apps or clean `Return`/`Escape` fallbacks in regular apps; **Knob Short Press (`ActionFocus`)** is the dedicated explicit Show / Toggle-Back AI App button.
+  - 3-tier chat input auto-focus (`0ms` pass-through → native shortcut → cached `AXUIElement` composer discovery), optional Doubao IME switch, optional auto-send, and safety modifier watchdog.
+- **9 Built-in AI Assistants + Click-to-Record Shortcuts + Per-App Enable**
+  - Verified built-in shortcuts for **Antigravity** (`⌥↑`/`⌥↓` session cycling), **Codex** (`com.openai.codex`/`com.openai.chat`, `⌘⌥[`/`]`, `⌘⌥B`), **T3 Code** (`⌃Tab`/`⌘⇧A`), **Cursor** (`⌘[`/`]`, `⌘.`, `⌘⇧L`), **Claude Desktop**, **Claude Code (CLI)**, **Windsurf**, **Zed**, and **OpenCode**.
+  - Toggle per-app active scope individually, click any shortcut pill to record a custom combo (with 1-click reset), add zero-code custom profiles, and export/import atomic config snapshots.
+- **Meso Native macOS UI, Animated TCC Permission Guide & 100×–18,000× Performance**
+  - Airy 5-item sidebar (`Home`, `Keys & Knob`, `AI Apps`, `Recipes`, `Stats`), native **Solid / Glass / Translucent** vibrancy, aspect-locked resize, Vue `shallowRef` reactivity, and an interactive **macOS Accessibility Permission Guide** (animated micro-diagram demonstrating stale-signature `−` removal & `+` re-add with zero-waste 1s auto-detection).
+  - Event-driven & zero-alloc architecture (measured on Apple M1 Pro `darwin/arm64`):
+
+  | Benchmark | Before | `v0.4.0` Measured | Speedup |
+  | :--- | ---: | ---: | :--- |
+  | `BroadcastHiddenWindowSkip` (tray idle) | `371 µs / 283 KB / 1,237 allocs` | **`20.7 ns / 0 B / 0 allocs`** | **17,953×, 0 B** |
+  | `BroadcastDirtyCheckSkip` (unchanged) | `371 µs / 283 KB / 1,237 allocs` | **`20.9 ns / 0 B / 0 allocs`** | **17,747×, 0 B** |
+  | `FrontmostAppCached` (`NSWorkspace`) | `3,455 ns / 1,864 B / 48 allocs` | **`4.03 ns / 0 B / 0 allocs`** | **858×, 0 B** |
+  | `GetSnapshot` (full state snapshot) | `261 µs / 173 KB / 1,057 allocs` | **`5.84 µs / 12.8 KB / 46 allocs`** | **44.7×, 23× fewer allocs** |
+  | `GlobalForegroundPTTAndScroll` | `100–650 ms` *(with focus jump)* | **`555 ns`** *(`<1ms` live)* | **>100×, 0 focus hijack** |
 
 ---
 

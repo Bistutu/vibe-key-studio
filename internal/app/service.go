@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -40,20 +40,34 @@ type HardwareSettings struct {
 
 // DeviceSnapshot is the UI-ready view of AU05 hardware / simulator state.
 type DeviceSnapshot struct {
-	TransportMode   string           `json:"transportMode"` // auto | hardware | virtual
-	Connected       bool             `json:"connected"`
-	BodyOnline      bool             `json:"bodyOnline"`
-	VID             string           `json:"vid"`
-	PID             string           `json:"pid"`
-	Product         string           `json:"product"`
-	FirmwareVersion string           `json:"firmwareVersion"`
-	HardwareVersion string           `json:"hardwareVersion"`
-	SerialNumber    string           `json:"serialNumber"`
-	BatteryLevel    int              `json:"batteryLevel"`
-	Charging        bool             `json:"charging"`
-	ConnectionHint  string           `json:"connectionHint,omitempty"`
-	Settings        HardwareSettings `json:"settings"`
-	PressedControls []int            `json:"pressedControls"`
+	TransportMode    string           `json:"transportMode"` // auto | hardware | virtual
+	Connected        bool             `json:"connected"`
+	BodyOnline       bool             `json:"bodyOnline"`
+	VID              string           `json:"vid"`
+	PID              string           `json:"pid"`
+	Product          string           `json:"product"`
+	FirmwareVersion  string           `json:"firmwareVersion"`
+	HardwareVersion  string           `json:"hardwareVersion"`
+	SerialNumber     string           `json:"serialNumber"`
+	BatteryLevel     int              `json:"batteryLevel"`
+	BatteryVoltageMV int              `json:"batteryVoltageMv,omitempty"`
+	Charging         bool             `json:"charging"`
+	Interface2Seized bool             `json:"interface2Seized,omitempty"`
+	ConnectionHint   string           `json:"connectionHint,omitempty"`
+	Settings         HardwareSettings `json:"settings"`
+	PressedControls  []int            `json:"pressedControls"`
+}
+
+// TraySummary is the tiny scalar projection used to refresh the macOS menu bar tray
+// when the main window is hidden in tray (zero buildSnapshot, zero JSON reflection).
+type TraySummary struct {
+	ActiveTargetID   string
+	ActiveTargetName string
+	ActiveStatus     targets.AgentStatus
+	RoutingMode      config.RoutingMode
+	AutoJumpOnKey    bool
+	ActiveLayer      int
+	LayerNames       []string
 }
 
 // KeySlotView is the UI representation of a single AU05 key binding.
@@ -164,6 +178,7 @@ type StudioState struct {
 	ShowHUD             bool                   `json:"showHud"`
 	OnboardingDismissed bool                   `json:"onboardingDismissed"`
 	RoutingMode         config.RoutingMode     `json:"routingMode"`
+	AutoJumpOnKey       bool                   `json:"autoJumpOnKey"`
 	ActiveTargetID      string                 `json:"activeTargetId"`
 	FrontmostBundleID   string                 `json:"frontmostBundleId"`
 	FrontmostAppName    string                 `json:"frontmostAppName"`
@@ -235,14 +250,21 @@ type StudioService struct {
 	unsubs            []func()
 	nextSubID         int
 	stateSubs         map[int]func(StudioState)
+	rawSubs           map[int]func([]byte)
 	onTraySync        func(StudioState)
+	onTraySummary     func(TraySummary)
 	onThemeSync       func(string)
 	onWindowStyleSync func(string)
 	onHideDockSync    func(bool)
 	onHUDFeedback     func(title, body string)
 	revision          uint64
-	lastBroadcastHash [32]byte
+	stateRev          atomic.Uint64
+	windowVisible     atomic.Bool
+	lastBroadcastRev  uint64
+	lastTrayRev       uint64
 	hasBroadcast      bool
+	hasDevKey         bool
+	lastDevKey        deviceVisibleKey
 
 	// Serialized background workers (prevent HID thread blocking, LED goroutine pileup, and broadcast revision races).
 	workerCancel   context.CancelFunc
@@ -336,10 +358,13 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 		au05Mgr:         au05Mgr,
 		lastHookEventAt: make(map[string]time.Time),
 		stateSubs:       make(map[int]func(StudioState)),
+		rawSubs:         make(map[int]func([]byte)),
 		broadcastSigCh:  make(chan struct{}, 1),
 		inputCh:         make(chan au05.InputEvent, inputQueueDepth),
 		ledSigCh:        make(chan struct{}, 1),
 	}
+	svc.windowVisible.Store(true)
+	svc.stateRev.Store(1)
 
 	svc.hookSrv = targets.NewHookServer(hookPort, func(snap targets.StatusSnapshot) {
 		svc.mu.Lock()
@@ -377,6 +402,58 @@ func NewStudioService(opts ServiceOptions) (*StudioService, error) {
 
 	svc.registerSubscriptions()
 	return svc, nil
+}
+
+// deviceVisibleKey captures only UI-visible fields of au05.DeviceState so silent
+// 1Hz heartbeat LastSeen updates never trigger spurious stateRev bumps or IPC broadcasts.
+type deviceVisibleKey struct {
+	mode             au05.TransportMode
+	connected        bool
+	deviceOnline     bool
+	batteryPercent   int
+	batteryVoltageMV int
+	charging         bool
+	interface2Seized bool
+	inputMonitoring  bool
+	fw               string
+	hw               string
+	sn               string
+	hint             string
+	standbySec       uint32
+	sleepSec         uint32
+	nrLevel          int
+	ledMode          au05.LEDMode
+	brightness       int
+	pressedMask      uint8
+}
+
+func makeDeviceVisibleKey(dev au05.DeviceState) deviceVisibleKey {
+	var mask uint8
+	for _, c := range dev.PressedControls {
+		if c >= 0 && c < 8 {
+			mask |= 1 << uint(c)
+		}
+	}
+	return deviceVisibleKey{
+		mode:             dev.Mode,
+		connected:        dev.Connected,
+		deviceOnline:     dev.DeviceOnline,
+		batteryPercent:   dev.BatteryPercent,
+		batteryVoltageMV: dev.BatteryVoltageMV,
+		charging:         dev.Charging,
+		interface2Seized: dev.Interface2Seized,
+		inputMonitoring:  dev.InputMonitoringGranted,
+		fw:               dev.FirmwareVersion,
+		hw:               dev.HardwareVersion,
+		sn:               dev.DeviceSN,
+		hint:             dev.ConnectionHint,
+		standbySec:       dev.StandbySeconds,
+		sleepSec:         dev.SleepSeconds,
+		nrLevel:          dev.NoiseReductionLevel,
+		ledMode:          dev.LEDMode,
+		brightness:       dev.Brightness,
+		pressedMask:      mask,
+	}
 }
 
 func (s *StudioService) registerSubscriptions() {
@@ -438,7 +515,15 @@ func (s *StudioService) registerSubscriptions() {
 		if !dev.Connected || !dev.DeviceOnline {
 			s.actionEngine.ReleaseActivePTT(context.Background())
 		}
-		s.requestBroadcast()
+		key := makeDeviceVisibleKey(dev)
+		s.mu.Lock()
+		changed := !s.hasDevKey || s.lastDevKey != key
+		s.hasDevKey = true
+		s.lastDevKey = key
+		s.mu.Unlock()
+		if changed {
+			s.requestBroadcast()
+		}
 	}))
 
 	unsubs = append(unsubs, s.targetMgr.Subscribe(func() {
@@ -459,6 +544,57 @@ func SetTraySyncCallback(s *StudioService, fn func(StudioState)) {
 	s.mu.Lock()
 	s.onTraySync = fn
 	s.mu.Unlock()
+}
+
+// SetTraySummaryCallback registers a lightweight scalar hook for updating the macOS menu bar tray
+// without building or marshaling full StudioState snapshots when the main window is hidden.
+func SetTraySummaryCallback(s *StudioService, fn func(TraySummary)) {
+	s.mu.Lock()
+	s.onTraySummary = fn
+	s.mu.Unlock()
+}
+
+// SetWindowVisible tracks whether the main GUI window is currently visible & unminimized.
+// When hidden with zero SSE clients, broadcastState skips buildSnapshot & JSON completely (0 B/op).
+func SetWindowVisible(s *StudioService, visible bool) {
+	prev := s.windowVisible.Swap(visible)
+	if visible && !prev {
+		s.requestBroadcast()
+	}
+}
+
+// BuildTraySummary returns a lightweight scalar TraySummary without building a full StudioState snapshot.
+func BuildTraySummary(s *StudioService) TraySummary {
+	return s.buildTraySummary()
+}
+
+func (s *StudioService) buildTraySummary() TraySummary {
+	activeID := s.targetMgr.ActiveTargetID()
+	activeName := activeID
+	if a, ok := s.targetMgr.Get(activeID); ok {
+		activeName = a.Name()
+	}
+	status := s.targetMgr.GetStatus(activeID).Status
+	routingMode := s.targetMgr.RoutingMode()
+	activeLayer := s.actionEngine.ActiveLayer()
+
+	s.mu.RLock()
+	autoJump := s.cfg.AutoJumpOnKey
+	layerNames := make([]string, len(s.cfg.Layers))
+	for idx, l := range s.cfg.Layers {
+		layerNames[idx] = fmt.Sprintf("Layer %d: %s", idx+1, strings.TrimPrefix(l.Name, fmt.Sprintf("Layer %d: ", idx+1)))
+	}
+	s.mu.RUnlock()
+
+	return TraySummary{
+		ActiveTargetID:   activeID,
+		ActiveTargetName: activeName,
+		ActiveStatus:     status,
+		RoutingMode:      routingMode,
+		AutoJumpOnKey:    autoJump,
+		ActiveLayer:      activeLayer,
+		LayerNames:       layerNames,
+	}
 }
 
 // SetThemeSyncCallback registers a hook invoked whenever the user changes the app theme so native macOS chrome stays in sync.
@@ -523,7 +659,7 @@ func HandleSystemWake(s *StudioService) {
 	s.requestBroadcast()
 }
 
-// SubscribeState registers an in-process listener (used by HTTP SSE bridge).
+// SubscribeState registers an in-process listener (used by tests & callers needing typed StudioState).
 func SubscribeState(s *StudioService, fn func(StudioState)) func() {
 	if fn == nil {
 		return func() {}
@@ -537,6 +673,25 @@ func SubscribeState(s *StudioService, fn func(StudioState)) func() {
 	return func() {
 		s.mu.Lock()
 		delete(s.stateSubs, id)
+		s.mu.Unlock()
+	}
+}
+
+// SubscribeRawState registers an in-process listener receiving a single pre-marshaled SSE frame
+// (`event: stateUpdated\ndata: {...}\n\n`) so N SSE clients share 1 JSON marshal per broadcast.
+func SubscribeRawState(s *StudioService, fn func([]byte)) func() {
+	if fn == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.nextSubID++
+	id := s.nextSubID
+	s.rawSubs[id] = fn
+	s.mu.Unlock()
+
+	return func() {
+		s.mu.Lock()
+		delete(s.rawSubs, id)
 		s.mu.Unlock()
 	}
 }
@@ -586,10 +741,10 @@ func StartService(s *StudioService, ctx context.Context) error {
 	s.syncPersistedPrefsToVirtualDevice()
 
 	if !s.disablePolling {
-		s.targetMgr.Start(ctx, 2*time.Second)
+		s.targetMgr.Start(ctx, 15*time.Second)
 	}
 
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return nil
 }
 
@@ -693,6 +848,7 @@ func CloseService(s *StudioService) error {
 	s.closed = true
 	s.started = false
 	s.onTraySync = nil
+	s.onTraySummary = nil
 	s.onThemeSync = nil
 	s.onHUDFeedback = nil
 	unsubs := s.unsubs
@@ -742,8 +898,9 @@ drained:
 	return nil
 }
 
-// requestBroadcast schedules an asynchronous coalesced state broadcast.
+// requestBroadcast marks state dirty and schedules an asynchronous coalesced state broadcast.
 func (s *StudioService) requestBroadcast() {
+	s.stateRev.Add(1)
 	s.mu.RLock()
 	closed := s.closed
 	s.mu.RUnlock()
@@ -756,59 +913,109 @@ func (s *StudioService) requestBroadcast() {
 	}
 }
 
-// broadcastState computes a structural dirty-check hash strictly serialized under broadcastMu.
-// Returns true iff state changed and was broadcast; unchanged polls emit 0 IPC/SSE frames.
+func (s *StudioService) markDirtyAndBroadcast() bool {
+	s.stateRev.Add(1)
+	return s.broadcastState()
+}
+
+// broadcastState performs an O(1) revision dirty-check strictly serialized under broadcastMu.
+// When hidden in tray with zero SSE clients, skips buildSnapshot & JSON completely (0 B/op)
+// and updates only the scalar TraySummary. When visible and unchanged, skips in <100 ns (0 B/op).
 func (s *StudioService) broadcastState() bool {
 	s.broadcastMu.Lock()
 	defer s.broadcastMu.Unlock()
+
+	curRev := s.stateRev.Load()
 
 	s.mu.RLock()
 	if s.closed {
 		s.mu.RUnlock()
 		return false
 	}
+	hasStateSubs := len(s.stateSubs) > 0
+	hasRawSubs := len(s.rawSubs) > 0
+	hasLegacyTray := s.onTraySync != nil
+	traySummaryFn := s.onTraySummary
+	hasBroadcast := s.hasBroadcast
+	lastBroadcastRev := s.lastBroadcastRev
+	lastTrayRev := s.lastTrayRev
 	s.mu.RUnlock()
 
-	snap := s.buildSnapshot(0, time.Time{})
-	raw, err := json.Marshal(snap)
-	var hash [32]byte
-	if err == nil {
-		hash = sha256.Sum256(raw)
+	// Fast path 1: Main window hidden in tray and zero external subscribers -> 0 buildSnapshot, 0 JSON!
+	if !s.windowVisible.Load() && !hasStateSubs && !hasRawSubs && !hasLegacyTray {
+		if curRev == lastTrayRev {
+			return false
+		}
+		s.mu.Lock()
+		s.lastTrayRev = curRev
+		s.mu.Unlock()
+		if traySummaryFn != nil {
+			traySummaryFn(s.buildTraySummary())
+		}
+		return false
 	}
+
+	// Fast path 2: No state mutation since last broadcast -> 0 buildSnapshot, 0 JSON, 0 allocs!
+	if hasBroadcast && curRev == lastBroadcastRev {
+		return false
+	}
+
+	snap := s.buildSnapshot(0, time.Time{})
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return false
 	}
-	if err == nil && s.hasBroadcast && hash == s.lastBroadcastHash {
-		s.mu.Unlock()
-		return false
-	}
 	s.revision++
 	rev := s.revision
-	if err == nil {
-		s.lastBroadcastHash = hash
-		s.hasBroadcast = true
+	s.lastBroadcastRev = curRev
+	s.lastTrayRev = curRev
+	s.hasBroadcast = true
+
+	var subs []func(StudioState)
+	if len(s.stateSubs) > 0 {
+		subs = make([]func(StudioState), 0, len(s.stateSubs))
+		for _, fn := range s.stateSubs {
+			subs = append(subs, fn)
+		}
 	}
-	subs := make([]func(StudioState), 0, len(s.stateSubs))
-	for _, fn := range s.stateSubs {
-		subs = append(subs, fn)
+	var rawSubs []func([]byte)
+	if len(s.rawSubs) > 0 {
+		rawSubs = make([]func([]byte), 0, len(s.rawSubs))
+		for _, fn := range s.rawSubs {
+			rawSubs = append(rawSubs, fn)
+		}
 	}
 	trayFn := s.onTraySync
+	traySumFn := s.onTraySummary
 	s.mu.Unlock()
 
 	snap.Revision = rev
 	snap.UpdatedAt = time.Now().UTC()
 
-	if s.emitMyGoEvents {
+	if s.emitMyGoEvents && s.windowVisible.Load() {
 		StateUpdated.Broadcast(snap)
 	}
 	for _, fn := range subs {
 		fn(snap)
 	}
+	if len(rawSubs) > 0 {
+		if data, err := json.Marshal(snap); err == nil {
+			frame := make([]byte, 0, len(data)+28)
+			frame = append(frame, "event: stateUpdated\ndata: "...)
+			frame = append(frame, data...)
+			frame = append(frame, '\n', '\n')
+			for _, fn := range rawSubs {
+				fn(frame)
+			}
+		}
+	}
 	if trayFn != nil {
 		trayFn(snap)
+	}
+	if traySumFn != nil {
+		traySumFn(s.buildTraySummary())
 	}
 	return true
 }
@@ -899,23 +1106,29 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 	}
 	s.mu.RUnlock()
 
-	targetInfos := s.targetMgr.ListTargets(ctx)
+	targetInfos, targetActions := s.targetMgr.ListTargetsShallow(ctx)
 	targetViews := make([]TargetView, 0, len(targetInfos))
-	for _, info := range targetInfos {
-		actions := map[string]config.ActionSpec{}
-		if info.Profile != nil && info.Profile.Actions != nil {
-			for k, v := range info.Profile.Actions {
+	for i, info := range targetInfos {
+		baseActions := targetActions[i]
+		overridden := cfgCopy.OverriddenActionIDs(info.ID)
+		var actions map[string]config.ActionSpec
+		if len(overridden) > 0 {
+			actions = make(map[string]config.ActionSpec, len(baseActions)+len(overridden))
+			for k, v := range baseActions {
 				actions[k] = v
 			}
-		}
-		overridden := cfgCopy.OverriddenActionIDs(info.ID)
-		for _, actID := range overridden {
-			if keys := cfgCopy.GetShortcutOverride(info.ID, actID); len(keys) > 0 {
-				actions[actID] = config.ActionSpec{
-					Type: "shortcut",
-					Keys: keys,
+			for _, actID := range overridden {
+				if keys := cfgCopy.GetShortcutOverride(info.ID, actID); len(keys) > 0 {
+					actions[actID] = config.ActionSpec{
+						Type: "shortcut",
+						Keys: keys,
+					}
 				}
 			}
+		} else if baseActions != nil {
+			actions = baseActions
+		} else {
+			actions = map[string]config.ActionSpec{}
 		}
 		bundleIDs := info.BundleIDs
 		if bundleIDs == nil {
@@ -1100,6 +1313,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		ShowHUD:             cfgCopy.ShowHUD,
 		OnboardingDismissed: cfgCopy.OnboardingDismissed,
 		RoutingMode:         s.targetMgr.RoutingMode(),
+		AutoJumpOnKey:       cfgCopy.AutoJumpOnKey,
 		ActiveTargetID:      s.targetMgr.ActiveTargetID(),
 		FrontmostBundleID:   front.BundleID,
 		FrontmostAppName:    front.Name,
@@ -1118,10 +1332,12 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 			Product:         "Ulanzi AU05 Vibe Key",
 			FirmwareVersion: fw,
 			HardwareVersion: hw,
-			SerialNumber:    sn,
-			BatteryLevel:    battery,
-			Charging:        dev.Charging,
-			ConnectionHint:  dev.ConnectionHint,
+			SerialNumber:     sn,
+			BatteryLevel:     battery,
+			BatteryVoltageMV: dev.BatteryVoltageMV,
+			Charging:         dev.Charging,
+			Interface2Seized: dev.Interface2Seized,
+			ConnectionHint:   dev.ConnectionHint,
 			Settings:        hwSettings,
 			PressedControls: pressed,
 		},
@@ -1205,7 +1421,7 @@ func (s *StudioService) SimulateInput(control int, gesture string) (StudioState,
 		Timestamp:   time.Now().UTC(),
 	}
 	s.actionEngine.HandleInputEvent(ctx, ev)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1223,7 +1439,7 @@ func (s *StudioService) UpdatePTTConfig(ptt config.PTTConfig) (StudioState, erro
 	if err := s.actionEngine.UpdatePTTConfig(ptt); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1241,7 +1457,7 @@ func (s *StudioService) TriggerAction(targetID string, actionID string) (StudioS
 		targetID,
 		nil,
 	)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1250,7 +1466,7 @@ func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
 	if err := s.actionEngine.SetActiveLayer(layerIndex); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	layers := s.actionEngine.Layers()
 	if layerIndex >= 0 && layerIndex < len(layers) {
 		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已切换到 Layer %d · %s", layerIndex+1, layers[layerIndex].Name))
@@ -1263,7 +1479,7 @@ func (s *StudioService) ResetLayer(layerIndex int) (StudioState, error) {
 	if err := s.actionEngine.ResetLayer(layerIndex); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1321,7 +1537,7 @@ func (s *StudioService) UpdateLayerKeymap(layer LayerView) (StudioState, error) 
 	if err := s.actionEngine.UpdateLayers(layers); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1336,7 +1552,7 @@ func (s *StudioService) SetTheme(theme string) (StudioState, error) {
 	if themeFn != nil {
 		themeFn(normalized)
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1351,7 +1567,7 @@ func (s *StudioService) SetWindowStyle(style string) (StudioState, error) {
 	if styleFn != nil {
 		styleFn(normalized)
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1365,7 +1581,7 @@ func (s *StudioService) SetHideDockOnClose(hide bool) (StudioState, error) {
 	if hideFn != nil {
 		hideFn(hide)
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1375,7 +1591,7 @@ func (s *StudioService) SetReducedMotion(enabled bool) (StudioState, error) {
 	s.cfg.ReducedMotion = enabled
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1385,7 +1601,7 @@ func (s *StudioService) SetShowHUD(enabled bool) (StudioState, error) {
 	s.cfg.ShowHUD = enabled
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1395,7 +1611,7 @@ func (s *StudioService) DismissOnboarding() (StudioState, error) {
 	s.cfg.OnboardingDismissed = true
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1603,7 +1819,7 @@ func (s *StudioService) ImportConfig(rawJSON string) (StudioState, error) {
 	s.au05Mgr.SetDoublePressWindow(time.Duration(imported.Device.DoublePressMs) * time.Millisecond)
 	s.invalidateHookCache()
 	s.syncPersistedPrefsToVirtualDevice()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1619,7 +1835,19 @@ func (s *StudioService) SetRoutingMode(mode string) (StudioState, error) {
 	s.cfg.LockedTarget = s.targetMgr.LockedTargetID()
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
+	return s.GetSnapshot(), err
+}
+
+// SetAutoJumpOnKey toggles whether pressing keys automatically jumps to the active AI target
+// (false = default Global Foreground Mode: keys act in-place on whichever app is frontmost).
+func (s *StudioService) SetAutoJumpOnKey(enabled bool) (StudioState, error) {
+	s.mu.Lock()
+	s.cfg.AutoJumpOnKey = enabled
+	err := s.saveConfigLocked()
+	s.mu.Unlock()
+	s.actionEngine.SyncAutoJumpOnKey(enabled)
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1633,7 +1861,7 @@ func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
 	s.cfg.LockedTarget = targetID
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	if adapter, ok := s.targetMgr.Get(targetID); ok {
 		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
 	}
@@ -1655,7 +1883,7 @@ func (s *StudioService) SetTargetEnabled(targetID string, enabled bool) (StudioS
 	s.mu.Unlock()
 
 	s.actionEngine.SyncDisabledTargets(disabledCopy)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), saveErr
 }
 
@@ -1679,7 +1907,7 @@ func (s *StudioService) SetTargetActionShortcut(targetID string, actionID string
 	s.mu.Unlock()
 
 	s.actionEngine.SyncShortcutOverrides(overridesCopy)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), saveErr
 }
 
@@ -1696,7 +1924,7 @@ func (s *StudioService) ResetTargetShortcuts(targetID string) (StudioState, erro
 	s.mu.Unlock()
 
 	s.actionEngine.SyncShortcutOverrides(overridesCopy)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), saveErr
 }
 
@@ -1711,7 +1939,7 @@ func (s *StudioService) CycleTarget(delta int) (StudioState, error) {
 	s.cfg.LockedTarget = nextID
 	saveErr := s.saveConfigLocked()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), saveErr
 }
 
@@ -1725,7 +1953,7 @@ func (s *StudioService) FocusTarget(targetID string, lock bool) (StudioState, er
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	s.actionEngine.ExecuteAction(ctx, "ui", "目标选择", "聚焦", targets.ActionFocus, targetID, nil)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1763,7 +1991,7 @@ func (s *StudioService) SaveCustomProfile(input CustomProfileInput) (StudioState
 	if _, err := s.targetMgr.SaveCustomProfile(spec); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1772,7 +2000,7 @@ func (s *StudioService) DeleteCustomProfile(targetID string) (StudioState, error
 	if err := s.targetMgr.DeleteCustomProfile(targetID); err != nil {
 		return s.GetSnapshot(), err
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1782,7 +2010,7 @@ func (s *StudioService) InstallHook(targetID string) (StudioState, error) {
 		return s.GetSnapshot(), err
 	}
 	s.invalidateHookCache()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1792,7 +2020,7 @@ func (s *StudioService) UninstallHook(targetID string) (StudioState, error) {
 		return s.GetSnapshot(), err
 	}
 	s.invalidateHookCache()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
@@ -1821,14 +2049,14 @@ func (s *StudioService) SimulateStatus(targetID string, status string, detail st
 	s.mu.Unlock()
 	s.targetMgr.UpdateStatus(snap)
 	s.actionEngine.RecordHookActivity(snap)
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), nil
 }
 
 // RequestAccessibility triggers the macOS Accessibility permission prompt.
 func (s *StudioService) RequestAccessibility() (StudioState, error) {
 	err := s.exec.RequestAccessibility()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1849,7 +2077,7 @@ func (s *StudioService) SetTransportMode(mode string) (StudioState, error) {
 	err := s.saveConfigLocked()
 	s.mu.Unlock()
 	s.syncPersistedPrefsToVirtualDevice()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1859,7 +2087,7 @@ func (s *StudioService) ReconnectDevice() (StudioState, error) {
 	if err == nil {
 		s.syncPersistedPrefsToVirtualDevice()
 	}
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1892,7 +2120,7 @@ func (s *StudioService) syncPersistedPrefsToVirtualDevice() {
 func (s *StudioService) SafeDisconnectDevice() (StudioState, error) {
 	s.actionEngine.ReleaseActivePTT(context.Background())
 	err := s.au05Mgr.SafeDisconnect()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot(), err
 }
 
@@ -1973,7 +2201,7 @@ func (s *StudioService) UpdateDeviceSettings(settings HardwareSettings) (StudioS
 		}
 	}
 
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	if saveErr != nil {
 		return s.GetSnapshot(), saveErr
 	}
@@ -1986,7 +2214,7 @@ func (s *StudioService) ClearActivities() StudioState {
 	s.mu.Lock()
 	s.activitiesCleared = time.Now().UTC()
 	s.mu.Unlock()
-	s.broadcastState()
+	s.markDirtyAndBroadcast()
 	return s.GetSnapshot()
 }
 

@@ -20,6 +20,9 @@ const (
 	defaultPTTActivateDelay = 0 // DarwinExecutor.ActivateApp already polls frontmost + 60ms settle
 )
 
+// skipActivateOnlyParams avoids per-keypress map allocation in Global Foreground Mode.
+var skipActivateOnlyParams = map[string]any{"skipActivate": true}
+
 // KeyPreview describes the live, context-resolved keycap presentation for the UI deck.
 type KeyPreview struct {
 	Label    string           `json:"label"`
@@ -73,7 +76,9 @@ type ActionEngine struct {
 	exec            macos.Executor
 
 	activeLayer     int
-	activities      []ActivityEntry
+	actRing         [maxActivityEntries]ActivityEntry
+	actHead         int // index where next newest entry will be written
+	actCount        int
 	seq             atomic.Uint64
 	nowFn           func() time.Time
 	pttActivateWait time.Duration
@@ -111,7 +116,6 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 		targetMgr:       targetMgr,
 		exec:            executor,
 		activeLayer:     cp.ActiveLayer,
-		activities:      make([]ActivityEntry, 0, maxActivityEntries),
 		nowFn:           time.Now,
 		pttActivateWait: defaultPTTActivateDelay,
 		heldPTTControls: make(map[au05.ControlID]bool),
@@ -179,6 +183,13 @@ func (e *ActionEngine) SyncDevicePrefs(prefs config.DevicePrefs) {
 	}
 	e.mu.Lock()
 	e.cfg.Device = prefs
+	e.mu.Unlock()
+}
+
+// SyncAutoJumpOnKey updates ActionEngine's cached AutoJumpOnKey preference (false = Global Foreground Mode).
+func (e *ActionEngine) SyncAutoJumpOnKey(enabled bool) {
+	e.mu.Lock()
+	e.cfg.AutoJumpOnKey = enabled
 	e.mu.Unlock()
 }
 
@@ -722,15 +733,22 @@ func shortActionLabel(id targets.ActionID) string {
 func (e *ActionEngine) Activities() []ActivityEntry {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	out := make([]ActivityEntry, len(e.activities))
-	copy(out, e.activities)
+	if e.actCount == 0 {
+		return []ActivityEntry{}
+	}
+	out := make([]ActivityEntry, e.actCount)
+	for i := 0; i < e.actCount; i++ {
+		idx := (e.actHead - 1 - i + maxActivityEntries) % maxActivityEntries
+		out[i] = e.actRing[idx]
+	}
 	return out
 }
 
 // ClearActivities atomically empties the activity ring buffer.
 func (e *ActionEngine) ClearActivities() {
 	e.mu.Lock()
-	e.activities = e.activities[:0]
+	e.actHead = 0
+	e.actCount = 0
 	e.mu.Unlock()
 }
 
@@ -931,6 +949,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 	e.cancelAutoSendLocked()
 	pttCfg := e.cfg.PTT
 	pttCfg.TriggerKeys = append([]string(nil), e.cfg.PTT.TriggerKeys...)
+	autoJump := e.cfg.AutoJumpOnKey
 	layerIdx := e.activeLayer
 	activateWait := e.pttActivateWait
 
@@ -986,93 +1005,122 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 		return entry
 	}
 
-	// 1. Resolve target adapter and bring target window to front via adapter's own ActionFocus
-	// (honors Codex "ChatGPT" app name, multi-host running terminal preference, and RequireProcess).
+	// 1. Resolve target adapter.
+	// In default Global Foreground Mode (autoJump == false && targetOverride == ""), Key 1 PTT
+	// NEVER hijacks window focus away from the currently active macOS app (Chrome, WeChat, Notes,
+	// Codex, Antigravity, etc.) and skips invasive AX click-walks on non-AI apps (<0.5ms hot path!).
 	var adapter targets.TargetAdapter
-	if e.targetMgr != nil {
-		if targetOverride != "" {
-			if a, ok := e.targetMgr.Get(targetOverride); ok {
-				adapter = a
-			}
-		}
-		if adapter == nil {
-			adapter = e.targetMgr.ActiveTarget()
-		}
-	}
-
-	if adapter != nil && !e.isTargetEnabled(adapter.ID()) {
-		clearPending(true)
-		entry.TargetID = adapter.ID()
-		entry.TargetName = adapter.Name()
-		entry.OK = false
-		entry.Message = fmt.Sprintf("「%s」未启用，请在应用设置中开启生效", adapter.Name())
-		e.appendActivity(entry)
-		return entry
-	}
-	if adapter == nil && e.targetMgr != nil && len(e.targetMgr.ListTargets(pttCtx)) > 0 {
-		clearPending(true)
-		entry.OK = false
-		entry.Message = "当前没有已启用的 AI 目标应用，请在应用设置中开启生效"
-		e.appendActivity(entry)
-		return entry
-	}
-
 	var primaryBundleID string
 	var focusHint []string
-	if adapter != nil {
-		entry.TargetID = adapter.ID()
-		entry.TargetName = adapter.Name()
-		rule := adapter.MatchRule()
-		if len(rule.BundleIDs) > 0 {
-			primaryBundleID = rule.BundleIDs[0]
-		}
-		if hp, ok := adapter.(targets.FocusInputHintProvider); ok {
-			focusHint = hp.FocusInputShortcut()
-		}
+	allowAutoFocusInput := pttCfg.AutoFocusInput
 
-		// For RequireProcess CLI targets (e.g. claude-code / opencode), never pop open a blank terminal
-		// window when the required CLI process is not actually running.
-		canFocus := true
-		if strings.TrimSpace(rule.RequireProcess) != "" {
-			if run, err := adapter.DetectRunning(pttCtx); err != nil || !run {
-				canFocus = false
-				primaryBundleID = ""
-			}
+	if !autoJump && targetOverride == "" {
+		front, _ := e.exec.FrontmostApp(pttCtx)
+		if e.targetMgr != nil && isValidFrontmostApp(front) {
+			adapter = e.targetMgr.MatchFrontmostTarget(front)
 		}
-
-		alreadyFront := false
-		if canFocus {
-			if front, err := e.exec.FrontmostApp(pttCtx); err == nil {
-				for _, bid := range rule.BundleIDs {
-					if strings.EqualFold(front.BundleID, bid) {
-						alreadyFront = true
-						primaryBundleID = front.BundleID
-						break
-					}
-				}
+		if adapter != nil {
+			entry.TargetID = adapter.ID()
+			entry.TargetName = adapter.Name()
+			primaryBundleID = front.BundleID
+			if hp, ok := adapter.(targets.FocusInputHintProvider); ok {
+				focusHint = hp.FocusInputShortcut()
 			}
-		}
-		if canFocus && !alreadyFront {
-			_ = adapter.ExecuteAction(pttCtx, targets.ActionFocus, nil)
-			if activateWait > 0 {
-				select {
-				case <-pttCtx.Done():
-				case <-time.After(activateWait):
-				}
+		} else {
+			entry.TargetID = "foreground"
+			if strings.TrimSpace(front.Name) != "" {
+				entry.TargetName = front.Name
+			} else {
+				entry.TargetName = "当前前景应用"
 			}
-			// Refresh actual frontmost bundleID (important for multi-host terminals like Ghostty vs iTerm2).
-			if front, err := e.exec.FrontmostApp(pttCtx); err == nil && front.BundleID != "" {
-				for _, bid := range rule.BundleIDs {
-					if strings.EqualFold(front.BundleID, bid) {
-						primaryBundleID = front.BundleID
-						break
-					}
-				}
-			}
+			primaryBundleID = front.BundleID
+			// Skip invasive FocusInputBox click-walks on arbitrary non-AI foreground apps.
+			allowAutoFocusInput = false
 		}
 	} else {
-		entry.TargetID = "system"
-		entry.TargetName = "当前应用"
+		if e.targetMgr != nil {
+			if targetOverride != "" {
+				if a, ok := e.targetMgr.Get(targetOverride); ok {
+					adapter = a
+				}
+			}
+			if adapter == nil {
+				adapter = e.targetMgr.ActiveTarget()
+			}
+		}
+
+		if adapter != nil && !e.isTargetEnabled(adapter.ID()) {
+			clearPending(true)
+			entry.TargetID = adapter.ID()
+			entry.TargetName = adapter.Name()
+			entry.OK = false
+			entry.Message = fmt.Sprintf("「%s」未启用，请在应用设置中开启生效", adapter.Name())
+			e.appendActivity(entry)
+			return entry
+		}
+		if adapter == nil && e.targetMgr != nil && len(e.targetMgr.ListTargets(pttCtx)) > 0 {
+			clearPending(true)
+			entry.OK = false
+			entry.Message = "当前没有已启用的 AI 目标应用，请在应用设置中开启生效"
+			e.appendActivity(entry)
+			return entry
+		}
+
+		if adapter != nil {
+			entry.TargetID = adapter.ID()
+			entry.TargetName = adapter.Name()
+			rule := adapter.MatchRule()
+			if len(rule.BundleIDs) > 0 {
+				primaryBundleID = rule.BundleIDs[0]
+			}
+			if hp, ok := adapter.(targets.FocusInputHintProvider); ok {
+				focusHint = hp.FocusInputShortcut()
+			}
+
+			// For RequireProcess CLI targets (e.g. claude-code / opencode), never pop open a blank terminal
+			// window when the required CLI process is not actually running.
+			canFocus := true
+			if strings.TrimSpace(rule.RequireProcess) != "" {
+				if run, err := adapter.DetectRunning(pttCtx); err != nil || !run {
+					canFocus = false
+					primaryBundleID = ""
+				}
+			}
+
+			alreadyFront := false
+			if canFocus {
+				if front, err := e.exec.FrontmostApp(pttCtx); err == nil {
+					for _, bid := range rule.BundleIDs {
+						if strings.EqualFold(front.BundleID, bid) {
+							alreadyFront = true
+							primaryBundleID = front.BundleID
+							break
+						}
+					}
+				}
+			}
+			if canFocus && !alreadyFront {
+				_ = adapter.ExecuteAction(pttCtx, targets.ActionFocus, nil)
+				if activateWait > 0 {
+					select {
+					case <-pttCtx.Done():
+					case <-time.After(activateWait):
+					}
+				}
+				// Refresh actual frontmost bundleID (important for multi-host terminals like Ghostty vs iTerm2).
+				if front, err := e.exec.FrontmostApp(pttCtx); err == nil && front.BundleID != "" {
+					for _, bid := range rule.BundleIDs {
+						if strings.EqualFold(front.BundleID, bid) {
+							primaryBundleID = front.BundleID
+							break
+						}
+					}
+				}
+			}
+		} else {
+			entry.TargetID = "system"
+			entry.TargetName = "当前应用"
+		}
 	}
 
 	// Abort before FocusInputBox/HoldKeyDown if released/canceled during activation!
@@ -1085,8 +1133,8 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 
 	var details []string
 
-	// 2. Optional 3-tier Auto-Focus Input Box.
-	if pttCfg.AutoFocusInput {
+	// 2. Optional 3-tier Auto-Focus Input Box (enabled AI targets or AutoJumpOnKey mode).
+	if allowAutoFocusInput {
 		focusRes, _ := e.exec.FocusInputBox(pttCtx, primaryBundleID, focusHint)
 		if focusRes.Method != "" {
 			details = append(details, "聚焦:"+focusRes.Method)
@@ -1448,6 +1496,7 @@ func (e *ActionEngine) ExecuteAction(
 	e.mu.RLock()
 	layerIdx := e.activeLayer
 	layerCount := len(e.cfg.Layers)
+	autoJump := e.cfg.AutoJumpOnKey
 	e.mu.RUnlock()
 
 	entry := ActivityEntry{
@@ -1569,7 +1618,7 @@ func (e *ActionEngine) ExecuteAction(
 		return entry
 	}
 
-	// 2. Resolve target adapter.
+	// 2. Resolve target adapter (honoring Global Foreground Mode when AutoJumpOnKey == false).
 	if e.targetMgr == nil {
 		entry.OK = false
 		entry.Message = "TargetManager 未初始化"
@@ -1577,8 +1626,40 @@ func (e *ActionEngine) ExecuteAction(
 		return entry
 	}
 
+	globalForeground := !autoJump && targetOverride == "" && source != "ui" && action != targets.ActionFocus
 	var adapter targets.TargetAdapter
-	if targetOverride != "" {
+	forceSkipActivate := false
+
+	if globalForeground {
+		// Fast path for scroll in Global Foreground Mode: NEVER hijack focus or activate another app!
+		if action == targets.ActionScrollUp || action == targets.ActionScrollDown {
+			return e.executeGlobalForegroundScroll(ctx, entry, action, params)
+		}
+
+		var front macos.FrontmostApp
+		if e.exec != nil {
+			front, _ = e.exec.FrontmostApp(ctx)
+		}
+		if isValidFrontmostApp(front) {
+			if matched := e.targetMgr.MatchFrontmostTarget(front); matched != nil {
+				adapter = matched
+				forceSkipActivate = true
+			} else if isVibeKeyStudioApp(front) {
+				entry.TargetID = "foreground"
+				entry.TargetName = "Vibe Key Studio"
+				entry.OK = true
+				entry.Message = "当前前景为 Vibe Key Studio，按旋钮可快速切往目标 AI 应用"
+				e.appendActivity(entry)
+				return entry
+			} else {
+				return e.executeUniversalForegroundAction(ctx, entry, front, action)
+			}
+		} else {
+			// Empty frontmost (e.g. headless unit test without Frontmost set): route to active target without jump.
+			adapter = e.targetMgr.ActiveTarget()
+			forceSkipActivate = true
+		}
+	} else if targetOverride != "" {
 		a, ok := e.targetMgr.Get(targetOverride)
 		if !ok {
 			entry.OK = false
@@ -1640,7 +1721,7 @@ func (e *ActionEngine) ExecuteAction(
 	}
 
 	if overrideKeys := e.shortcutOverride(adapter.ID(), effectiveAction); len(overrideKeys) > 0 && effectiveAction != targets.ActionFocus {
-		err := e.executeShortcutOverride(ctx, adapter, overrideKeys)
+		err := e.executeShortcutOverride(ctx, adapter, overrideKeys, forceSkipActivate)
 		if err != nil {
 			entry.OK = false
 			if errors.Is(err, macos.ErrAccessibilityRequired) {
@@ -1656,6 +1737,18 @@ func (e *ActionEngine) ExecuteAction(
 	}
 
 	execParams := params
+	if forceSkipActivate && effectiveAction != targets.ActionScrollUp && effectiveAction != targets.ActionScrollDown {
+		if len(execParams) == 0 {
+			execParams = skipActivateOnlyParams
+		} else {
+			cloned := make(map[string]any, len(execParams)+1)
+			for k, v := range execParams {
+				cloned[k] = v
+			}
+			cloned["skipActivate"] = true
+			execParams = cloned
+		}
+	}
 	if effectiveAction == targets.ActionScrollUp || effectiveAction == targets.ActionScrollDown {
 		e.mu.RLock()
 		failAt := e.scrollActFailAt[adapter.ID()]
@@ -1666,7 +1759,7 @@ func (e *ActionEngine) ExecuteAction(
 			scrollStep = config.DefaultScrollStep
 		}
 
-		skipAct := targets.SkipActivateFromParams(execParams)
+		skipAct := forceSkipActivate || targets.SkipActivateFromParams(execParams)
 		if !skipAct {
 			if !failAt.IsZero() && e.nowFn().Sub(failAt) < time.Second {
 				skipAct = true
@@ -1727,23 +1820,136 @@ func (e *ActionEngine) ExecuteAction(
 	return entry
 }
 
-func (e *ActionEngine) executeShortcutOverride(ctx context.Context, adapter targets.TargetAdapter, keys []string) error {
+func (e *ActionEngine) executeGlobalForegroundScroll(ctx context.Context, entry ActivityEntry, action targets.ActionID, params map[string]any) ActivityEntry {
+	if e.exec == nil {
+		entry.OK = false
+		entry.Message = "macOS 执行器未初始化"
+		e.appendActivity(entry)
+		return entry
+	}
+	e.mu.RLock()
+	scrollStep := e.cfg.Device.ScrollStep
+	naturalScroll := e.cfg.Device.NaturalScroll
+	e.mu.RUnlock()
+	if scrollStep <= 0 {
+		scrollStep = config.DefaultScrollStep
+	}
+	steps := targets.ScrollStepsFromParams(params)
+	dir := 1
+	if action == targets.ActionScrollDown {
+		dir = -1
+	}
+	if naturalScroll {
+		dir = -dir
+	}
+	deltaY := dir * scrollStep * steps
+
+	front, _ := e.exec.FrontmostApp(ctx)
+	if matched := e.targetMgr.MatchFrontmostTarget(front); matched != nil {
+		entry.TargetID = matched.ID()
+		entry.TargetName = matched.Name()
+	} else {
+		entry.TargetID = "foreground"
+		if strings.TrimSpace(front.Name) != "" {
+			entry.TargetName = front.Name
+		} else {
+			entry.TargetName = "当前窗口"
+		}
+	}
+
+	if err := e.exec.SendScroll(ctx, deltaY); err != nil {
+		entry.OK = false
+		if errors.Is(err, macos.ErrAccessibilityRequired) {
+			entry.Message = "需要授予 macOS 辅助功能 (Accessibility) 权限以发送快捷键/滚动，请前往「状态与权限」开启"
+		} else {
+			entry.Message = err.Error()
+		}
+	} else {
+		entry.Message = entry.TargetName + " -> " + actionLabel(action)
+	}
+	e.appendActivity(entry)
+	return entry
+}
+
+func (e *ActionEngine) executeUniversalForegroundAction(ctx context.Context, entry ActivityEntry, front macos.FrontmostApp, action targets.ActionID) ActivityEntry {
+	entry.TargetID = "foreground"
+	if strings.TrimSpace(front.Name) != "" {
+		entry.TargetName = front.Name
+	} else {
+		entry.TargetName = "当前前景应用"
+	}
+	if e.exec == nil {
+		entry.OK = false
+		entry.Message = "macOS 执行器未初始化"
+		e.appendActivity(entry)
+		return entry
+	}
+
+	var err error
+	switch action {
+	case targets.ActionSmartConfirm, targets.ActionApprove, targets.ActionSend:
+		err = e.exec.SendShortcut(ctx, []string{"return"})
+	case targets.ActionSmartCancel, targets.ActionReject, targets.ActionStop:
+		err = e.exec.SendShortcut(ctx, []string{"escape"})
+	case targets.ActionNewChat:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "n"})
+	case targets.ActionQuickSwitcher:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "k"})
+	case targets.ActionPrevSession:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "shift", "["})
+	case targets.ActionNextSession:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "shift", "]"})
+	case targets.ActionVoiceToggle, targets.ActionDictation:
+		err = e.exec.TriggerDictation(ctx)
+	case targets.ActionToggleSidebar:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "b"})
+	case targets.ActionToggleTerminal:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "j"})
+	case targets.ActionCommandPalette:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "shift", "p"})
+	case targets.ActionToggleMode:
+		err = e.exec.SendShortcut(ctx, []string{"shift", "tab"})
+	case targets.ActionToggleDiff:
+		err = e.exec.SendShortcut(ctx, []string{"cmd", "d"})
+	case targets.ActionFocusInput:
+		_, err = e.exec.FocusInputBox(ctx, front.BundleID, nil)
+	default:
+		err = fmt.Errorf("当前应用「%s」不支持动作 %q", entry.TargetName, action)
+	}
+
+	if err != nil {
+		entry.OK = false
+		if errors.Is(err, macos.ErrAccessibilityRequired) {
+			entry.Message = "需要授予 macOS 辅助功能 (Accessibility) 权限以发送快捷键/滚动，请前往「状态与权限」开启"
+		} else {
+			entry.Message = err.Error()
+		}
+	} else {
+		entry.Message = entry.TargetName + " -> " + actionLabel(action)
+	}
+	e.appendActivity(entry)
+	return entry
+}
+
+func (e *ActionEngine) executeShortcutOverride(ctx context.Context, adapter targets.TargetAdapter, keys []string, skipActivate bool) error {
 	if e.exec == nil {
 		return errors.New("macOS 执行器未初始化")
 	}
 	rule := adapter.MatchRule()
-	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" {
+	if reqProc := strings.TrimSpace(rule.RequireProcess); reqProc != "" && !skipActivate {
 		if run, err := adapter.DetectRunning(ctx); err != nil || !run {
 			return fmt.Errorf("目标「%s」未运行（未检测到 %s 进程）", adapter.Name(), reqProc)
 		}
 	}
-	alreadyFront := false
-	if front, err := e.exec.FrontmostApp(ctx); err == nil && adapterMatchesFrontmost(adapter, front) {
-		alreadyFront = true
-	}
-	if !alreadyFront {
-		if err := adapter.ExecuteAction(ctx, targets.ActionFocus, nil); err != nil {
-			return err
+	if !skipActivate {
+		alreadyFront := false
+		if front, err := e.exec.FrontmostApp(ctx); err == nil && adapterMatchesFrontmost(adapter, front) {
+			alreadyFront = true
+		}
+		if !alreadyFront {
+			if err := adapter.ExecuteAction(ctx, targets.ActionFocus, nil); err != nil {
+				return err
+			}
 		}
 	}
 	return e.exec.SendShortcut(ctx, keys)
@@ -1909,34 +2115,50 @@ func (e *ActionEngine) targetName(id string) string {
 
 func (e *ActionEngine) appendActivity(entry ActivityEntry) {
 	e.mu.Lock()
-	// Prepend newest-first and cap at maxActivityEntries.
-	if len(e.activities) >= maxActivityEntries {
-		e.activities = e.activities[:maxActivityEntries-1]
+	e.actRing[e.actHead] = entry
+	e.actHead = (e.actHead + 1) % maxActivityEntries
+	if e.actCount < maxActivityEntries {
+		e.actCount++
 	}
-	e.activities = append([]ActivityEntry{entry}, e.activities...)
-	subs := make([]func(ActivityEntry), 0, len(e.subs))
-	for _, fn := range e.subs {
-		subs = append(subs, fn)
+	var singleSub func(ActivityEntry)
+	var subs []func(ActivityEntry)
+	switch len(e.subs) {
+	case 0:
+	case 1:
+		for _, fn := range e.subs {
+			singleSub = fn
+		}
+	default:
+		subs = make([]func(ActivityEntry), 0, len(e.subs))
+		for _, fn := range e.subs {
+			subs = append(subs, fn)
+		}
 	}
 	e.mu.Unlock()
 
+	if singleSub != nil {
+		singleSub(entry)
+		return
+	}
 	for _, fn := range subs {
 		fn(entry)
 	}
 }
 
+var staticActionLabels = func() map[targets.ActionID]string {
+	catalog := targets.CanonicalActionCatalog()
+	m := make(map[targets.ActionID]string, len(catalog)+2)
+	for _, meta := range catalog {
+		m[meta.ID] = meta.Label
+	}
+	m[targets.ActionLockTarget] = "锁定目标"
+	m[targets.ActionCustom] = "自定义动作"
+	return m
+}()
+
 func actionLabel(id targets.ActionID) string {
-	for _, meta := range targets.CanonicalActionCatalog() {
-		if meta.ID == id {
-			return meta.Label
-		}
+	if label, ok := staticActionLabels[id]; ok {
+		return label
 	}
-	switch id {
-	case targets.ActionLockTarget:
-		return "锁定目标"
-	case targets.ActionCustom:
-		return "自定义动作"
-	default:
-		return string(id)
-	}
+	return string(id)
 }

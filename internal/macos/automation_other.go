@@ -67,3 +67,15 @@ func (u *unsupportedExecutor) ListInputSourceIDs() []string {
 func ListInputSourceIDs() ([]string, error) {
 	return nil, ErrUnsupportedPlatform
 }
+
+// StartWorkspaceObserver is a no-op on non-darwin platforms.
+func StartWorkspaceObserver() bool { return false }
+
+// HasWorkspaceObserver reports whether an event-driven NSWorkspace observer is active.
+func HasWorkspaceObserver() bool { return false }
+
+// SetWorkspaceChangeCallback is a no-op on non-darwin platforms.
+func SetWorkspaceChangeCallback(_ func()) {}
+
+// ClearWorkspaceChangeCallback is a no-op on non-darwin platforms.
+func ClearWorkspaceChangeCallback() {}

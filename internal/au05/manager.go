@@ -28,7 +28,9 @@ type DeviceState struct {
 	VendorID               string        `json:"vendorId"`
 	ProductID              string        `json:"productId"`
 	BatteryPercent         int           `json:"batteryPercent"`
+	BatteryVoltageMV       int           `json:"batteryVoltageMv,omitempty"`
 	Charging               bool          `json:"charging"`
+	Interface2Seized       bool          `json:"interface2Seized,omitempty"`
 	FirmwareVersion        string        `json:"firmwareVersion"`
 	HardwareVersion        string        `json:"hardwareVersion"`
 	DeviceSN               string        `json:"deviceSn"`
@@ -57,6 +59,7 @@ type ManagerOptions struct {
 	HeartbeatInterval           time.Duration
 	SoftwareOnlineRearmInterval time.Duration // periodic Software Online (01 01 10 00 03) re-arm interval; default 30s
 	TelemetryInterval           time.Duration
+	StandbyTelemetryInterval    time.Duration // slower telemetry cadence when AU05 body is asleep; default 60s
 	RequestTimeout              time.Duration
 	HardwareFactory             func() DeviceTransport
 	VirtualFactory              func() *VirtualTransport
@@ -113,6 +116,9 @@ func NewManager(opts ManagerOptions) *Manager {
 	}
 	if opts.TelemetryInterval <= 0 {
 		opts.TelemetryInterval = 15 * time.Second
+	}
+	if opts.StandbyTelemetryInterval <= 0 {
+		opts.StandbyTelemetryInterval = 60 * time.Second
 	}
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = 500 * time.Millisecond
@@ -672,7 +678,9 @@ func (m *Manager) activateModeLocked(mode TransportMode) error {
 	m.state.DeviceOnline = false
 	m.state.SoftwareOnline = false
 	m.state.BatteryPercent = -1
+	m.state.BatteryVoltageMV = 0
 	m.state.Charging = false
+	m.state.Interface2Seized = false
 	m.state.InputMonitoringGranted = access.Granted
 	m.state.InputMonitoringStatus = access.Status
 	m.state.LastError = ""
@@ -746,7 +754,9 @@ func (m *Manager) teardownTransportLocked(sendOffline bool) {
 	m.state.DeviceOnline = false
 	m.state.SoftwareOnline = false
 	m.state.BatteryPercent = -1
+	m.state.BatteryVoltageMV = 0
 	m.state.Charging = false
+	m.state.Interface2Seized = false
 	m.state.PressedControls = []ControlID{}
 	m.state.UpdatedAt = time.Now()
 	for k, ch := range m.pending {
@@ -763,6 +773,13 @@ func (m *Manager) handleConnChangeFor(tr DeviceTransport, connected bool, err er
 		return
 	}
 	m.state.Connected = connected
+	if connected {
+		if seizer, ok := tr.(Interface2Seizer); ok {
+			m.state.Interface2Seized = seizer.Interface2Seized()
+		}
+	} else {
+		m.state.Interface2Seized = false
+	}
 	if err != nil {
 		m.state.LastError = err.Error()
 	} else if connected {
@@ -772,6 +789,7 @@ func (m *Manager) handleConnChangeFor(tr DeviceTransport, connected bool, err er
 		m.state.DeviceOnline = false
 		m.state.SoftwareOnline = false
 		m.state.BatteryPercent = -1
+		m.state.BatteryVoltageMV = 0
 		m.state.Charging = false
 		m.state.PressedControls = []ControlID{}
 	}
@@ -861,6 +879,8 @@ func (m *Manager) backgroundLoop(ctx context.Context) {
 	telTicker := time.NewTicker(m.opts.TelemetryInterval)
 	defer telTicker.Stop()
 
+	var lastStandbyPoll time.Time
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -869,8 +889,9 @@ func (m *Manager) backgroundLoop(ctx context.Context) {
 			m.mu.Lock()
 			connected := m.transport != nil && m.transport.IsConnected() && !m.paused && !m.sleeping
 			swOnline := m.state.SoftwareOnline
-			devOnline := m.state.DeviceOnline
-			needRearm := !swOnline || (devOnline && time.Since(m.lastSoftwareOnlineAt) >= m.opts.SoftwareOnlineRearmInterval)
+			// Always periodically re-arm Software Online even if DeviceOnline was false,
+			// closing the wake gap when AU05 wakes silently on Interface 2.
+			needRearm := !swOnline || time.Since(m.lastSoftwareOnlineAt) >= m.opts.SoftwareOnlineRearmInterval
 			m.mu.Unlock()
 
 			if !connected {
@@ -915,15 +936,30 @@ func (m *Manager) backgroundLoop(ctx context.Context) {
 		case <-telTicker.C:
 			m.mu.Lock()
 			ok := m.transport != nil && m.transport.IsConnected() && !m.paused && !m.sleeping
+			devOnline := m.state.DeviceOnline
 			m.mu.Unlock()
-			if ok {
+			if !ok {
+				continue
+			}
+			if !devOnline {
+				// AU05 body is asleep: slow polling 15s -> 60s and skip Battery/Charging queries.
+				if !lastStandbyPoll.IsZero() && time.Since(lastStandbyPoll) < m.opts.StandbyTelemetryInterval {
+					continue
+				}
+				lastStandbyPoll = time.Now()
 				telCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 				_, _ = m.queryOp(telCtx, OpDeviceOnline)
-				_, _ = m.queryOp(telCtx, OpBattery)
-				_, _ = m.queryOp(telCtx, OpCharging)
 				cancel()
 				m.emitState()
+				continue
 			}
+			lastStandbyPoll = time.Time{}
+			telCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			_, _ = m.queryOp(telCtx, OpDeviceOnline)
+			_, _ = m.queryOp(telCtx, OpBattery)
+			_, _ = m.queryOp(telCtx, OpCharging)
+			cancel()
+			m.emitState()
 		}
 	}
 }
@@ -1022,6 +1058,7 @@ func (m *Manager) applyReplyState(f ParsedFrame) (becameOnline bool, becameOffli
 			if !on {
 				// Avoid showing stale/0% battery while the physical AU05 body is asleep.
 				m.state.BatteryPercent = -1
+				m.state.BatteryVoltageMV = 0
 				m.state.Charging = false
 				if wasOnline {
 					becameOffline = true
@@ -1032,12 +1069,17 @@ func (m *Manager) applyReplyState(f ParsedFrame) (becameOnline bool, becameOffli
 			}
 		}
 	case OpBattery:
-		if pct, ok := ParseBatteryReply(pt); ok {
+		if r, ok := ParseBatteryReading(pt); ok {
 			// Guard against dongle replying 0 when AU05 body is asleep/offline.
-			if m.state.DeviceOnline || pct > 0 {
-				m.state.BatteryPercent = pct
+			if m.state.DeviceOnline || r.Percent > 0 {
+				m.state.BatteryPercent = r.Percent
+				m.state.BatteryVoltageMV = r.VoltageMV
+				if r.HasCharge {
+					m.state.Charging = r.Charging
+				}
 			} else {
 				m.state.BatteryPercent = -1
+				m.state.BatteryVoltageMV = 0
 			}
 		}
 	case OpCharging:

@@ -866,3 +866,55 @@ func TestStudioService_PersonalizationKeyDoubleGestureFeelAndShortcutOverrides(t
 		}
 	}
 }
+
+func TestStudioService_AutoJumpOnKeyAndHiddenWindowZeroBroadcast(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+	handler := NewHTTPBridgeHandler(svc)
+
+	// 1. Default AutoJumpOnKey is false (Global Foreground Mode), and virtual device exposes BatteryVoltageMV.
+	snap := svc.GetSnapshot()
+	if snap.AutoJumpOnKey {
+		t.Fatalf("expected default AutoJumpOnKey=false")
+	}
+	if snap.Device.BatteryVoltageMV <= 0 {
+		t.Fatalf("expected BatteryVoltageMV > 0 on virtual AU05, got %d", snap.Device.BatteryVoltageMV)
+	}
+
+	// 2. Toggle AutoJumpOnKey via HTTP bridge POST /api/auto-jump-on-key.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/auto-jump-on-key",
+		bytes.NewBufferString(`{"enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auto-jump-on-key returned %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated StudioState
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !updated.AutoJumpOnKey {
+		t.Fatalf("expected AutoJumpOnKey=true after POST /api/auto-jump-on-key")
+	}
+
+	// 3. When window is hidden with zero SSE/state subscribers, broadcastState skips full snapshot & invokes TraySummary only.
+	var trayUpdates int
+	SetTraySummaryCallback(svc, func(sum TraySummary) {
+		trayUpdates++
+	})
+	SetWindowVisible(svc, false)
+	svc.stateRev.Add(1)
+	if svc.broadcastState() {
+		t.Fatalf("expected hidden window broadcastState to skip full StudioState emit")
+	}
+	if trayUpdates != 1 {
+		t.Fatalf("expected 1 lightweight TraySummary update while hidden, got %d", trayUpdates)
+	}
+	// Repeat with no further state change -> 0 TraySummary updates too.
+	if svc.broadcastState() {
+		t.Fatalf("expected unchanged hidden window broadcastState to return false")
+	}
+	if trayUpdates != 1 {
+		t.Fatalf("expected 0 extra TraySummary updates when unchanged, got %d", trayUpdates)
+	}
+}

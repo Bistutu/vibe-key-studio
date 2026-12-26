@@ -158,17 +158,13 @@ func (a *AntigravityAdapter) ProfileSpec() *config.ProfileSpec {
 	return deepCopyProfileSpec(a.spec)
 }
 
+// ReadOnlyActions implements targets.ReadOnlyActionsProvider for zero-clone snapshot serialization.
+func (a *AntigravityAdapter) ReadOnlyActions() map[string]config.ActionSpec {
+	return a.spec.Actions
+}
+
 func deepCopyProfileSpec(spec config.ProfileSpec) *config.ProfileSpec {
-	raw, err := json.Marshal(spec)
-	if err != nil {
-		cp := spec
-		return &cp
-	}
-	var cp config.ProfileSpec
-	if err := json.Unmarshal(raw, &cp); err != nil {
-		cp = spec
-	}
-	return &cp
+	return config.CloneProfileSpec(spec)
 }
 
 // FocusInputShortcut implements targets.FocusInputHintProvider.
@@ -420,8 +416,10 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 		return a.exec.ActivateApp(ctx, antigravityBundleID, antigravityAppName)
 
 	case targets.ActionFocusInput:
-		if err := a.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := a.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
 		_, err := a.exec.FocusInputBox(ctx, antigravityBundleID, a.FocusInputShortcut())
 		return err
@@ -446,14 +444,18 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 		if prompt, ok := params["prompt"].(string); ok && strings.TrimSpace(prompt) != "" {
 			return a.exec.OpenURL(ctx, "antigravity://open?prompt="+url.QueryEscape(prompt))
 		}
-		if err := a.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := a.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
 		return a.exec.SendShortcut(ctx, []string{"cmd", "n"})
 
 	case targets.ActionDictation:
-		if err := a.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := a.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
 		return a.exec.TriggerDictation(ctx)
 	}
@@ -462,8 +464,10 @@ func (a *AntigravityAdapter) ExecuteAction(ctx context.Context, action targets.A
 	if !ok {
 		return fmt.Errorf("antigravity: unsupported action %q", action)
 	}
-	if err := a.ensureFocused(ctx); err != nil {
-		return err
+	if !targets.SkipActivateFromParams(params) {
+		if err := a.ensureFocused(ctx); err != nil {
+			return err
+		}
 	}
 	switch spec.Type {
 	case "shortcut":

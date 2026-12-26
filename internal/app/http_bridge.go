@@ -232,6 +232,17 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		writeStateOrErr(w, st, err)
 	})
 
+	mux.HandleFunc("/api/auto-jump-on-key", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		st, err := svc.SetAutoJumpOnKey(req.Enabled)
+		writeStateOrErr(w, st, err)
+	})
+
 	mux.HandleFunc("/api/locked-target", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			TargetID string `json:"targetId"`
@@ -504,18 +515,18 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 
-		ch := make(chan StudioState, 8)
-		unsub := SubscribeState(svc, func(st StudioState) {
+		ch := make(chan []byte, 8)
+		unsub := SubscribeRawState(svc, func(frame []byte) {
 			select {
-			case ch <- st:
+			case ch <- frame:
 			default:
-				// Coalesce: drop stale queued state and enqueue latest.
+				// Coalesce: drop stale queued frame and enqueue latest.
 				select {
 				case <-ch:
 				default:
 				}
 				select {
-				case ch <- st:
+				case ch <- frame:
 				default:
 				}
 			}
@@ -523,9 +534,9 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		defer unsub()
 
 		// Helper enforcing a bounded 5s deadline around each SSE frame write+flush so half-open clients cannot wedge.
-		writeSSE := func(payload string) bool {
+		writeSSE := func(payload []byte) bool {
 			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_, werr := io.WriteString(w, payload)
+			_, werr := w.Write(payload)
 			if werr == nil {
 				flusher.Flush()
 			}
@@ -534,13 +545,18 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 		}
 
 		if data, err := json.Marshal(svc.GetSnapshot()); err == nil {
-			if !writeSSE(fmt.Sprintf("event: stateUpdated\ndata: %s\n\n", data)) {
+			initFrame := make([]byte, 0, len(data)+28)
+			initFrame = append(initFrame, "event: stateUpdated\ndata: "...)
+			initFrame = append(initFrame, data...)
+			initFrame = append(initFrame, '\n', '\n')
+			if !writeSSE(initFrame) {
 				return
 			}
 		}
 
 		ping := time.NewTicker(ssePingInterval)
 		defer ping.Stop()
+		pingBytes := []byte(": ping\n\n")
 
 		for {
 			select {
@@ -549,14 +565,12 @@ func newHTTPBridgeHandlerWithShutdown(svc *StudioService, shutdownCh <-chan stru
 			case <-shutdownCh:
 				return
 			case <-ping.C:
-				if !writeSSE(": ping\n\n") {
+				if !writeSSE(pingBytes) {
 					return
 				}
-			case st := <-ch:
-				if data, err := json.Marshal(st); err == nil {
-					if !writeSSE(fmt.Sprintf("event: stateUpdated\ndata: %s\n\n", data)) {
-						return
-					}
+			case frame := <-ch:
+				if !writeSSE(frame) {
+					return
 				}
 			}
 		}

@@ -529,6 +529,7 @@ type AppConfig struct {
 	ShowHUD             bool                           `json:"showHud"`
 	OnboardingDismissed bool                           `json:"onboardingDismissed"`
 	RoutingMode         RoutingMode                    `json:"routingMode"`
+	AutoJumpOnKey       bool                           `json:"autoJumpOnKey"`
 	LockedTarget        string                         `json:"lockedTarget,omitempty"`
 	DisabledTargets     []string                       `json:"disabledTargets,omitempty"`
 	ShortcutOverrides   map[string]map[string][]string `json:"shortcutOverrides,omitempty"`
@@ -628,6 +629,7 @@ func DefaultConfig() *AppConfig {
 		ShowHUD:             true,
 		OnboardingDismissed: false,
 		RoutingMode:         RoutingAutoFollow,
+		AutoJumpOnKey:       false,
 		LockedTarget:        "antigravity",
 		ActiveLayer:         0,
 		HookPort:            DefaultHookPort,
@@ -951,18 +953,122 @@ func NormalizeWindowStyle(raw string) string {
 	}
 }
 
-// Clone returns a deep copy of AppConfig.
+// Clone returns a fast, allocation-minimal deep copy of AppConfig (zero JSON reflection).
 func (c *AppConfig) Clone() *AppConfig {
 	if c == nil {
 		return DefaultConfig()
 	}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return DefaultConfig()
+	out := *c
+	if len(c.DisabledTargets) > 0 {
+		out.DisabledTargets = make([]string, len(c.DisabledTargets))
+		copy(out.DisabledTargets, c.DisabledTargets)
+	} else {
+		out.DisabledTargets = nil
 	}
-	var out AppConfig
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return DefaultConfig()
+	if len(c.ShortcutOverrides) > 0 {
+		out.ShortcutOverrides = make(map[string]map[string][]string, len(c.ShortcutOverrides))
+		for tid, acts := range c.ShortcutOverrides {
+			if len(acts) == 0 {
+				continue
+			}
+			inner := make(map[string][]string, len(acts))
+			for aid, keys := range acts {
+				if len(keys) > 0 {
+					kc := make([]string, len(keys))
+					copy(kc, keys)
+					inner[aid] = kc
+				}
+			}
+			if len(inner) > 0 {
+				out.ShortcutOverrides[tid] = inner
+			}
+		}
+	} else {
+		out.ShortcutOverrides = nil
+	}
+	if len(c.PTT.TriggerKeys) > 0 {
+		out.PTT.TriggerKeys = make([]string, len(c.PTT.TriggerKeys))
+		copy(out.PTT.TriggerKeys, c.PTT.TriggerKeys)
+	} else {
+		out.PTT.TriggerKeys = nil
+	}
+	if len(c.Layers) > 0 {
+		out.Layers = make([]LayerConfig, len(c.Layers))
+		for i, l := range c.Layers {
+			lc := l
+			if len(l.Keys) > 0 {
+				lc.Keys = make([]KeySlotConfig, len(l.Keys))
+				copy(lc.Keys, l.Keys)
+			} else {
+				lc.Keys = nil
+			}
+			out.Layers[i] = lc
+		}
+	} else {
+		out.Layers = nil
+	}
+	return &out
+}
+
+// CloneActionSpec returns a fast direct deep copy of an ActionSpec (zero JSON reflection).
+func CloneActionSpec(a ActionSpec) ActionSpec {
+	out := a
+	if len(a.Keys) > 0 {
+		out.Keys = make([]string, len(a.Keys))
+		copy(out.Keys, a.Keys)
+	}
+	if len(a.Args) > 0 {
+		out.Args = make([]string, len(a.Args))
+		copy(out.Args, a.Args)
+	}
+	if len(a.Headers) > 0 {
+		out.Headers = make(map[string]string, len(a.Headers))
+		for k, v := range a.Headers {
+			out.Headers[k] = v
+		}
+	}
+	if len(a.Steps) > 0 {
+		out.Steps = make([]ActionSpec, len(a.Steps))
+		for i, s := range a.Steps {
+			out.Steps[i] = CloneActionSpec(s)
+		}
+	}
+	return out
+}
+
+// CloneProfileSpec returns a fast direct deep copy of a ProfileSpec (zero JSON reflection).
+func CloneProfileSpec(spec ProfileSpec) *ProfileSpec {
+	out := spec
+	if len(spec.Match.BundleIDs) > 0 {
+		out.Match.BundleIDs = make([]string, len(spec.Match.BundleIDs))
+		copy(out.Match.BundleIDs, spec.Match.BundleIDs)
+	}
+	if len(spec.Match.ProcessNames) > 0 {
+		out.Match.ProcessNames = make([]string, len(spec.Match.ProcessNames))
+		copy(out.Match.ProcessNames, spec.Match.ProcessNames)
+	}
+	if len(spec.Actions) > 0 {
+		out.Actions = make(map[string]ActionSpec, len(spec.Actions))
+		for k, v := range spec.Actions {
+			out.Actions[k] = CloneActionSpec(v)
+		}
+	}
+	if len(spec.Status.StatusMap) > 0 {
+		out.Status.StatusMap = make(map[string]string, len(spec.Status.StatusMap))
+		for k, v := range spec.Status.StatusMap {
+			out.Status.StatusMap[k] = v
+		}
+	}
+	if len(spec.Layers) > 0 {
+		out.Layers = make([]LayerConfig, len(spec.Layers))
+		for i, l := range spec.Layers {
+			lc := l
+			if len(l.Keys) > 0 {
+				lc.Keys = make([]KeySlotConfig, len(l.Keys))
+				copy(lc.Keys, l.Keys)
+			}
+			out.Layers[i] = lc
+		}
 	}
 	return &out
 }

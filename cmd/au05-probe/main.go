@@ -98,6 +98,7 @@ func run(jsonMode bool, timeout time.Duration) (probeOutputJSON, int) {
 	}
 
 	tr := au05.NewIOKitTransport()
+	tr.SkipInterface2Seize = true
 
 	var (
 		mu      sync.Mutex
@@ -211,8 +212,8 @@ func summarize(op au05.OpKey, pt [au05.PlaintextSize]byte) string {
 		on, _ := au05.ParseDeviceOnline(pt)
 		return fmt.Sprintf("online=%v", on)
 	case au05.OpBattery:
-		pct, ok := au05.ParseBatteryReply(pt)
-		return fmt.Sprintf("battery=%d%% (ok=%v, raw[4:8]=%x)", pct, ok, pt[4:8])
+		r, ok := au05.ParseBatteryReading(pt)
+		return fmt.Sprintf("battery=%d%% voltage=%dmV charging=%v (ok=%v, raw[4:8]=%x)", r.Percent, r.VoltageMV, r.Charging, ok, pt[4:8])
 	case au05.OpCharging:
 		ch, ok := au05.ParseChargingReply(pt)
 		return fmt.Sprintf("charging=%v (ok=%v, raw[4:8]=%x)", ch, ok, pt[4:8])

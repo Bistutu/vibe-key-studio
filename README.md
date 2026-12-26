@@ -20,29 +20,29 @@
 
 ---
 
-## 界面预览（`v0.3.0` Meso 原生 macOS 风格）
+## 界面预览（`v0.4.0` Meso 原生 macOS 风格）
 
-采用双栏悬浮圆角卡片架构，支持 **自动 / 浅色 / 深色** 外观、**素白 / 玻璃 / 通透** 原生窗口材质与「关闭时隐藏程序坞图标」，默认 `880×620`（最小 `760×540`）零滚动紧凑呈现：
+采用极简 **5 项侧边栏 + 双栏悬浮圆角卡片** 架构，支持 **等比例缩放 (`780×550`–`1080×760`, 默认 `880×620`)**、**自动 / 浅色 / 深色** 外观、**素白 / 玻璃 / 通透** 原生窗口材质、「关闭时隐藏程序坞图标」，以及 **可交互 macOS 辅助功能动效引导**（一键解决重装后 TCC 签名失效）：
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/images/home-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/images/home-light.png" />
-    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.3.0 首页 Bento 概览" width="880" />
+    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.4.0 首页 Bento 概览" width="880" />
   </picture>
 </p>
 
 <details>
-<summary>展开查看首页概览、AU05 设备配置、AI 应用详情与通用设置截图</summary>
+<summary>展开查看首页概览、AU05 按键与旋钮、AI 应用中心与通用设置截图</summary>
 
 <table>
   <tr>
     <td><img src="./docs/images/home-light.png" alt="首页 Bento 概览（浅色模式）" /></td>
-    <td><img src="./docs/images/deck-dark.png" alt="AU05 Vibe Key 设备配置与豆包 PTT（深色模式）" /></td>
+    <td><img src="./docs/images/deck-dark.png" alt="AU05 按键与旋钮配置 + 豆包 PTT（深色模式）" /></td>
   </tr>
   <tr>
-    <td><img src="./docs/images/targets-light.png" alt="AI 应用专属配置页（Codex 路由、Hook 与快捷键）" /></td>
-    <td><img src="./docs/images/settings-light.png" alt="设置 › 通用（窗口样式、外观模式与程序坞开关）" /></td>
+    <td><img src="./docs/images/targets-light.png" alt="AI 应用中心（搜索、筛选、一键生效与自定义快捷键）" /></td>
+    <td><img src="./docs/images/settings-light.png" alt="设置 › 通用（全局前景模式、窗口样式与程序坞开关）" /></td>
   </tr>
 </table>
 
@@ -52,23 +52,26 @@
 
 ## 功能特性
 
-- **纯 Go 直连 AU05 硬件 HID（零 Ulanzi Studio 依赖）**
-  - 通过 `purego` 直接调用 macOS `IOKit.framework` 精准打开 AU05 Vendor Interface 3（`VID 0xFFF1` / `PID 0x00DD` / `Usage Page 0xFFFC` / Report `0x55`），不与系统键盘驱动抢占 Interface 2。
-  - 完整实现 **零分配 (`0 allocs/op`)** 32 轮 TEA/ECB 加解密、机械轴 `20ms` 防抖（PTT 首键按下保持 `0ms` 延迟）、`Software Online` 接管、1 Hz 心跳保活、macOS **休眠/唤醒与退出同步归还 `Software Offline`**、防 App Nap 保护，以及内置 **虚拟模拟器**。
-- **豆包语音输入法「按住说话 (PTT)」+ 3 层自动聚焦输入框**
-  - Layer 1 Key 1 默认即为 **按住说话（Push-to-Talk）**，默认触发 **右 Option (`right_opt`)**，自由可配为左 Option、右 Command、Fn/Globe 或任意自定义组合键。
-  - 自动 3 层聚焦聊天输入框：已在输入框/终端 `0ms` 直通 → 应用原生聚焦快捷键 → Electron `AXUIElement`（`AXManualAccessibility`）智能定位底部编辑框；支持可选自动切到豆包输入法与松开自动回车发送，内置防卡键安全看门狗。
-- **9 款主流 AI 编程助手开箱即用 + 零代码自定义扩展**
-  - 内置 **Antigravity**、**Codex**、**Claude Desktop**、**T3 Code**、**Claude Code (CLI)**（支持 iTerm2 / Terminal / Ghostty / Warp / Tabby / Alacritty / WezTerm / Kitty，且严格要求 `claude` 进程运行）、**Cursor**、**Windsurf**、**Zed**、**OpenCode**。
-  - 支持 **自动跟随前景 AI 应用**（切到 Finder / 浏览器 / Studio 自身时自动粘滞上次 AI 目标）或 **手动锁定 / 旋钮切换目标**。
-  - 可在 UI 中一键添加任意应用（如 ChatGPT、Gemini、Qoder、DeepSeek Harness 等），并支持 **一键导出 / 导入配置快照**（含自定义 Profile 原子校验）。
-- **动态情境键帽、本地 Hooks 实时状态与一键自检**
-  - 内置仅监听本机回环 `127.0.0.1:17865` 的 Hook 接收器（fail-open 返回 `200 {}`，永不阻塞 Agent），提供 Antigravity、Codex、Claude Code、Cursor 一键安装（自动 `.bak` 备份、幂等无损合并）。
-  - 虚拟与实体按键根据 Agent 状态实时切换：**等待审批**时动态高亮琥珀色 **「批准操作」** 与玫瑰红 **「拒绝操作」**，生成中显示 **「停止生成」**，空闲时为 **「发送消息 / 新建会话」**。
-  - 内置 **3 步引导就绪卡片**、**系统一键自检**（权限 / 豆包输入法 / AI 应用 / Hook 服务 / 探测耗时 / AU05 硬件）、**一键恢复默认层**。
-- **Meso 原生 macOS 界面、窗口材质与极致性能**
-  - 支持 **自动 / 浅色 / 深色** 主题、**素白 / 玻璃 / 通透** 原生材质、`关闭时隐藏程序坞图标`、纯界面安全预览、GPU 微动效与 **减少动效 (`reducedMotion` / `prefers-reduced-motion`)** 开关。
-  - 全链路消除热路径子进程 fork：实测（Apple M1 Pro，`CGO_ENABLED=0`）`FrontmostApp` **`~3.5 µs`**（较传统子进程提速 **>4,000×**）、9 目标批量 `PollOnce` **`~3–4 ms`**（热循环仅 **`10.5 µs`**）、T3 SQLite 缓存命中 **`~6.3 µs`**、AU05 TEA 编解码 **`0 B/op, 0 allocs/op`**，并通过 10,000 事件高压零泄漏压测。
+- **纯 Go 直连 AU05 硬件 HID（真实 100% 电量 + 防 WorkBuddy 弹窗）**
+  - 通过 `purego` 直接调用 macOS `IOKit.framework` 精准打开 AU05 Vendor Interface 3（`VID 0xFFF1` / `PID 0x00DD` / `Usage Page 0xFFFC` / Report `0x55`），可选独占抑制 WorkBuddy 定制版 Interface 2 离线弹窗（未授输入监控时优雅降级，退出/休眠同步释放）。
+  - 准确解析真实硬件 `OpBattery` 帧（毫伏电压 `4.12V` + 精确百分比 `100%`）与固件版本（如 `1.4.6`），完整实现 **零分配 (`0 allocs/op`)** 32 轮 TEA/ECB 加解密、全 4 键/旋钮短按/双击/长按矩阵（PTT 首键按下保持 `0ms` 延迟）、待机唤醒自动重武装 `Software Online`、macOS 休眠/唤醒与退出同步归还 `Software Offline`，以及内置 **虚拟模拟器**。
+- **默认「全局前景模式」+ 豆包语音按住说话 (PTT)**
+  - 默认 `autoJumpOnKey: false`：未主动按旋钮跳转时，**Key 1 豆包右 Option 语音**与**旋钮滚动**直接作用于当前前台任意应用（Chrome / 微信 / 备忘录 / Codex / Antigravity），绝不抢焦点；**Key 2 / Key 3** 在前台为已启用 AI 应用时执行专属快捷键，在普通应用内回退为通用 `Return / Escape`；**短按旋钮**专职「一键显示 / 切回目标 AI 应用」。
+  - 自动 3 层聚焦聊天输入框（`0ms` 直通 → 原生聚焦快捷键 → 缓存式 `AXUIElement` 底部输入框定位），支持可选自动切豆包输入法与松开自动回车发送。
+- **9 款主流 AI 编程助手开箱即用 + 点击录制快捷键 + 按应用启停**
+  - 内置并实机校对 **Antigravity**（`⌥↑`/`⌥↓` 切会话）、**Codex**（`com.openai.codex`/`com.openai.chat`、`⌘⌥[`/`]`、`⌘⌥B`）、**T3 Code**（`⌃Tab`/`⌘⇧A`）、**Cursor**（`⌘[`/`]`、`⌘.`、`⌘⇧L`）、**Claude Desktop**、**Claude Code (CLI)**、**Windsurf**、**Zed**、**OpenCode**。
+  - 每个应用均可独立开关「在此应用中生效」、点击任意快捷键胶囊现场录制自定义组合键（一键恢复默认），并支持零代码自定义 Profile 与配置导出/导入。
+- **Meso 原生 macOS 界面、动效权限引导与 100×–18,000× 极致性能**
+  - 极简 5 项侧边栏（`首页` / `按键与旋钮` / `AI 应用` / `场景配方` / `使用统计`）、原生 **素白 / 玻璃 / 通透** 材质、等比例窗口锁定、`shallowRef` 零深度响应式开销，以及可交互 **macOS 辅助功能动效引导**（演示重装后 `−` 移除旧记录再 `+` 重新添加，授权后自动 1s 检测转绿）。
+  - 全链路事件驱动与零分配热路径（Apple M1 Pro `darwin/arm64` 实测）：
+
+  | 基准项 | 优化前 | `v0.4.0` 实测 | 提升倍数 |
+  | :--- | ---: | ---: | :--- |
+  | `BroadcastHiddenWindowSkip`（托盘静默） | `371 µs / 283 KB / 1,237 allocs` | **`20.7 ns / 0 B / 0 allocs`** | **17,953×，零分配** |
+  | `BroadcastDirtyCheckSkip`（无变化跳过） | `371 µs / 283 KB / 1,237 allocs` | **`20.9 ns / 0 B / 0 allocs`** | **17,747×，零分配** |
+  | `FrontmostAppCached`（`NSWorkspace` 事件） | `3,455 ns / 1,864 B / 48 allocs` | **`4.03 ns / 0 B / 0 allocs`** | **858×，零分配** |
+  | `GetSnapshot`（状态快照构建） | `261 µs / 173 KB / 1,057 allocs` | **`5.84 µs / 12.8 KB / 46 allocs`** | **44.7×，23× 降分配** |
+  | `GlobalForegroundPTTAndScroll`（全局热路径） | `100–650 ms` *(含抢焦点)* | **`555 ns`** *(实机 `<1ms`)* | **>100×，0 抢焦点** |
 
 ---
 

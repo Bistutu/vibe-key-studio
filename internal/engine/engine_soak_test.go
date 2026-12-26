@@ -280,6 +280,27 @@ func BenchmarkHandleInputEvent(b *testing.B) {
 	}
 }
 
+func BenchmarkGlobalForegroundPTTAndScroll(b *testing.B) {
+	ctx := context.Background()
+	cfg := config.DefaultConfig() // AutoJumpOnKey=false (Global Foreground Mode)
+	mockExec := macos.NewMockExecutor()
+	mockExec.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
+	mgr := targets.NewTargetManager(nil, mockExec)
+	mgr.Register(NewAntigravityAdapter(mockExec, &AntigravityOptions{BrainDir: b.TempDir(), ActivationDelay: 0}))
+	mgr.ApplyConfig(cfg)
+	eng := NewActionEngine(cfg, nil, mgr, mockExec)
+
+	scrollEv := au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = eng.HandleInputEvent(ctx, scrollEv)
+		if i&255 == 255 {
+			mockExec.ResetCalls()
+		}
+	}
+}
+
 func BenchmarkResolveSmartAction(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

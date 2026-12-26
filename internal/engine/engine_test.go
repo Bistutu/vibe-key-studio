@@ -168,6 +168,8 @@ func TestActionEnginePushToTalkHoldReleaseAndSuppression(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
 
+	// Opt into AutoJumpOnKey to verify legacy auto-activate -> FocusInputBox -> HoldKeyDown flow.
+	eng.SyncAutoJumpOnKey(true)
 	// Default Layer 0 Key 1 is push_to_talk with Right Option.
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"}
 	_ = mgr.SetLockedTarget("antigravity")
@@ -292,6 +294,8 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	ctx := context.Background()
 	eng, _, mock := setupTestEngine(t)
 
+	// Opt into AutoJumpOnKey to verify activation-before-AX-failure path.
+	eng.SyncAutoJumpOnKey(true)
 	// Revoke Accessibility permission while a non-AI app (Finder) is frontmost.
 	mock.Permissions.Accessibility = false
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"}
@@ -597,7 +601,8 @@ func TestRound2APTTLayerSwitchSuppressStaleAndCancelAutoSend(t *testing.T) {
 		}
 	}
 
-	// (d) Mid-flight release during startPTT activation prevents HoldKeyDown from ever firing.
+	// (d) Mid-flight release during startPTT activation (with AutoJumpOnKey=true) prevents HoldKeyDown from ever firing.
+	eng.SyncAutoJumpOnKey(true)
 	eng.pttActivateWait = 80 * time.Millisecond
 	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"})
 	mock.ResetCalls()
@@ -1105,7 +1110,8 @@ func TestScrollStepsAndSkipActivateWhenOfflineOrFailed(t *testing.T) {
 		}
 	}
 
-	// 3. When target IS running but ActivateApp fails, subsequent scroll ticks within <1s skip ActivateApp.
+	// 3. With AutoJumpOnKey=true, when target IS running but ActivateApp fails, subsequent scroll ticks within <1s skip ActivateApp.
+	eng.SyncAutoJumpOnKey(true)
 	mock.Running["com.google.antigravity"] = true
 	mgr.PollOnce(ctx)
 	now := time.Date(2026, 12, 26, 2, 0, 0, 0, time.UTC)
@@ -1217,4 +1223,91 @@ func TestScrollStepNaturalScrollAndShortcutOverrides(t *testing.T) {
 		t.Fatalf("expected restored toggle_mode to succeed, got %+v", restored)
 	}
 	assertLastShortcut(t, mock, []string{"shift", "tab"})
+}
+
+func TestGlobalForegroundModeZeroJumpAndUniversalFallback(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+
+	// Even when LockedTarget is pinned to Antigravity, default AutoJumpOnKey=false keeps Global Foreground Mode!
+	_ = mgr.SetLockedTarget("antigravity")
+
+	// 1. Key 1 PTT while Chrome is frontmost -> ZERO ActivateApp, ZERO FocusInputBox, holds Right Option in Chrome!
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
+	mock.ResetCalls()
+	pttStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	pttStop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if pttStart == nil || !pttStart.OK || pttStart.TargetID != "foreground" || pttStart.TargetName != "Google Chrome" {
+		t.Fatalf("expected foreground PTT in Chrome, got %+v", pttStart)
+	}
+	if pttStop == nil || !pttStop.OK {
+		t.Fatalf("expected clean PTT stop in Chrome, got %+v", pttStop)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" || c.Method == "FocusInputBox" {
+			t.Fatalf("Global Foreground Mode PTT in Chrome must NOT call %s; calls=%+v", c.Method, mock.RecordedCalls())
+		}
+	}
+
+	// 2. Knob Scroll while Safari is frontmost -> ZERO ActivateApp, scrolls Safari immediately!
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"}
+	mock.ResetCalls()
+	sc := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobCW, Gesture: au05.GestureRotateCW})
+	if sc == nil || !sc.OK || sc.TargetID != "foreground" {
+		t.Fatalf("expected foreground scroll in Safari, got %+v", sc)
+	}
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("Global Foreground Mode scroll must NEVER call ActivateApp; calls=%+v", mock.RecordedCalls())
+		}
+	}
+
+	// 3. Keys 2 & 3 while Chrome is frontmost -> Universal Foreground Fallback (Return / Escape, ZERO jump)!
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"}
+	mock.ResetCalls()
+	k2 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if k2 == nil || !k2.OK || k2.TargetID != "foreground" {
+		t.Fatalf("expected universal foreground send in Chrome, got %+v", k2)
+	}
+	assertLastShortcut(t, mock, []string{"return"})
+	k3 := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
+	if k3 == nil || !k3.OK || k3.TargetID != "foreground" {
+		t.Fatalf("expected universal foreground cancel in Chrome, got %+v", k3)
+	}
+	assertLastShortcut(t, mock, []string{"escape"})
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("Universal foreground keys must NEVER hijack focus; calls=%+v", mock.RecordedCalls())
+		}
+	}
+
+	// 4. Keys 1/2/3 while Codex (enabled AI app) is frontmost -> adapts to Codex (even when Antigravity is locked!) with ZERO ActivateApp!
+	mock.Frontmost = macos.FrontmostApp{BundleID: "com.openai.codex", Name: "ChatGPT"}
+	mock.ResetCalls()
+	codexDbl := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureDoublePress})
+	if codexDbl == nil || !codexDbl.OK || codexDbl.TargetID != "codex" {
+		t.Fatalf("expected knob double_press to adapt to frontmost Codex, got %+v", codexDbl)
+	}
+	assertLastShortcut(t, mock, []string{"cmd", "opt", "]"})
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" {
+			t.Fatalf("frontmost Codex action must NOT call ActivateApp; calls=%+v", mock.RecordedCalls())
+		}
+	}
+
+	// 5. Knob Short Press (ActionFocus) STILL explicitly jumps to locked Antigravity!
+	mock.ResetCalls()
+	jump := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureShortPress})
+	if jump == nil || !jump.OK || jump.TargetID != "antigravity" {
+		t.Fatalf("expected Knob Short Press to jump to Antigravity, got %+v", jump)
+	}
+	foundJump := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "com.google.antigravity" {
+			foundJump = true
+		}
+	}
+	if !foundJump {
+		t.Fatalf("expected Knob Short Press to call ActivateApp(antigravity), calls=%+v", mock.RecordedCalls())
+	}
 }

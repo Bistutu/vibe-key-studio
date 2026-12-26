@@ -344,7 +344,7 @@ body {
 }
 
 .meso-sidebar-pane {
-  width: clamp(192px, 23.2vw, 232px);
+  width: clamp(184px, 22vw, 220px);
 }
 
 .meso-content-container {

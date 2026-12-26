@@ -357,18 +357,60 @@ func ParseDeviceOnline(pt [PlaintextSize]byte) (online bool, ok bool) {
 	return (pt[4] & 0x01) != 0, true
 }
 
-// ParseBatteryReply parses a (0x01, 0x02) battery reply.
-// Standard AU05 firmware reports battery percentage (0..100) in pt[4].
-func ParseBatteryReply(pt [PlaintextSize]byte) (percent int, ok bool) {
+// BatteryReading holds the decoded AU05 (0x01, 0x02) battery reply.
+// Real hardware returns: pt[4:6]=u16le millivolts (e.g. 0x1015 = 4117 mV),
+// pt[6]=percentage (0..100, e.g. 0x64 = 100%), pt[7]=status/charging flag.
+type BatteryReading struct {
+	Percent   int
+	VoltageMV int
+	Charging  bool
+	HasCharge bool
+}
+
+// ParseBatteryReading decodes an AU05 (0x01, 0x02) battery reply, supporting both
+// real hardware [mv_lo, mv_hi, pct, chg] frames and legacy single-byte [pct] frames.
+func ParseBatteryReading(pt [PlaintextSize]byte) (BatteryReading, bool) {
 	f := ParseFrame(pt)
 	if !f.MatchesReply(OpBattery) {
+		return BatteryReading{Percent: -1}, false
+	}
+
+	mv := int(binary.LittleEndian.Uint16(pt[4:6]))
+	if mv >= 2800 && mv <= 4600 {
+		pct := int(pt[6])
+		if pct > 100 {
+			// Voltage-curve fallback (1S Li-ion 3300mV..4150mV -> 0..100%).
+			pct = (mv - 3300) * 100 / (4150 - 3300)
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+		}
+		return BatteryReading{
+			Percent:   pct,
+			VoltageMV: mv,
+			Charging:  (pt[7] & 0x01) != 0,
+			HasCharge: true,
+		}, true
+	}
+
+	// Legacy single-byte test/fallback frame: pt[4]=percent (0..100), pt[5]==0, pt[6]==0.
+	if pt[4] <= 100 && pt[5] == 0 && pt[6] == 0 {
+		return BatteryReading{
+			Percent: int(pt[4]),
+		}, true
+	}
+	return BatteryReading{Percent: -1}, false
+}
+
+// ParseBatteryReply parses a (0x01, 0x02) battery reply and returns battery percentage (0..100).
+func ParseBatteryReply(pt [PlaintextSize]byte) (percent int, ok bool) {
+	r, ok := ParseBatteryReading(pt)
+	if !ok {
 		return -1, false
 	}
-	val := int(pt[4])
-	if val > 100 {
-		return -1, false
-	}
-	return val, true
+	return r.Percent, true
 }
 
 // ParseChargingReply parses a (0x08, 0x02) charging status reply.
@@ -399,13 +441,19 @@ func ParseASCIIPayload(pt [PlaintextSize]byte) string {
 	return strings.TrimSpace(b.String())
 }
 
-// ParseVersionReply parses a firmware/hardware version reply, handling both ASCII strings
-// (e.g. "1.0.3") and packed major.minor.patch bytes.
+// ParseVersionReply parses a firmware/hardware version reply, handling ASCII strings
+// (e.g. "1.0.5-sim"), real AU05 04/04 binary headers ('A' 0x00 0x00 .. major minor patch at pt[9:12]),
+// and compact packed major.minor.patch bytes.
 func ParseVersionReply(pt [PlaintextSize]byte) string {
+	// Real AU05 OpFirmwareVersion (04/04) binary layout:
+	// pt[4]='A'(0x41), pt[5]=0x00, pt[6]=0x00, pt[7:9]=0x28 0x28, pt[9:12]=major.minor.patch (e.g. 1.4.6).
+	if pt[4] == 0x41 && pt[5] == 0x00 && pt[6] == 0x00 && (pt[9] != 0 || pt[10] != 0 || pt[11] != 0) {
+		return fmt.Sprintf("%d.%d.%d", pt[9], pt[10], pt[11])
+	}
 	if s := ParseASCIIPayload(pt); len(s) >= 3 && strings.ContainsAny(s, ".0123456789") {
 		return s
 	}
-	if pt[4] != 0 || pt[5] != 0 || pt[6] != 0 {
+	if pt[4] < 32 && (pt[4] != 0 || pt[5] != 0 || pt[6] != 0) {
 		return fmt.Sprintf("%d.%d.%d", pt[4], pt[5], pt[6])
 	}
 	return ""

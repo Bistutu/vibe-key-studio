@@ -115,18 +115,14 @@ func (a *ProfileAdapter) DefaultKeymap() []config.LayerConfig {
 	return config.DefaultLayers()
 }
 
-// ProfileSpec returns a deep copy of the backing declarative ProfileSpec.
+// ProfileSpec returns a fast direct deep copy of the backing declarative ProfileSpec (zero JSON reflection).
 func (a *ProfileAdapter) ProfileSpec() *config.ProfileSpec {
-	raw, err := json.Marshal(a.spec)
-	if err != nil {
-		cp := a.spec
-		return &cp
-	}
-	var cp config.ProfileSpec
-	if err := json.Unmarshal(raw, &cp); err != nil {
-		cp = a.spec
-	}
-	return &cp
+	return config.CloneProfileSpec(a.spec)
+}
+
+// ReadOnlyActions implements ReadOnlyActionsProvider for zero-clone snapshot serialization.
+func (a *ProfileAdapter) ReadOnlyActions() map[string]config.ActionSpec {
+	return a.spec.Actions
 }
 
 // FocusInputShortcut returns the profile's native focus-input shortcut keys if configured.
@@ -712,13 +708,14 @@ func expandHomePath(p string) string {
 // when T3 Code's SQLite database + WAL + SHM files have not changed.
 // Transient query errors (e.g. SQLITE_BUSY) are never negative-cached.
 type t3CodeProbeCache struct {
-	mu          sync.Mutex
-	dbPath      string
-	addr        string
-	tcpCooldown time.Duration
-	nowFn       func() time.Time
-	queryFn     func(ctx context.Context, dbPath string) (StatusSnapshot, bool, bool) // (snap, ok, transientErr)
-	tcpProbeFn  func(ctx context.Context, addr string, timeout time.Duration) bool
+	mu             sync.Mutex
+	dbPath         string
+	resolvedDBPath string
+	addr           string
+	tcpCooldown    time.Duration
+	nowFn          func() time.Time
+	queryFn        func(ctx context.Context, dbPath string) (StatusSnapshot, bool, bool) // (snap, ok, transientErr)
+	tcpProbeFn     func(ctx context.Context, addr string, timeout time.Duration) bool
 
 	lastTCPCheck time.Time
 	lastTCPAlive bool
@@ -736,12 +733,13 @@ type t3CodeProbeCache struct {
 
 func newT3CodeProbeCache(dbPath, addr string) *t3CodeProbeCache {
 	return &t3CodeProbeCache{
-		dbPath:      dbPath,
-		addr:        addr,
-		tcpCooldown: 5 * time.Second,
-		nowFn:       time.Now,
-		queryFn:     queryT3CodeSQLiteWithRetrySignal,
-		tcpProbeFn:  probeTCPAlive,
+		dbPath:         dbPath,
+		resolvedDBPath: expandHomePath(dbPath),
+		addr:           addr,
+		tcpCooldown:    5 * time.Second,
+		nowFn:          time.Now,
+		queryFn:        queryT3CodeSQLiteWithRetrySignal,
+		tcpProbeFn:     probeTCPAlive,
 	}
 }
 
@@ -761,7 +759,10 @@ func (c *t3CodeProbeCache) probe(ctx context.Context, running bool) (StatusSnaps
 		}, true
 	}
 
-	resolved := expandHomePath(c.dbPath)
+	resolved := c.resolvedDBPath
+	if resolved == "" && c.dbPath != "" {
+		resolved = expandHomePath(c.dbPath)
+	}
 	if resolved != "" {
 		if snap, ok := c.queryDBIfChanged(ctx, resolved, now); ok {
 			return snap, true
@@ -1273,9 +1274,11 @@ func NewBuiltinProfileAdapters(executor macos.Executor) []TargetAdapter {
 
 		adapter := NewProfileAdapter(spec, "builtin", caps, executor)
 		if spec.ID == "t3-code" {
-			cache := newT3CodeProbeCache(spec.Status.SQLitePath, "127.0.0.1:3773")
-			adapter.WithStatusProbe(cache.probe)
-			adapter.WithRunningProbe(cache.isServerAlive)
+			if _, isMock := executor.(*macos.MockExecutor); !isMock {
+				cache := newT3CodeProbeCache(spec.Status.SQLitePath, "127.0.0.1:3773")
+				adapter.WithStatusProbe(cache.probe)
+				adapter.WithRunningProbe(cache.isServerAlive)
+			}
 		}
 		adapters = append(adapters, adapter)
 	}

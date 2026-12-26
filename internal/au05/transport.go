@@ -23,6 +23,12 @@ type DeviceTransport interface {
 	Close() error
 }
 
+// Interface2Seizer is optionally implemented by hardware transports that can
+// seize AU05 Interface 2 (0x0C) to suppress offline WorkBuddy/keyboard macros.
+type Interface2Seizer interface {
+	Interface2Seized() bool
+}
+
 // VirtualTransport is a faithful in-memory AU05 Vibe Key hardware simulator.
 // It speaks the exact TEA-encrypted Report 0x55 protocol so unit tests and UI simulation
 // exercise the full encode/decode/protocol/gesture pipeline.
@@ -33,6 +39,7 @@ type VirtualTransport struct {
 	deviceOnline    bool
 	softwareOnline  bool
 	batteryPercent  int
+	batteryMV       int
 	charging        bool
 	firmwareVersion string
 	hardwareVersion string
@@ -54,6 +61,7 @@ func NewVirtualTransport() *VirtualTransport {
 	return &VirtualTransport{
 		deviceOnline:    true,
 		batteryPercent:  87,
+		batteryMV:       4117,
 		charging:        false,
 		firmwareVersion: "1.0.5-sim",
 		hardwareVersion: "AU05-HW1",
@@ -148,7 +156,16 @@ func (v *VirtualTransport) SendReport(report [ReportSize]byte) error {
 				reply[4] = 0x01
 			}
 		case OpBattery:
-			reply[4] = uint8(v.batteryPercent)
+			// Emit real AU05 hardware format: pt[4:6]=u16le mV, pt[6]=percent (0..100), pt[7]=charging.
+			if v.batteryMV > 0 {
+				binary.LittleEndian.PutUint16(reply[4:6], uint16(v.batteryMV))
+				reply[6] = uint8(v.batteryPercent)
+				if v.charging {
+					reply[7] = 0x01
+				}
+			} else {
+				reply[4] = uint8(v.batteryPercent)
+			}
 		case OpCharging:
 			if v.charging {
 				reply[4] = 0x01
@@ -257,6 +274,11 @@ func (v *VirtualTransport) SetBattery(percent int, charging bool) {
 		percent = 100
 	}
 	v.batteryPercent = percent
+	if percent == 0 && !v.deviceOnline {
+		v.batteryMV = 0
+	} else {
+		v.batteryMV = 3300 + (percent*850)/100
+	}
 	v.charging = charging
 }
 

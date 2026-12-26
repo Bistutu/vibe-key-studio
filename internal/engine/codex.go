@@ -21,6 +21,7 @@ import (
 
 const (
 	codexBundleID             = "com.openai.codex"
+	codexFallbackBundleID     = "com.openai.chat"
 	codexAppName              = "ChatGPT"
 	codexDefaultBridgeURL     = "http://127.0.0.1:17373"
 	codexBundledCLIPath       = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
@@ -117,7 +118,7 @@ func defaultCodexProfileSpec() config.ProfileSpec {
 		Icon:        "terminal",
 		AccentColor: "#10B981",
 		Match: config.MatchRule{
-			BundleIDs:    []string{codexBundleID},
+			BundleIDs:    []string{codexBundleID, codexFallbackBundleID},
 			ProcessNames: []string{codexAppName, "Codex", "codex"},
 		},
 		Activation: config.ActivationConfig{
@@ -176,6 +177,11 @@ func (c *CodexAdapter) Capabilities() targets.AdapterCaps {
 // ProfileSpec implements targets.ProfileProvider returning a deep copy so callers cannot mutate internal actions.
 func (c *CodexAdapter) ProfileSpec() *config.ProfileSpec {
 	return deepCopyProfileSpec(c.spec)
+}
+
+// ReadOnlyActions implements targets.ReadOnlyActionsProvider for zero-clone snapshot serialization.
+func (c *CodexAdapter) ReadOnlyActions() map[string]config.ActionSpec {
+	return c.spec.Actions
 }
 
 // FocusInputShortcut implements targets.FocusInputHintProvider.
@@ -613,7 +619,8 @@ func (c *CodexAdapter) ensureFocused(ctx context.Context) error {
 	if c.exec == nil {
 		return nil
 	}
-	if front, err := c.exec.FrontmostApp(ctx); err == nil && strings.EqualFold(front.BundleID, codexBundleID) {
+	if front, err := c.exec.FrontmostApp(ctx); err == nil &&
+		(strings.EqualFold(front.BundleID, codexBundleID) || strings.EqualFold(front.BundleID, codexFallbackBundleID)) {
 		return nil
 	}
 	if err := c.exec.ActivateApp(ctx, codexBundleID, codexAppName); err != nil {
@@ -639,8 +646,10 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 		return c.exec.ActivateApp(ctx, codexBundleID, codexAppName)
 
 	case targets.ActionFocusInput:
-		if err := c.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
 		_, err := c.exec.FocusInputBox(ctx, codexBundleID, c.FocusInputShortcut())
 		return err
@@ -674,14 +683,18 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 				return nil
 			}
 		}
-		if err := c.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
 		return c.exec.SendShortcut(ctx, []string{"return"})
 
 	case targets.ActionDictation:
-		if err := c.ensureFocused(ctx); err != nil {
-			return err
+		if !targets.SkipActivateFromParams(params) {
+			if err := c.ensureFocused(ctx); err != nil {
+				return err
+			}
 		}
 		return c.exec.TriggerDictation(ctx)
 	}
@@ -690,8 +703,10 @@ func (c *CodexAdapter) ExecuteAction(ctx context.Context, action targets.ActionI
 	if !ok {
 		return fmt.Errorf("codex: unsupported action %q", action)
 	}
-	if err := c.ensureFocused(ctx); err != nil {
-		return err
+	if !targets.SkipActivateFromParams(params) {
+		if err := c.ensureFocused(ctx); err != nil {
+			return err
+		}
 	}
 	switch spec.Type {
 	case "shortcut":

@@ -32,7 +32,9 @@ func RequestHIDAccess() bool {
 }
 
 // IOKitTransport stub for non-macOS builds.
-type IOKitTransport struct{}
+type IOKitTransport struct {
+	SkipInterface2Seize bool
+}
 
 func NewIOKitTransport() *IOKitTransport { return &IOKitTransport{} }
 func (t *IOKitTransport) Name() string   { return "iokit" }
@@ -42,5 +44,6 @@ func (t *IOKitTransport) Start(func([]byte), func(bool, error)) error {
 func (t *IOKitTransport) SendReport([ReportSize]byte) error {
 	return errors.New("IOKit HID transport is only supported on macOS")
 }
-func (t *IOKitTransport) IsConnected() bool { return false }
-func (t *IOKitTransport) Close() error      { return nil }
+func (t *IOKitTransport) IsConnected() bool      { return false }
+func (t *IOKitTransport) Interface2Seized() bool { return false }
+func (t *IOKitTransport) Close() error           { return nil }

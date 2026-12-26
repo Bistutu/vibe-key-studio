@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import AppProfileView from "./components/AppProfileView.vue";
+import AppsView from "./components/AppsView.vue";
 import CustomProfileModal from "./components/CustomProfileModal.vue";
 import DeviceStudioView from "./components/DeviceStudioView.vue";
 import HomeView from "./components/HomeView.vue";
+import PermissionGuideModal from "./components/PermissionGuideModal.vue";
 import RecipesView from "./components/RecipesView.vue";
 import SettingsView, { type SettingsSection } from "./components/SettingsView.vue";
 import StatsView from "./components/StatsView.vue";
@@ -21,13 +23,15 @@ import {
 
 type AppRoute =
   | { kind: "home" }
+  | { kind: "device" }
+  | { kind: "apps" }
+  | { kind: "app"; appId: string }
   | { kind: "recipes" }
   | { kind: "stats" }
-  | { kind: "device" }
-  | { kind: "app"; appId: string }
   | { kind: "settings"; section: SettingsSection };
 
-const state = ref<StudioState | null>(null);
+// Pillar 5: shallowRef eliminates recursive Vue Proxy wrapping on every state broadcast
+const state = shallowRef<StudioState | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 const toast = ref<string | null>(null);
@@ -45,6 +49,7 @@ const editingProfile = ref<TargetSummary | null>(null);
 const savingProfile = ref(false);
 const profileModalError = ref("");
 
+const permissionGuideOpen = ref(false);
 const selfCheckReport = ref<SelfCheckReport | null>(null);
 const runningSelfCheck = ref(false);
 const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
@@ -52,6 +57,12 @@ const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
 let mediaQuery: MediaQueryList | null = null;
+
+// Diff guards avoid redundant synchronous localStorage & dataset mutations on every broadcast
+let lastAppliedThemeMode: ThemeMode | null = null;
+let lastAppliedResolvedTheme: "light" | "dark" | null = null;
+let lastAppliedWindowStyle: WindowStyle | null = null;
+let lastAppliedReducedMotion: boolean | null = null;
 
 function routesEqual(a: AppRoute, b: AppRoute): boolean {
   if (a.kind !== b.kind) return false;
@@ -97,9 +108,14 @@ function showToast(msg: string) {
   }, 2400);
 }
 
-function applyTheme(mode: ThemeMode) {
+function applyTheme(mode: ThemeMode, force = false) {
   const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-  const resolved = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+  const resolved: "light" | "dark" = mode === "system" ? (prefersDark ? "dark" : "light") : mode;
+  if (!force && lastAppliedThemeMode === mode && lastAppliedResolvedTheme === resolved) {
+    return;
+  }
+  lastAppliedThemeMode = mode;
+  lastAppliedResolvedTheme = resolved;
   document.documentElement.dataset.theme = resolved;
   try {
     localStorage.setItem("vibe-key-theme", mode);
@@ -111,6 +127,8 @@ function applyTheme(mode: ThemeMode) {
 function applyWindowStyle(style?: WindowStyle) {
   const normalized: WindowStyle =
     style === "glass" || style === "translucent" ? style : "solid";
+  if (lastAppliedWindowStyle === normalized) return;
+  lastAppliedWindowStyle = normalized;
   document.documentElement.dataset.windowStyle = normalized;
   try {
     localStorage.setItem("vibe-key-window-style", normalized);
@@ -120,6 +138,8 @@ function applyWindowStyle(style?: WindowStyle) {
 }
 
 function applyReducedMotion(enabled: boolean) {
+  if (lastAppliedReducedMotion === enabled) return;
+  lastAppliedReducedMotion = enabled;
   document.documentElement.dataset.reducedMotion = enabled ? "true" : "false";
   try {
     localStorage.setItem("vibe-key-reduced-motion", enabled ? "true" : "false");
@@ -145,6 +165,15 @@ async function runMutation(fn: () => Promise<StudioState>, successToast?: string
     if (successToast) showToast(successToast);
   } catch (err) {
     showToast(err instanceof Error ? err.message : "操作失败，请稍后重试");
+  }
+}
+
+async function refreshStateQuietly() {
+  try {
+    const next = await bridge.getState();
+    commitState(next);
+  } catch {
+    // ignore transient poll error
   }
 }
 
@@ -176,7 +205,7 @@ onUnmounted(() => {
 
 function onSystemThemeChange() {
   if (state.value?.theme === "system") {
-    applyTheme("system");
+    applyTheme("system", true);
   }
 }
 
@@ -201,6 +230,23 @@ const sidebarBattery = computed(() =>
   state.value ? formatSidebarBattery(state.value.device) : ""
 );
 
+const enabledAppsCountText = computed(() => {
+  if (!state.value) return "";
+  const enabled = state.value.targets.filter((t) => t.enabled !== false).length;
+  return `${enabled}/${state.value.targets.length}`;
+});
+
+const sidebarActiveContextLabel = computed(() => {
+  if (!state.value || !activeTarget.value) return "";
+  if (state.value.routingMode === "locked") {
+    return `已锁定 · ${activeTarget.value.name}`;
+  }
+  if (!state.value.autoJumpOnKey) {
+    return `全局前景 · ${activeTarget.value.name}`;
+  }
+  return `自动跟随 · ${activeTarget.value.name}`;
+});
+
 interface SettingsNavItem {
   id: SettingsSection;
   label: string;
@@ -208,11 +254,11 @@ interface SettingsNavItem {
 }
 
 const settingsNavItems: SettingsNavItem[] = [
-  { id: "general", label: "通用", keywords: "外观 主题 深色 浅色 窗口 玻璃 通透 素白 程序坞 浮层 动效" },
+  { id: "general", label: "通用", keywords: "外观 主题 深色 浅色 窗口 玻璃 通透 素白 程序坞 浮层 动效 全局 前景 跳转" },
   { id: "voice", label: "语音输入", keywords: "豆包 ptt 按住说话 热键 option 聚焦 输入法" },
-  { id: "device", label: "设备", keywords: "au05 硬件 蓝牙 接收器 模拟 亮度 指示灯 降噪 待机 休眠" },
+  { id: "device", label: "设备", keywords: "au05 硬件 蓝牙 接收器 模拟 亮度 指示灯 降噪 待机 休眠 手势 滚轮 workbuddy" },
   { id: "integrations", label: "AI 集成", keywords: "hook webhook 同步 状态 模拟 antigravity codex claude cursor" },
-  { id: "permissions", label: "权限", keywords: "辅助功能 输入监控 自检 诊断 授权 隐私" },
+  { id: "permissions", label: "权限", keywords: "辅助功能 输入监控 自检 诊断 授权 隐私 重装" },
   { id: "data", label: "数据", keywords: "导入 导出 备份 json 配置" },
   { id: "about", label: "关于", keywords: "版本 更新 平台 go" },
 ];
@@ -238,10 +284,11 @@ watch(filteredSettingsItems, (list) => {
 const breadcrumbText = computed(() => {
   const r = currentRoute.value;
   if (r.kind === "home") return "首页";
+  if (r.kind === "device") return "按键与旋钮 › AU05 Vibe Key";
+  if (r.kind === "apps") return "AI 应用";
+  if (r.kind === "app") return `AI 应用 › ${selectedAppTarget.value?.name ?? r.appId}`;
   if (r.kind === "recipes") return "场景配方";
   if (r.kind === "stats") return "使用统计";
-  if (r.kind === "device") return "设备 › AU05 Vibe Key";
-  if (r.kind === "app") return `AI 应用 › ${selectedAppTarget.value?.name ?? r.appId}`;
   const label = settingsNavItems.find((s) => s.id === r.section)?.label ?? "通用";
   return `设置 › ${label}`;
 });
@@ -284,7 +331,7 @@ async function onSaveCustomProfile(profile: CustomProfileInput) {
 async function onDeleteCustomProfile(targetId: string) {
   await runMutation(() => bridge.deleteCustomProfile(targetId), "已删除自定义应用");
   if (currentRoute.value.kind === "app" && currentRoute.value.appId === targetId) {
-    navigateTo({ kind: "home" });
+    navigateTo({ kind: "apps" });
   }
 }
 
@@ -322,7 +369,7 @@ function openQuickSelfCheck() {
 
 <template>
   <div class="meso-shell fixed inset-0 flex overflow-hidden select-none">
-    <!-- Left Collapsible Monochrome Sidebar (Proportional 192px..232px) -->
+    <!-- Left Collapsible Monochrome Sidebar (Airy 5-Item Meso IA) -->
     <aside
       v-if="!sidebarCollapsed"
       data-testid="meso-sidebar"
@@ -365,7 +412,7 @@ function openQuickSelfCheck() {
         </button>
       </div>
 
-      <!-- SIDEBAR MODE A: Settings Mode (Meso Settings Sidebar) -->
+      <!-- SIDEBAR MODE A: Settings Mode -->
       <template v-if="isSettingsMode">
         <div class="px-2.5 pb-2 space-y-2">
           <button
@@ -410,49 +457,55 @@ function openQuickSelfCheck() {
             :key="item.id"
             type="button"
             :data-testid="`settings-tab-${item.id}`"
-            class="meso-nav-item"
+            class="meso-nav-item justify-between"
             :class="currentRoute.kind === 'settings' && currentRoute.section === item.id ? 'is-active' : ''"
             @click="navigateTo({ kind: 'settings', section: item.id })"
           >
-            <!-- Crisp Meso Two-Slider Settings Glyph -->
-            <svg v-if="item.id === 'general'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M2.5 5h3.3M9.8 5h3.7M2.5 11h7.3M13.2 11h.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-              <circle cx="7.8" cy="5" r="1.9" stroke="currentColor" stroke-width="1.3" />
-              <circle cx="11.5" cy="11" r="1.9" stroke="currentColor" stroke-width="1.3" />
-            </svg>
-            <svg v-else-if="item.id === 'voice'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="6" y="2.2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.3" />
-              <path d="M4 7.8a4 4 0 008 0M8 11.8v2M6 13.8h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-            </svg>
-            <svg v-else-if="item.id === 'device'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="4.5" y="1.8" width="7" height="12.4" rx="2" stroke="currentColor" stroke-width="1.3" />
-              <circle cx="8" cy="6" r="1.6" stroke="currentColor" stroke-width="1.2" />
-              <path d="M6.6 10h2.8M6.6 12h2.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-            </svg>
-            <svg v-else-if="item.id === 'integrations'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M5.5 10.5L10.5 5.5M6.2 4.5l1.5-1.5a2.5 2.5 0 013.5 3.5L9.7 8M9.8 11.5l-1.5 1.5a2.5 2.5 0 01-3.5-3.5L6.3 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-            </svg>
-            <svg v-else-if="item.id === 'permissions'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-            </svg>
-            <svg v-else-if="item.id === 'data'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <ellipse cx="8" cy="4.2" rx="4.8" ry="1.8" stroke="currentColor" stroke-width="1.3" />
-              <path d="M3.2 4.2v7.6c0 1 2.1 1.8 4.8 1.8s4.8-.8 4.8-1.8V4.2M3.2 8c0 1 2.1 1.8 4.8 1.8s4.8-.8 4.8-1.8" stroke="currentColor" stroke-width="1.3" />
-            </svg>
-            <svg v-else width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3" />
-              <path d="M8 7.2v3.6M8 5.1h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-            <span class="truncate">{{ item.label }}</span>
+            <span class="flex min-w-0 items-center gap-2">
+              <svg v-if="item.id === 'general'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 5h3.3M9.8 5h3.7M2.5 11h7.3M13.2 11h.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                <circle cx="7.8" cy="5" r="1.9" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="11.5" cy="11" r="1.9" stroke="currentColor" stroke-width="1.3" />
+              </svg>
+              <svg v-else-if="item.id === 'voice'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="6" y="2.2" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.3" />
+                <path d="M4 7.8a4 4 0 008 0M8 11.8v2M6 13.8h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+              <svg v-else-if="item.id === 'device'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="4.5" y="1.8" width="7" height="12.4" rx="2" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="8" cy="6" r="1.6" stroke="currentColor" stroke-width="1.2" />
+                <path d="M6.6 10h2.8M6.6 12h2.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+              </svg>
+              <svg v-else-if="item.id === 'integrations'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M5.5 10.5L10.5 5.5M6.2 4.5l1.5-1.5a2.5 2.5 0 013.5 3.5L9.7 8M9.8 11.5l-1.5 1.5a2.5 2.5 0 01-3.5-3.5L6.3 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+              <svg v-else-if="item.id === 'permissions'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 2.2l4.8 1.8v3.7c0 3-2 5.2-4.8 6.1-2.8-.9-4.8-3.1-4.8-6.1V4L8 2.2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+              </svg>
+              <svg v-else-if="item.id === 'data'" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <ellipse cx="8" cy="4.2" rx="4.8" ry="1.8" stroke="currentColor" stroke-width="1.3" />
+                <path d="M3.2 4.2v7.6c0 1 2.1 1.8 4.8 1.8s4.8-.8 4.8-1.8V4.2M3.2 8c0 1 2.1 1.8 4.8 1.8s4.8-.8 4.8-1.8" stroke="currentColor" stroke-width="1.3" />
+              </svg>
+              <svg v-else width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3" />
+                <path d="M8 7.2v3.6M8 5.1h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+              <span class="truncate">{{ item.label }}</span>
+            </span>
+            <span
+              v-if="item.id === 'permissions' && state && !state.permissions.accessibility"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              style="background: var(--p-gold);"
+            />
           </button>
         </nav>
       </template>
 
-      <!-- SIDEBAR MODE B: Main Workspace Sidebar (Meso Home Sidebar) -->
+      <!-- SIDEBAR MODE B: Airy 5-Item Main Workspace Sidebar -->
       <template v-else>
-        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-2 space-y-4">
-          <!-- Primary Navigation -->
-          <nav class="space-y-0.5" aria-label="主导航">
+        <div class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2.5 pb-2">
+          <!-- 5 Clean Primary Navigation Items -->
+          <nav class="space-y-1 pt-0.5" aria-label="主导航">
             <button
               type="button"
               data-testid="nav-home"
@@ -470,6 +523,54 @@ function openQuickSelfCheck() {
                 />
               </svg>
               <span>首页</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="nav-device"
+              class="meso-nav-item justify-between"
+              :class="currentRoute.kind === 'device' ? 'is-active' : ''"
+              @click="navigateTo({ kind: 'device' })"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <svg width="13" height="15" viewBox="0 0 14 16" fill="none" class="shrink-0" aria-hidden="true">
+                  <rect x="3" y="1" width="8" height="14" rx="2.2" stroke="currentColor" stroke-width="1.25" />
+                  <circle cx="7" cy="5.5" r="1.6" stroke="currentColor" stroke-width="1.15" />
+                  <path d="M5.4 9.5h3.2M5.4 11.6h3.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+                </svg>
+                <span class="truncate">按键与旋钮</span>
+              </span>
+              <span
+                data-testid="sidebar-battery"
+                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+              >
+                {{ sidebarBattery }}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="nav-apps"
+              class="meso-nav-item justify-between"
+              :class="currentRoute.kind === 'apps' || currentRoute.kind === 'app' ? 'is-active' : ''"
+              @click="navigateTo({ kind: 'apps' })"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" class="shrink-0" aria-hidden="true">
+                  <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.25" />
+                  <rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.25" />
+                  <rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.25" />
+                  <rect x="9" y="9" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.25" />
+                </svg>
+                <span class="truncate">AI 应用</span>
+              </span>
+              <span
+                v-if="enabledAppsCountText"
+                data-testid="sidebar-apps-count"
+                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+              >
+                {{ enabledAppsCountText }}
+              </span>
             </button>
 
             <button
@@ -510,96 +611,32 @@ function openQuickSelfCheck() {
             </button>
           </nav>
 
-          <!-- Devices Section -->
-          <section>
-            <div class="mb-1 px-2 text-[11px] font-medium text-[var(--p-text-3)]">设备</div>
+          <!-- Quiet Single-Item Active Context Pill Above Footer -->
+          <div v-if="state && activeTarget" class="mt-auto pt-4">
             <button
               type="button"
-              data-testid="nav-device"
-              class="meso-nav-item justify-between"
-              :class="currentRoute.kind === 'device' ? 'is-active' : ''"
-              @click="navigateTo({ kind: 'device' })"
+              data-testid="sidebar-active-context"
+              class="ui-pressable flex w-full items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-left cursor-pointer hover:bg-[var(--p-hover)]"
+              style="background: var(--p-field);"
+              @click="navigateTo({ kind: 'app', appId: activeTarget.id })"
             >
               <span class="flex min-w-0 items-center gap-2">
-                <svg width="13" height="15" viewBox="0 0 14 16" fill="none" class="shrink-0" aria-hidden="true">
-                  <rect x="3" y="1" width="8" height="14" rx="2.2" stroke="currentColor" stroke-width="1.25" />
-                  <circle cx="7" cy="5.5" r="1.6" stroke="currentColor" stroke-width="1.15" />
-                  <path d="M5.4 9.5h3.2M5.4 11.6h3.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
-                </svg>
-                <span class="truncate">AU05 Vibe Key</span>
-              </span>
-              <span
-                data-testid="sidebar-battery"
-                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
-              >
-                {{ sidebarBattery }}
-              </span>
-            </button>
-          </section>
-
-          <!-- AI Apps Section (Zero-Surprise In-App Navigation ONLY!) -->
-          <section v-if="state">
-            <div class="mb-1 flex items-center justify-between px-2">
-              <span class="text-[11px] font-medium text-[var(--p-text-3)]">AI 应用</span>
-              <button
-                type="button"
-                data-testid="add-custom-app-btn"
-                title="添加自定义 AI 应用"
-                aria-label="添加自定义 AI 应用"
-                class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[var(--p-text-3)] hover:bg-[var(--p-hover)] hover:text-[var(--p-text)]"
-                @click="openAddCustomModal"
-              >
-                <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                  <path d="M6 2.2v7.6M2.2 6h7.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                </svg>
-              </button>
-            </div>
-
-            <div class="space-y-0.5">
-              <button
-                v-for="target in state.targets"
-                :key="target.id"
-                type="button"
-                :data-testid="`sidebar-app-${target.id}`"
-                class="meso-nav-item justify-between"
-                :class="[
-                  currentRoute.kind === 'app' && currentRoute.appId === target.id ? 'is-active' : '',
-                  target.enabled === false ? 'opacity-45' : '',
-                ]"
-                @click="navigateTo({ kind: 'app', appId: target.id })"
-              >
-                <span class="flex min-w-0 items-center gap-2">
-                  <span
-                    class="h-[7px] w-[7px] shrink-0 rounded-full"
-                    :class="getStatusMeta(target.status).dotClass"
-                  />
-                  <span class="truncate">{{ target.name }}</span>
-                </span>
                 <span
-                  v-if="target.enabled === false"
-                  :data-testid="`sidebar-app-disabled-${target.id}`"
-                  class="shrink-0 text-[10px] text-[var(--p-text-3)]"
-                >
-                  已停用
+                  class="h-[7px] w-[7px] shrink-0 rounded-full"
+                  :class="getStatusMeta(activeTarget.status).dotClass"
+                />
+                <span class="truncate text-[11.5px] font-medium text-[var(--p-text)]">
+                  {{ sidebarActiveContextLabel }}
                 </span>
-                <svg
-                  v-else-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
-                  width="11"
-                  height="11"
-                  viewBox="0 0 12 12"
-                  fill="none"
-                  class="shrink-0 text-[var(--p-text-3)]"
-                  aria-label="已锁定"
-                >
-                  <rect x="2.5" y="5.5" width="7" height="5" rx="1.2" stroke="currentColor" stroke-width="1.2" />
-                  <path d="M4.2 5.5V4a1.8 1.8 0 013.6 0v1.5" stroke="currentColor" stroke-width="1.2" />
-                </svg>
-              </button>
-            </div>
-          </section>
+              </span>
+              <svg width="11" height="11" viewBox="0 0 14 14" fill="none" class="shrink-0 text-[var(--p-text-3)]" aria-hidden="true">
+                <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
         </div>
 
-        <!-- Pinned Meso Brand Footer (Comfortable Bottom Padding) -->
+        <!-- Pinned Meso Brand Footer -->
         <div
           class="flex min-h-[50px] shrink-0 items-center justify-between px-3 pt-2 pb-2.5"
           style="border-top: 1px solid var(--p-line-subtle);"
@@ -623,7 +660,7 @@ function openQuickSelfCheck() {
                 data-testid="sidebar-version"
                 class="font-mono text-[10px] text-[var(--p-text-3)] tabular-nums"
               >
-                v{{ state?.appVersion ?? "0.3.0" }}
+                v{{ state?.appVersion ?? "0.4.0" }}
               </div>
             </div>
           </div>
@@ -634,7 +671,7 @@ function openQuickSelfCheck() {
               data-testid="open-settings-btn"
               title="设置"
               aria-label="打开设置"
-              class="meso-icon-btn"
+              class="meso-icon-btn relative"
               @click="navigateTo({ kind: 'settings', section: 'general' })"
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -642,6 +679,11 @@ function openQuickSelfCheck() {
                 <circle cx="7.8" cy="5" r="1.9" stroke="currentColor" stroke-width="1.3" />
                 <circle cx="11.5" cy="11" r="1.9" stroke="currentColor" stroke-width="1.3" />
               </svg>
+              <span
+                v-if="state && !state.permissions.accessibility"
+                class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
+                style="background: var(--p-gold);"
+              />
             </button>
             <button
               type="button"
@@ -756,7 +798,7 @@ function openQuickSelfCheck() {
             type="button"
             data-testid="topbar-accessibility-pill"
             class="ui-pressable status-pill status-pill-waiting cursor-pointer"
-            @click="navigateTo({ kind: 'settings', section: 'permissions' })"
+            @click="permissionGuideOpen = true"
           >
             <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
             辅助功能未授权
@@ -793,6 +835,8 @@ function openQuickSelfCheck() {
             @toggle-auto-follow="
               runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
             "
+            @open-permission-guide="permissionGuideOpen = true"
+            @request-accessibility="runMutation(() => bridge.requestAccessibility())"
           />
 
           <DeviceStudioView
@@ -808,20 +852,19 @@ function openQuickSelfCheck() {
             @simulate-key-hold="(c, d) => runMutation(() => bridge.simulateKeyHold(c, d))"
           />
 
-          <RecipesView
-            v-else-if="currentRoute.kind === 'recipes'"
-            key="recipes"
+          <AppsView
+            v-else-if="currentRoute.kind === 'apps'"
+            key="apps"
             :state="state"
-            :active-target="activeTarget"
-            @select-layer="runMutation(() => bridge.setActiveLayer($event), '已切换功能层')"
-            @open-device="navigateTo({ kind: 'device' })"
-          />
-
-          <StatsView
-            v-else-if="currentRoute.kind === 'stats'"
-            key="stats"
-            :state="state"
-            @clear-activities="runMutation(() => bridge.clearActivities(), '已清空活动记录')"
+            @open-app="navigateTo({ kind: 'app', appId: $event })"
+            @set-target-enabled="
+              (tid, en) =>
+                runMutation(
+                  () => bridge.setTargetEnabled(tid, en),
+                  en ? '已开启此应用生效' : '已停用此应用'
+                )
+            "
+            @open-add-custom="openAddCustomModal"
           />
 
           <AppProfileView
@@ -856,6 +899,22 @@ function openQuickSelfCheck() {
             @delete-custom="onDeleteCustomProfile"
           />
 
+          <RecipesView
+            v-else-if="currentRoute.kind === 'recipes'"
+            key="recipes"
+            :state="state"
+            :active-target="activeTarget"
+            @select-layer="runMutation(() => bridge.setActiveLayer($event), '已切换功能层')"
+            @open-device="navigateTo({ kind: 'device' })"
+          />
+
+          <StatsView
+            v-else-if="currentRoute.kind === 'stats'"
+            key="stats"
+            :state="state"
+            @clear-activities="runMutation(() => bridge.clearActivities(), '已清空活动记录')"
+          />
+
           <SettingsView
             v-else-if="currentRoute.kind === 'settings'"
             ref="settingsViewRef"
@@ -872,6 +931,7 @@ function openQuickSelfCheck() {
             @set-auto-follow="
               runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
             "
+            @set-auto-jump-on-key="runMutation(() => bridge.setAutoJumpOnKey($event))"
             @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
             @set-transport-mode="runMutation(() => bridge.setTransportMode($event), '已切换设备连接模式')"
             @update-hardware-settings="
@@ -893,6 +953,7 @@ function openQuickSelfCheck() {
             "
             @request-accessibility="runMutation(() => bridge.requestAccessibility())"
             @open-system-settings="bridge.openSystemSettings($event)"
+            @refresh-state="refreshStateQuietly"
             @run-self-check="onRunSelfCheck"
             @export-config="onExportConfig"
             @import-config="runMutation(() => bridge.importConfig($event), '配置已导入并生效')"
@@ -900,6 +961,17 @@ function openQuickSelfCheck() {
         </Transition>
       </main>
     </section>
+
+    <!-- Interactive Animated macOS Accessibility Permission Guide Modal -->
+    <PermissionGuideModal
+      v-if="state"
+      :open="permissionGuideOpen"
+      :state="state"
+      @close="permissionGuideOpen = false"
+      @request-accessibility="runMutation(() => bridge.requestAccessibility())"
+      @open-system-settings="bridge.openSystemSettings($event)"
+      @refresh-state="refreshStateQuietly"
+    />
 
     <!-- Custom AI App Modal -->
     <CustomProfileModal

@@ -40,6 +40,7 @@ export interface StudioBridge {
   setShowHud(enabled: boolean): Promise<StudioState>;
   dismissOnboarding(): Promise<StudioState>;
   setRoutingMode(mode: RoutingMode): Promise<StudioState>;
+  setAutoJumpOnKey(enabled: boolean): Promise<StudioState>;
   setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState>;
   setTargetActionShortcut(targetId: string, actionId: ActionID, keys: string[]): Promise<StudioState>;
   resetTargetShortcuts(targetId: string): Promise<StudioState>;
@@ -190,6 +191,10 @@ class MyGoBridge implements StudioBridge {
 
   async setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return (await StudioService.setRoutingMode(mode)) as unknown as StudioState;
+  }
+
+  async setAutoJumpOnKey(enabled: boolean): Promise<StudioState> {
+    return (await StudioService.setAutoJumpOnKey(enabled)) as unknown as StudioState;
   }
 
   async setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
@@ -385,6 +390,9 @@ class HttpBridge implements StudioBridge {
   }
   setRoutingMode(mode: RoutingMode): Promise<StudioState> {
     return this.request<StudioState>("/api/routing-mode", { mode });
+  }
+  setAutoJumpOnKey(enabled: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/auto-jump-on-key", { enabled });
   }
   setTargetEnabled(targetId: string, enabled: boolean): Promise<StudioState> {
     return this.request<StudioState>("/api/target/enabled", { targetId, enabled });
@@ -778,6 +786,11 @@ class MockBridge implements StudioBridge {
       ok: true,
       message: mode === "auto_follow" ? "将根据当前前景 AI 应用自动切换" : `已锁定到 ${target.name}`,
     });
+    return this.emit();
+  }
+
+  async setAutoJumpOnKey(enabled: boolean): Promise<StudioState> {
+    this.state.autoJumpOnKey = enabled;
     return this.emit();
   }
 

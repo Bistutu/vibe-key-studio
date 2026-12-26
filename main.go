@@ -101,7 +101,7 @@ func main() {
 		releaseKeepRunning func()
 		trayStopOnce       sync.Once
 		trayStopCh         = make(chan struct{})
-		trayCh             = make(chan app.StudioState, 1)
+		trayCh             = make(chan app.TraySummary, 1)
 	)
 
 	vibrancyForWindowStyle := func(style string) mygo.Vibrancy {
@@ -140,43 +140,34 @@ func main() {
 		if mainWin.IsMinimized() {
 			mainWin.Restore()
 		}
+		app.SetWindowVisible(svc, true)
 		mainWin.Show()
 		mainWin.Focus()
 	}
 
-	traySignature := func(st app.StudioState) string {
+	traySignature := func(st app.TraySummary) string {
 		var b strings.Builder
 		b.WriteString(st.ActiveTargetID)
 		b.WriteByte('|')
-		for _, t := range st.Targets {
-			if t.ID == st.ActiveTargetID {
-				b.WriteString(t.Name)
-				b.WriteByte('|')
-				b.WriteString(string(t.Status))
-				break
-			}
-		}
+		b.WriteString(st.ActiveTargetName)
+		b.WriteByte('|')
+		b.WriteString(string(st.ActiveStatus))
 		b.WriteByte('|')
 		b.WriteString(string(st.RoutingMode))
-		fmt.Fprintf(&b, "|%d", st.ActiveLayer)
-		for _, l := range st.Layers {
+		fmt.Fprintf(&b, "|%v|%d", st.AutoJumpOnKey, st.ActiveLayer)
+		for _, name := range st.LayerNames {
 			b.WriteByte('|')
-			b.WriteString(l.Name)
+			b.WriteString(name)
 		}
 		return b.String()
 	}
 
-	buildTrayMenu := func(st app.StudioState) *mygo.Menu {
-		targetLabel := st.ActiveTargetID
-		statusLabel := ""
-		for _, t := range st.Targets {
-			if t.ID == st.ActiveTargetID {
-				targetLabel = t.Name
-				statusLabel = string(t.Status)
-				break
-			}
+	buildTrayMenu := func(st app.TraySummary) *mygo.Menu {
+		targetLabel := st.ActiveTargetName
+		if targetLabel == "" {
+			targetLabel = st.ActiveTargetID
 		}
-		header := fmt.Sprintf("目标: %s (%s) · L%d", targetLabel, statusLabel, st.ActiveLayer+1)
+		header := fmt.Sprintf("目标: %s (%s) · L%d", targetLabel, string(st.ActiveStatus), st.ActiveLayer+1)
 
 		items := []*mygo.MenuItem{
 			{
@@ -195,15 +186,15 @@ func main() {
 			mygo.Separator(),
 		}
 
-		for _, layer := range st.Layers {
-			idx := layer.Index
+		for idx, name := range st.LayerNames {
+			layerIdx := idx
 			items = append(items, &mygo.MenuItem{
-				ID:      fmt.Sprintf("layer-%d", idx),
-				Label:   layer.Name,
+				ID:      fmt.Sprintf("layer-%d", layerIdx),
+				Label:   name,
 				Type:    mygo.MenuItemRadio,
-				Checked: st.ActiveLayer == idx,
+				Checked: st.ActiveLayer == layerIdx,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					go func() { _, _ = svc.SetLayer(idx) }()
+					go func() { _, _ = svc.SetLayer(layerIdx) }()
 				},
 			})
 		}
@@ -248,8 +239,10 @@ func main() {
 		// Unregister main-thread dispatchers & tray/theme/HUD callbacks FIRST so worker goroutines
 		// can never deadlock waiting on mygo.onMain while OnBeforeQuit runs on the AppKit main thread.
 		quitting.Store(true)
+		macos.ClearWorkspaceChangeCallback()
 		macos.SetMainThreadDispatcher(nil)
 		app.SetTraySyncCallback(svc, nil)
+		app.SetTraySummaryCallback(svc, nil)
 		app.SetThemeSyncCallback(svc, nil)
 		app.SetWindowStyleSyncCallback(svc, nil)
 		app.SetHideDockSyncCallback(svc, nil)
@@ -332,9 +325,15 @@ func main() {
 			}
 		})
 
+		mainWin.OnShow(func() { app.SetWindowVisible(svc, true) })
+		mainWin.OnRestore(func() { app.SetWindowVisible(svc, true) })
+		mainWin.OnHide(func() { app.SetWindowVisible(svc, false) })
+		mainWin.OnMinimize(func() { app.SetWindowVisible(svc, false) })
+
 		mainWin.OnClose(func(e *mygo.CloseEvent) {
 			if !quitting.Load() {
 				e.PreventDefault()
+				app.SetWindowVisible(svc, false)
 				mainWin.Hide()
 				if hideDockOnClose.Load() {
 					mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
@@ -342,7 +341,8 @@ func main() {
 			}
 		})
 
-		lastSig := traySignature(initialSnap)
+		initialTray := app.BuildTraySummary(svc)
+		lastSig := traySignature(initialTray)
 
 		var err error
 		trayIcon, err = mygo.NewTray(mygo.TrayOptions{
@@ -350,14 +350,14 @@ func main() {
 			Icon:           makeTemplateTrayIcon(),
 			IconIsTemplate: true,
 			ToolTip:        fmt.Sprintf("Vibe Key Studio v%s · AU05", displayVer),
-			Menu:           buildTrayMenu(initialSnap),
+			Menu:           buildTrayMenu(initialTray),
 		})
 		if err != nil {
 			log.Printf("tray init warning: %v", err)
 		}
 
-		// Dedicated serialized tray menu coalescer: diffs ONLY tray-visible fields and
-		// never blocks broadcastState() on the AppKit main thread.
+		// Dedicated serialized tray menu coalescer: diffs ONLY scalar TraySummary fields and
+		// never blocks broadcastState() on the AppKit main thread (0 buildSnapshot when hidden!).
 		go func() {
 			for {
 				select {
@@ -377,7 +377,7 @@ func main() {
 			}
 		}()
 
-		app.SetTraySyncCallback(svc, func(st app.StudioState) {
+		app.SetTraySummaryCallback(svc, func(st app.TraySummary) {
 			if quitting.Load() {
 				return
 			}

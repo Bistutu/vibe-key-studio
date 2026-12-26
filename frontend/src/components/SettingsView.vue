@@ -13,6 +13,7 @@ import {
   type TransportMode,
   type WindowStyle,
 } from "../types/studio";
+import PermissionGuidePanel from "./PermissionGuidePanel.vue";
 import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
 
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   setShowHud: [enabled: boolean];
   setReducedMotion: [enabled: boolean];
   setAutoFollow: [enabled: boolean];
+  setAutoJumpOnKey: [enabled: boolean];
   updatePtt: [ptt: PTTConfig];
   setTransportMode: [mode: TransportMode];
   updateHardwareSettings: [settings: HardwareSettings];
@@ -50,6 +52,7 @@ const emit = defineEmits<{
   simulateStatus: [targetId: string, status: AgentStatus, detail?: string];
   requestAccessibility: [];
   openSystemSettings: [pane: "accessibility" | "input_monitoring"];
+  refreshState: [];
   runSelfCheck: [];
   exportConfig: [];
   importConfig: [rawJson: string];
@@ -225,7 +228,14 @@ function updateGestureFeel(patch: Partial<HardwareSettings>) {
   emit("updateHardwareSettings", buildHardwarePayload());
 }
 
-const deviceStatusSummary = computed(() => formatDeviceStatusPill(props.state.device));
+const deviceStatusSummary = computed(() => {
+  const base = formatDeviceStatusPill(props.state.device);
+  const mv = props.state.device.batteryVoltageMv;
+  if (mv && mv > 0 && props.state.device.connected) {
+    return `${base} (${(mv / 1000).toFixed(2)}V)`;
+  }
+  return base;
+});
 
 const brightnessTrackBg = computed(
   () =>
@@ -345,6 +355,21 @@ onUnmounted(() => {
                 aria-label="自动跟随前景 AI 应用"
                 :model-value="state.routingMode === 'auto_follow'"
                 @update:model-value="emit('setAutoFollow', $event)"
+              />
+            </div>
+
+            <div class="meso-row">
+              <div>
+                <div class="meso-row-title">按键时自动跳转到目标 AI 应用</div>
+                <div class="meso-row-sub">
+                  关闭时为「全局前景模式」：语音与滚动直接在当前窗口生效，仅旋钮短按显式切到 AI 应用
+                </div>
+              </div>
+              <MacSwitch
+                test-id="settings-auto-jump-switch"
+                aria-label="按键时自动跳转到目标 AI 应用"
+                :model-value="Boolean(state.autoJumpOnKey)"
+                @update:model-value="emit('setAutoJumpOnKey', $event)"
               />
             </div>
           </div>
@@ -555,6 +580,25 @@ onUnmounted(() => {
                   安全断开
                 </button>
               </div>
+            </div>
+
+            <div class="meso-row-compact">
+              <div>
+                <div class="meso-row-title">WorkBuddy 离线按键防弹窗</div>
+                <div class="meso-row-sub">
+                  {{
+                    state.device.interface2Seized
+                      ? "已接管 AU05 标准 HID 接口，唤醒时不再弹出 WorkBuddy"
+                      : "授予「输入监控」权限后可自动拦截离线快捷键弹窗"
+                  }}
+                </div>
+              </div>
+              <span
+                class="status-pill shrink-0"
+                :class="state.device.interface2Seized ? 'status-pill-done' : 'status-pill-todo'"
+              >
+                {{ state.device.interface2Seized ? "已启用" : "未接管" }}
+              </span>
             </div>
           </div>
         </section>
@@ -871,7 +915,18 @@ onUnmounted(() => {
       <!-- 5. 权限与自检 -->
       <template v-else-if="section === 'permissions'">
         <section>
-          <div class="meso-section-title">macOS 系统权限</div>
+          <div class="meso-section-title">交互式权限引导</div>
+          <PermissionGuidePanel
+            :state="state"
+            :active="section === 'permissions'"
+            @request-accessibility="emit('requestAccessibility')"
+            @open-system-settings="emit('openSystemSettings', $event)"
+            @refresh-state="emit('refreshState')"
+          />
+        </section>
+
+        <section>
+          <div class="meso-section-title">macOS 系统权限状态</div>
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">

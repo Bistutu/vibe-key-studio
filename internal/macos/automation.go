@@ -55,14 +55,52 @@ func ValidateOpenURL(rawURL string) (string, error) {
 }
 
 var (
-	headlessMode          atomic.Bool
-	mainThreadDispatchMu  sync.RWMutex
-	mainThreadDispatchFn  func(func())
+	headlessMode         atomic.Bool
+	mainThreadDispatchMu sync.RWMutex
+	mainThreadDispatchFn func(func())
 	// testIsMainThreadMode overrides isMainThread() in unit tests so Go scheduler
 	// placement on OS thread 0 cannot flake main-thread dispatcher tests:
 	// 0 = real NSThread.isMainThread (default), 1 = force non-main, 2 = force main.
 	testIsMainThreadMode atomic.Int32
+
+	watchedCLIMu     sync.RWMutex
+	watchedCLIActive bool
+	watchedCLINames  []string
 )
+
+// SetWatchedCLIProcesses restricts RunningApps CLI process enumeration to only the given
+// process names (case-insensitive, e.g. []string{"claude", "opencode"}).
+// Passing an empty non-nil slice disables CLI scanning completely (0 syscalls).
+// Passing nil clears the filter and restores full CLI process enumeration.
+func SetWatchedCLIProcesses(names []string) {
+	watchedCLIMu.Lock()
+	defer watchedCLIMu.Unlock()
+	if names == nil {
+		watchedCLIActive = false
+		watchedCLINames = nil
+		return
+	}
+	watchedCLIActive = true
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, raw := range names {
+		if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+			if _, ok := seen[norm]; !ok {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+		}
+	}
+	watchedCLINames = out
+}
+
+func getWatchedCLIProcesses() (filtered bool, names []string) {
+	watchedCLIMu.RLock()
+	filtered = watchedCLIActive
+	names = watchedCLINames
+	watchedCLIMu.RUnlock()
+	return filtered, names
+}
 
 // SetHeadlessMode disables AppKit NSWorkspace caching (which requires a running main NSRunLoop)
 // so headless CLI daemons (--headless-bridge, cmd/real-check) always observe fresh frontmost/running apps.

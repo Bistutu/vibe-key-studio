@@ -18,8 +18,11 @@ const (
 	kCFStringEncodingUTF8        uint32 = 0x08000100
 	kCFNumberSInt32Type          int64  = 3
 	kIOHIDOptionsTypeNone        uint32 = 0
+	kIOHIDOptionsTypeSeizeDevice uint32 = 0x01
 	kIOHIDReportTypeOutput       uint32 = 1
 	kIOHIDRequestTypeListenEvent uint32 = 1
+
+	standardHIDUsagePage uint16 = 0x0C
 
 	kIOHIDAccessTypeGranted uint32 = 0
 	kIOHIDAccessTypeDenied  uint32 = 1
@@ -347,6 +350,9 @@ type hidDispatchEvent struct {
 // IOServiceGetMatchingServices, creating and opening ONLY AU05 Vendor Interface 3
 // (VID 0xFFF1, PID 0x00DD, PrimaryUsagePage 0xFFFC) with explicit IOHIDDeviceScheduleWithRunLoop.
 type IOKitTransport struct {
+	// SkipInterface2Seize disables optional Interface 2 (0x0C) seizing (used by read-only diagnostic probes).
+	SkipInterface2Seize bool
+
 	mu   sync.Mutex
 	ioMu sync.RWMutex // RLock in SendReport, Lock around IOHIDDeviceClose + CFRelease
 
@@ -354,6 +360,7 @@ type IOKitTransport struct {
 	ctxID        uintptr
 	runLoop      uintptr
 	device       uintptr
+	seizedIface2 uintptr // optional Interface 2 (0x0C) handle opened with kIOHIDOptionsTypeSeizeDevice
 	reportBuf    uintptr // libc-allocated raw buffer pinned outside Go GC; freed only after <-doneCh
 	lastErr      string
 	closed       bool
@@ -518,11 +525,13 @@ func (t *IOKitTransport) runLoopWorker(readyCh chan<- struct{}) {
 
 	// Adaptive backoff when disconnected: 500ms -> 1s -> 1.5s -> 2s via Go timer + stopCh.
 	// Never call CFRunLoopRunInMode on an empty background RunLoop (returns immediately & spins 100% CPU).
+	// When connected, connectedSec=30s eliminates 4Hz idle wakeups (120x fewer wakeups/hr) while
+	// HID input/removal callbacks and Close()->CFRunLoopStop still wake with 0ms latency.
 	const (
 		minBackoff   = 500 * time.Millisecond
 		maxBackoff   = 2 * time.Second
 		backoffStep  = 500 * time.Millisecond
-		connectedSec = 0.25
+		connectedSec = 30.0
 	)
 	backoff := minBackoff
 	wasConnected := t.IsConnected()
@@ -586,6 +595,8 @@ func (t *IOKitTransport) closeDeviceLocked(rl uintptr) {
 	t.ioMu.Lock()
 	dev := t.device
 	t.device = 0
+	iface2 := t.seizedIface2
+	t.seizedIface2 = 0
 	api := t.api
 	buf := t.reportBuf
 	if dev != 0 && api != nil {
@@ -597,7 +608,92 @@ func (t *IOKitTransport) closeDeviceLocked(rl uintptr) {
 		api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
 		api.cfRelease(dev)
 	}
+	if iface2 != 0 && api != nil {
+		api.ioHIDDeviceClose(iface2, kIOHIDOptionsTypeNone)
+		api.cfRelease(iface2)
+	}
 	t.ioMu.Unlock()
+}
+
+// trySeizeInterface2 best-effort seizes AU05 Interface 2 (UsagePage 0x0C, Standard HID)
+// with kIOHIDOptionsTypeSeizeDevice so firmware offline hotkeys (e.g. WorkBuddy popup on
+// standby wake) never reach macOS AppleUserHIDEventDriver while Vibe Key Studio is active.
+// If macOS Input Monitoring permission is absent (0xe00002e2), this degrades gracefully
+// without affecting Interface 3 (0xFFFC).
+func (t *IOKitTransport) trySeizeInterface2() {
+	api := t.api
+	if api == nil {
+		return
+	}
+	className := append([]byte("IOHIDDevice"), 0)
+	matching := api.ioServiceMatching(&className[0])
+	if matching == 0 {
+		return
+	}
+	var iter uint32
+	if api.ioServiceGetMatchingServices(0, matching, &iter) != kIOReturnSuccess {
+		if iter != 0 {
+			api.ioObjectRelease(iter)
+		}
+		return
+	}
+	if iter == 0 {
+		return
+	}
+	defer api.ioObjectRelease(iter)
+
+	for {
+		svc := api.ioIteratorNext(iter)
+		if svc == 0 {
+			break
+		}
+		dev := api.ioHIDDeviceCreate(0, svc)
+		api.ioObjectRelease(svc)
+		if dev == 0 {
+			continue
+		}
+
+		vid, okV := getDeviceInt32Prop(api, dev, "VendorID")
+		pid, okP := getDeviceInt32Prop(api, dev, "ProductID")
+		up, okU := getDeviceInt32Prop(api, dev, "PrimaryUsagePage")
+		if !okV || !okP || !okU || uint16(vid) != VendorID || uint16(pid) != ProductID || uint16(up) != standardHIDUsagePage {
+			api.cfRelease(dev)
+			continue
+		}
+
+		if ret := api.ioHIDDeviceOpen(dev, kIOHIDOptionsTypeSeizeDevice); ret != kIOReturnSuccess {
+			api.cfRelease(dev)
+			continue
+		}
+
+		t.mu.Lock()
+		closed := t.closed
+		t.mu.Unlock()
+		if closed {
+			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
+			api.cfRelease(dev)
+			return
+		}
+
+		t.ioMu.Lock()
+		if t.device == 0 || t.seizedIface2 != 0 {
+			t.ioMu.Unlock()
+			api.ioHIDDeviceClose(dev, kIOHIDOptionsTypeNone)
+			api.cfRelease(dev)
+			return
+		}
+		t.seizedIface2 = dev
+		t.ioMu.Unlock()
+		return
+	}
+}
+
+// Interface2Seized reports whether AU05 Interface 2 (0x0C) is currently seized to suppress offline hotkeys.
+func (t *IOKitTransport) Interface2Seized() bool {
+	t.ioMu.RLock()
+	seized := t.seizedIface2 != 0
+	t.ioMu.RUnlock()
+	return seized
 }
 
 func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
@@ -677,6 +773,11 @@ func (t *IOKitTransport) scanAndOpenVendorDevice(rl uintptr) {
 		api.ioHIDDeviceRegisterInputReportCallback(dev, buf, ReportSize, cbInputReport, ctxID)
 		t.ioMu.Unlock()
 
+		// Optional non-fatal seize of Interface 2 (0x0C) to suppress offline WorkBuddy hotkeys.
+		if !t.SkipInterface2Seize {
+			t.trySeizeInterface2()
+		}
+
 		t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: true})
 		return
 	}
@@ -709,6 +810,8 @@ func (t *IOKitTransport) handleRemoved(device uintptr) {
 	}
 	api := t.api
 	t.device = 0
+	iface2 := t.seizedIface2
+	t.seizedIface2 = 0
 	api.ioHIDDeviceRegisterInputReportCallback(device, buf, 0, 0, 0)
 	api.ioHIDDeviceRegisterRemovalCallback(device, 0, 0)
 	if rl != 0 {
@@ -716,6 +819,10 @@ func (t *IOKitTransport) handleRemoved(device uintptr) {
 	}
 	api.ioHIDDeviceClose(device, kIOHIDOptionsTypeNone)
 	api.cfRelease(device)
+	if iface2 != 0 {
+		api.ioHIDDeviceClose(iface2, kIOHIDOptionsTypeNone)
+		api.cfRelease(iface2)
+	}
 	t.ioMu.Unlock()
 
 	t.enqueueEvent(hidDispatchEvent{kind: hidEventConn, connected: false})

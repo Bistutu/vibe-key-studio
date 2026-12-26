@@ -622,11 +622,47 @@ async function main() {
     });
     assert.equal(lockRes.status, 200, "lock antigravity via /api/locked-target must return 200");
 
-    // 2. Zero-surprise sidebar AI app navigation:
-    //    Clicking `sidebar-app-codex` MUST only open in-app `AI 应用 › Codex` (AppProfileView)
-    //    and MUST NEVER call FocusTarget or alter locked activeTargetId or pop external windows!
+    // 2. Airy 5-item Meso sidebar + AppsView Hub (`nav-apps`) + zero-surprise drill-down:
+    //    Test `home-open-device-btn` CTA, `apps-search-input`, `apps-filter-enabled`, inline `app-row-enabled-codex`,
+    //    and clicking `app-row-codex` -> opens `AI 应用 › Codex` (AppProfileView) with ZERO external OS launches!
+    await driver.waitVisible("nav-apps");
+    await driver.waitVisible("sidebar-apps-count");
+    await driver.waitVisible("sidebar-active-context");
+    await driver.click("home-open-device-btn");
+    await driver.waitVisible("device-studio-view");
+    await driver.click("nav-home");
+    await driver.waitVisible("home-view");
+
     const beforeAppClickState = await getBackendState();
-    await driver.click("sidebar-app-codex");
+    await driver.click("nav-apps");
+    await driver.waitVisible("apps-view");
+    await driver.waitVisible("app-row-codex");
+
+    // Search & filter in AppsView Hub
+    await driver.fill("apps-search-input", "Codex");
+    await driver.waitVisible("app-row-codex");
+    await driver.fill("apps-search-input", "");
+    await driver.click("apps-filter-enabled");
+    await driver.waitVisible("app-row-codex");
+    await driver.click("apps-filter-all");
+
+    // Inline per-app enable switch in AppsView Hub (`app-row-enabled-codex`)
+    await driver.setChecked("app-row-enabled-codex", false);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="app-row-enabled-codex"]\')?.checked === false'
+    );
+    assert.equal(
+      ((await getBackendState()).targets || []).find((t) => t.id === "codex")?.enabled,
+      false,
+      "disabling Codex via inline app-row-enabled-codex must persist enabled=false"
+    );
+    await driver.setChecked("app-row-enabled-codex", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="app-row-enabled-codex"]\')?.checked === true'
+    );
+
+    // Drill-down to AppProfileView (zero external OS launches!)
+    await driver.click("app-row-codex");
     await driver.waitVisible("app-profile-view");
     const profileTitle = await driver.innerText("app-profile-name");
     assert.match(profileTitle, /Codex/, `expected Codex profile view, got: ${profileTitle}`);
@@ -637,18 +673,16 @@ async function main() {
     assert.equal(
       afterAppClickState.activeTargetId,
       beforeAppClickState.activeTargetId,
-      "clicking sidebar AI app must NOT hijack activeTargetId or call FocusTarget"
+      "clicking app-row-codex must NOT hijack activeTargetId or call FocusTarget"
     );
     assert.equal(
       (afterAppClickState.activities || []).length,
       (beforeAppClickState.activities || []).length,
-      "clicking sidebar AI app must NOT log or trigger any FocusTarget OS action"
+      "clicking app-row-codex must NOT log or trigger any FocusTarget OS action"
     );
 
-    // 2b. Per-App Enable (`app-enabled-switch`): disable Codex on its profile page,
-    //     verify sidebar `已停用` badge & disabled `app-lock-switch`, then re-enable cleanly!
+    // 2b. Per-App Enable (`app-enabled-switch`) on AppProfileView disables `app-lock-switch`, then re-enables!
     await driver.setChecked("app-enabled-switch", false);
-    await driver.waitVisible("sidebar-app-disabled-codex");
     const codexDisabledState = await getBackendState();
     assert.equal(
       (codexDisabledState.targets || []).find((t) => t.id === "codex")?.enabled,
@@ -660,7 +694,9 @@ async function main() {
     );
     assert.equal(lockDisabledWhenOff, true, "app-lock-switch must be disabled when target is disabled");
     await driver.setChecked("app-enabled-switch", true);
-    await driver.waitHiddenOrDetached("sidebar-app-disabled-codex");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="app-enabled-switch"]\')?.checked === true'
+    );
     assert.equal(
       ((await getBackendState()).targets || []).find((t) => t.id === "codex")?.enabled,
       true,
@@ -669,6 +705,8 @@ async function main() {
 
     // Back / forward breadcrumb history + sidebar collapse/expand + Home quick target select.
     await driver.click("nav-back");
+    await driver.waitVisible("apps-view");
+    await driver.click("nav-home");
     await driver.waitVisible("home-view");
     await driver.selectMacOption("home-target-select", "codex");
     await driver.waitExpr(
@@ -679,8 +717,6 @@ async function main() {
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-select"]\')?.getAttribute("data-value") === "antigravity"'
     );
-    await driver.click("nav-forward");
-    await driver.waitVisible("app-profile-view");
     await driver.click("sidebar-toggle-btn");
     await driver.waitVisible("sidebar-expand-btn");
     await driver.click("sidebar-expand-btn");
@@ -688,17 +724,27 @@ async function main() {
     await driver.click("nav-home");
     await driver.waitVisible("home-view");
 
-    // 3. Settings Mode Sidebar + Theme & Meso WindowStyle & HideDockOnClose preferences.
+    // 3. Settings Mode Sidebar + Theme, WindowStyle, HideDockOnClose, & Global Foreground AutoJumpOnKey preferences.
     await driver.click("open-settings-btn");
     await driver.waitVisible("settings-view");
     await driver.waitVisible("settings-back-btn");
 
     await driver.click("theme-light");
     await driver.waitExpr('document.documentElement.dataset.theme === "light"');
-    if (screenshotDir) {
-      await driver.sleep(260);
-      await driver.screenshot(path.join(screenshotDir, "01-settings-light.png"));
-    }
+
+    // Global Foreground Mode (`settings-auto-jump-switch`): default false -> toggle true -> persist -> restore false.
+    await driver.waitVisible("settings-auto-jump-switch");
+    assert.equal((await getBackendState()).autoJumpOnKey, false, "autoJumpOnKey must default to false");
+    await driver.setChecked("settings-auto-jump-switch", true);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-auto-jump-switch"]\')?.checked === true'
+    );
+    assert.equal((await getBackendState()).autoJumpOnKey, true, "backend autoJumpOnKey must persist true");
+    await driver.setChecked("settings-auto-jump-switch", false);
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="settings-auto-jump-switch"]\')?.checked === false'
+    );
+    assert.equal((await getBackendState()).autoJumpOnKey, false, "backend autoJumpOnKey must restore false");
 
     await driver.click("window-style-glass");
     await driver.waitExpr('document.documentElement.dataset.windowStyle === "glass"');
@@ -718,30 +764,26 @@ async function main() {
       'document.querySelector(\'[data-testid="settings-hide-dock-switch"]\')?.checked === false'
     );
 
-    // Capture Home Light & Dark screenshots.
-    await driver.click("settings-back-btn");
-    await driver.waitVisible("home-view");
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "02-home-light.png"));
-
-    await driver.click("open-settings-btn");
-    await driver.waitVisible("settings-view");
+    // Switch to Dark Mode and capture clean Home Dark + Device Studio Dark.
     await driver.click("theme-dark");
     await driver.waitExpr('document.documentElement.dataset.theme === "dark"');
-    if (screenshotDir) {
-      await driver.sleep(260);
-      await driver.screenshot(path.join(screenshotDir, "03-settings-dark.png"));
-    }
-
     await driver.click("settings-back-btn");
     await driver.waitVisible("home-view");
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "04-home-dark.png"));
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "home-dark.png"));
+    }
 
     // 4. Device Studio (`nav-device`): Live HTTP Hook dynamic key previews,
     //    100% safe virtual preview on hardware click/hold, and explicit opt-in Inspector real trigger.
     await driver.click("nav-device");
     await driver.waitVisible("device-studio-view");
     await driver.waitVisible("vibe-key-deck");
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "05-device-studio-dark.png"));
+    if (screenshotDir) {
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "device-studio-dark.png"));
+    }
 
     const key2Initial = await driver.innerText("deck-key-2-label");
     assert.match(key2Initial, /发送消息/, `expected Key 2 (deck-key-2-label) to show 发送消息 while idle, got: ${key2Initial}`);
@@ -900,17 +942,20 @@ async function main() {
     const statsText = await driver.innerText("activity-feed");
     assert.match(statsText, /批准/, `expected stats activity-feed to display 批准, got: ${statsText}`);
 
-    // 8. Custom App Profile CRUD from sidebar `+` button -> AppProfileView delete.
+    // 8. Custom App Profile CRUD inside AppsView Hub (`nav-apps` -> `add-custom-app-btn` -> delete).
+    await driver.click("nav-apps");
+    await driver.waitVisible("apps-view");
     await driver.click("add-custom-app-btn");
     await driver.waitVisible("custom-profile-modal");
     await driver.fill("custom-app-name", "Qoder E2E");
     await driver.fill("custom-app-bundle-id", "com.qoder.e2e");
     await driver.click("custom-app-submit");
-    await driver.waitVisible("sidebar-app-qoder-e2e");
-    await driver.click("sidebar-app-qoder-e2e");
+    await driver.waitVisible("app-row-qoder-e2e");
+    await driver.click("app-row-qoder-e2e");
     await driver.waitVisible("app-profile-view");
     await driver.click("app-delete-custom-btn");
-    await driver.waitHiddenOrDetached("sidebar-app-qoder-e2e");
+    await driver.waitVisible("apps-view");
+    await driver.waitHiddenOrDetached("app-row-qoder-e2e");
 
     // 9. Settings tabs: Integrations (Hook toggle), Permissions (1-Click Self-Check),
     //    Data (Reduced Motion + Config Export/Import round-trip), Device (Disconnect/Reconnect).
@@ -944,6 +989,9 @@ async function main() {
     );
 
     await driver.click("settings-tab-permissions");
+    await driver.waitVisible("permission-guide-panel");
+    await driver.click("guide-tab-first");
+    await driver.click("guide-tab-reinstall");
     await driver.click("run-selfcheck-btn");
     await driver.waitVisible("selfcheck-report");
 
@@ -1062,26 +1110,29 @@ async function main() {
       return metrics.heroH;
     };
 
-    // Switch back to Light theme so proportional Home, App Profile & Settings screenshots are spotless.
+    // Switch back to Light theme so proportional Home, Apps Hub & Permission Guide screenshots are spotless.
     await driver.click("settings-tab-general");
     await driver.click("theme-light");
     await driver.waitExpr('document.documentElement.dataset.theme === "light"');
     if (screenshotDir) {
       await driver.waitHiddenOrDetached("studio-toast");
-      await driver.click("settings-tab-device");
-      await driver.waitVisible("settings-gesture-feel-card");
-      await driver.sleep(200);
-      await driver.screenshot(path.join(screenshotDir, "settings-device-light.png"));
-      await driver.click("settings-tab-integrations");
-      await driver.waitVisible("settings-enabled-targets-card");
-      await driver.sleep(200);
-      await driver.screenshot(path.join(screenshotDir, "settings-ai-light.png"));
+      await driver.click("settings-tab-permissions");
+      await driver.waitVisible("permission-guide-panel");
+      await driver.click("guide-tab-reinstall");
+      await driver.sleep(220);
+      await driver.screenshot(path.join(screenshotDir, "permission-guide-light.png"));
     }
     await driver.click("settings-back-btn");
-    await driver.waitVisible("home-view");
 
-    // 9b. Click-to-Record Per-App Shortcut & Reset on Antigravity (`shortcut-record-next_session`).
-    await driver.click("sidebar-app-antigravity");
+    // 9b. Apps Hub Light screenshot + Click-to-Record Per-App Shortcut & Reset on Antigravity.
+    await driver.click("nav-apps");
+    await driver.waitVisible("apps-view");
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "apps-hub-light.png"));
+    }
+    await driver.click("app-row-antigravity");
     await driver.waitVisible("app-profile-view");
     await driver.waitVisible("shortcut-record-next_session");
     const agDefaultNext = await driver.innerText("shortcut-record-next_session");
@@ -1089,11 +1140,6 @@ async function main() {
       agDefaultNext.includes("⌥") && agDefaultNext.includes("↓"),
       `expected Antigravity default next_session shortcut to show ⌥ ↓, got: ${agDefaultNext}`
     );
-    if (screenshotDir) {
-      await driver.waitHiddenOrDetached("studio-toast");
-      await driver.sleep(160);
-      await driver.screenshot(path.join(screenshotDir, "app-profile-antigravity-light.png"));
-    }
     await driver.click("shortcut-record-next_session");
     await driver.evalExpr(`(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", {
@@ -1117,25 +1163,18 @@ async function main() {
       '(document.querySelector(\'[data-testid="shortcut-record-next_session"]\')?.innerText || "").includes("↓")'
     );
 
-    if (screenshotDir) {
-      await driver.click("sidebar-app-codex");
-      await driver.waitVisible("app-profile-view");
-      await driver.sleep(200);
-      await driver.screenshot(path.join(screenshotDir, "app-profile-light.png"));
-    }
-
     // Default viewport (880x620)
     const heroH880 = await measureHomeHeroHeight();
     if (screenshotDir) {
       await driver.waitHiddenOrDetached("studio-toast");
-      await driver.screenshot(path.join(screenshotDir, "home-880x620.png"));
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "home-light.png"));
     }
 
     // Min viewport (780x550)
     await driver.setViewport(780, 550);
     const heroH780 = await measureHomeHeroHeight();
-    if (screenshotDir) await driver.screenshot(path.join(screenshotDir, "home-780x550.png"));
-    for (const navId of ["nav-device", "nav-recipes", "nav-stats"]) {
+    for (const navId of ["nav-device", "nav-apps", "nav-recipes", "nav-stats"]) {
       await driver.click(navId);
       await driver.sleep(140);
       assert.equal(
@@ -1175,7 +1214,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.3.0 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.4.0 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {

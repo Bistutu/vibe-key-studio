@@ -72,7 +72,9 @@ export interface DeviceSnapshot {
   hardwareVersion: string;
   serialNumber: string;
   batteryLevel: number;
+  batteryVoltageMv?: number;
   charging: boolean;
+  interface2Seized?: boolean;
   connectionHint?: string;
   settings: HardwareSettings;
   pressedControls: number[];
@@ -204,6 +206,7 @@ export interface StudioState {
   showHud: boolean;
   onboardingDismissed: boolean;
   routingMode: RoutingMode;
+  autoJumpOnKey: boolean;
   activeTargetId: string;
   frontmostBundleId: string;
   frontmostAppName: string;
@@ -300,6 +303,11 @@ export const StudioService = {
    * runs deriveProfileID (bundleId slug for Chinese names + "custom-" prefix for reserved built-in IDs).
    */
   saveCustomProfile: bind<[CustomProfileInput], StudioState>("StudioService.SaveCustomProfile", (input: CustomProfileInput) => [input]),
+  /**
+   * SetAutoJumpOnKey toggles whether pressing keys automatically jumps to the active AI target
+   * (false = default Global Foreground Mode: keys act in-place on whichever app is frontmost).
+   */
+  setAutoJumpOnKey: bind<[boolean], StudioState>("StudioService.SetAutoJumpOnKey", (enabled: boolean) => [enabled]),
   /** SetHideDockOnClose updates and persists whether closing the main window hides the Dock icon. */
   setHideDockOnClose: bind<[boolean], StudioState>("StudioService.SetHideDockOnClose", (hide: boolean) => [hide]),
   /** SetLayer activates a specific keymap layer (0..N-1). */

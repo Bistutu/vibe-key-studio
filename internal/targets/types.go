@@ -119,6 +119,12 @@ type ProfileProvider interface {
 	ProfileSpec() *config.ProfileSpec
 }
 
+// ReadOnlyActionsProvider is optionally implemented by adapters to expose an immutable
+// read-only Actions map for zero-clone snapshot serialization (callers must never mutate it).
+type ReadOnlyActionsProvider interface {
+	ReadOnlyActions() map[string]config.ActionSpec
+}
+
 // FocusInputHintProvider is optionally implemented by adapters that expose a native
 // keyboard shortcut for focusing the chat composer input box (Tier 1 in 3-tier FocusInputBox).
 type FocusInputHintProvider interface {

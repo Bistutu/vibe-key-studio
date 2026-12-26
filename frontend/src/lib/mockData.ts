@@ -290,7 +290,7 @@ export function createInitialMockState(): StudioState {
   return {
     revision: 1,
     appName: "Vibe Key Studio",
-    appVersion: "0.3.0",
+    appVersion: "0.4.0",
     goVersion: "go1.27.5 (standalone mock)",
     platform: "darwin",
     arch: "arm64",
@@ -301,6 +301,7 @@ export function createInitialMockState(): StudioState {
     showHud: true,
     onboardingDismissed: false,
     routingMode: "auto_follow",
+    autoJumpOnKey: false,
     activeTargetId: "antigravity",
     frontmostBundleId: "com.google.antigravity",
     frontmostAppName: "Antigravity",
@@ -333,8 +334,10 @@ export function createInitialMockState(): StudioState {
       firmwareVersion: "v1.0.8",
       hardwareVersion: "rev-A",
       serialNumber: "AU05-SIM-2026",
-      batteryLevel: 86,
+      batteryLevel: 87,
+      batteryVoltageMv: 4117,
       charging: false,
+      interface2Seized: true,
       connectionHint: "虚拟模拟器已就绪",
       settings: {
         standbySec: 300,

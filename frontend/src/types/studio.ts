@@ -189,7 +189,9 @@ export interface DeviceInfo {
   hardwareVersion: string;
   serialNumber: string;
   batteryLevel: number; // -1 when unknown/disconnected
+  batteryVoltageMv?: number;
   charging: boolean;
+  interface2Seized?: boolean;
   connectionHint?: string;
   settings: HardwareSettings;
   pressedControls: ControlIndex[];
@@ -256,6 +258,7 @@ export interface StudioState {
   showHud: boolean;
   onboardingDismissed: boolean;
   routingMode: RoutingMode;
+  autoJumpOnKey?: boolean;
   activeTargetId: string;
   frontmostBundleId: string;
   frontmostAppName: string;

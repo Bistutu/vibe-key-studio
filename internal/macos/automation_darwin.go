@@ -50,6 +50,9 @@ const (
 	keyTapHoldDelay          = 8 * time.Millisecond
 	scrollCursorRestoreDelay = 350 * time.Millisecond
 	scrollCursorDriftPx      = 24.0
+	scrollWinCacheTTL        = 250 * time.Millisecond
+	composerCacheTTL         = 60 * time.Second
+	maxComposerCache         = 64
 
 	nsAppActivateAllWindows        uintptr = 1 << 0 // NSApplicationActivateAllWindows
 	nsAppActivateIgnoringOtherApps uintptr = 1 << 1 // NSApplicationActivateIgnoringOtherApps (legacy)
@@ -140,38 +143,56 @@ type darwinAPIs struct {
 	kTISPropertyInputSourceID        uintptr // CFStringRef
 	kTISPropertyInputSourceSelectCap uintptr // CFStringRef
 
-	// libobjc + AppKit (NSWorkspace / NSRunningApplication — zero-fork <50us queries)
-	objcReady                  bool
-	objcGetClass               func(name string) uintptr
-	selRegisterName            func(name string) uintptr
-	objcAutoreleasePoolPush    func() uintptr
-	objcAutoreleasePoolPop     func(pool uintptr)
-	objcMsgSend0               func(recv, sel uintptr) uintptr
-	objcMsgSendInt32           func(recv, sel uintptr) int32
-	objcMsgSendUInt            func(recv, sel uintptr) uint64
-	objcMsgSend1               func(recv, sel, arg1 uintptr) uintptr
-	objcMsgSendBool0           func(recv, sel uintptr) uint8
-	objcMsgSendBool1           func(recv, sel, arg1 uintptr) uint8
-	clsNSWorkspace             uintptr
-	clsNSRunningApplication    uintptr
-	clsNSThread                uintptr
-	selSharedWorkspace         uintptr
-	selFrontmostApplication    uintptr
-	selRunningApplications     uintptr
-	selBundleIdentifier        uintptr
-	selLocalizedName           uintptr
-	selProcessIdentifier       uintptr
-	selCount                   uintptr
-	selObjectAtIndex           uintptr
-	selRunningAppsWithBundleID uintptr
-	selActivateWithOptions     uintptr
-	selUnhide                  uintptr
-	selHide                    uintptr
-	selIsMainThread            uintptr
+	// libobjc + AppKit (NSWorkspace / NSRunningApplication — zero-fork <50us queries + event observer)
+	objcReady                           bool
+	objcGetClass                        func(name string) uintptr
+	objcAllocateClassPair               func(superclass uintptr, name string, extraBytes uintptr) uintptr
+	objcRegisterClassPair               func(cls uintptr)
+	classAddMethod                      func(cls uintptr, sel uintptr, imp uintptr, types string) uint8
+	selRegisterName                     func(name string) uintptr
+	objcAutoreleasePoolPush             func() uintptr
+	objcAutoreleasePoolPop              func(pool uintptr)
+	objcMsgSend0                        func(recv, sel uintptr) uintptr
+	objcMsgSendInt32                    func(recv, sel uintptr) int32
+	objcMsgSendUInt                     func(recv, sel uintptr) uint64
+	objcMsgSend1                        func(recv, sel, arg1 uintptr) uintptr
+	objcMsgSend4                        func(recv, sel, arg1, arg2, arg3, arg4 uintptr) uintptr
+	objcMsgSendBool0                    func(recv, sel uintptr) uint8
+	objcMsgSendBool1                    func(recv, sel, arg1 uintptr) uint8
+	clsNSObject                         uintptr
+	clsNSWorkspace                      uintptr
+	clsNSRunningApplication             uintptr
+	clsNSThread                         uintptr
+	selAlloc                            uintptr
+	selInit                             uintptr
+	selSharedWorkspace                  uintptr
+	selNotificationCenter               uintptr
+	selAddObserver                      uintptr
+	selUserInfo                         uintptr
+	selObjectForKey                     uintptr
+	selFrontmostApplication             uintptr
+	selRunningApplications              uintptr
+	selBundleIdentifier                 uintptr
+	selLocalizedName                    uintptr
+	selProcessIdentifier                uintptr
+	selCount                            uintptr
+	selObjectAtIndex                    uintptr
+	selRunningAppsWithBundleID          uintptr
+	selActivateWithOptions              uintptr
+	selUnhide                           uintptr
+	selHide                             uintptr
+	selIsMainThread                     uintptr
+	nsWorkspaceDidActivateNotification  uintptr
+	nsWorkspaceDidLaunchNotification    uintptr
+	nsWorkspaceDidTerminateNotification uintptr
+	nsWorkspaceApplicationKey           uintptr
 
-	// libSystem libproc (zero-fork CLI process enumeration)
-	procListAllPIDs func(buffer unsafe.Pointer, buffersize int32) int32
-	procName        func(pid int32, buffer unsafe.Pointer, buffersize uint32) int32
+	// Pre-interned static AX attribute CFStringRefs (0 CFString allocs/releases per AX call).
+	axKeys map[string]uintptr
+
+	// libSystem libproc raw symbol addresses for zero-alloc purego.SyscallN enumeration.
+	symProcListAllPIDs uintptr
+	symProcName        uintptr
 
 	// libc helper for reading exported C symbol pointers without uintptr->unsafe.Pointer casts.
 	memcpy func(dst unsafe.Pointer, src uintptr, n uintptr) uintptr
@@ -181,6 +202,20 @@ var (
 	darwinLib darwinAPIs
 	tisMu     sync.Mutex
 
+	goStrBufPool = sync.Pool{
+		New: func() any {
+			return new([512]byte)
+		},
+	}
+
+	cliScanPool = sync.Pool{
+		New: func() any {
+			return &cliScanScratch{
+				pids: make([]int32, 0, 1024),
+			}
+		},
+	}
+
 	manualAXEnabledMu sync.Mutex
 	manualAXEnabled   = map[int]bool{}
 
@@ -189,8 +224,18 @@ var (
 	dictationCacheOK  bool
 	dictationCacheAt  time.Time
 
-	scrollCursor = newScrollCursorController(scrollCursorRestoreDelay, darwinGetCursorPos, darwinWarpCursorPos)
+	scrollCursor   = newScrollCursorController(scrollCursorRestoreDelay, darwinGetCursorPos, darwinWarpCursorPos)
+	scrollWinCache = &scrollWindowRectCache{}
+	composerCache  = newComposerCoordCache(composerCacheTTL, maxComposerCache)
+	workspaceObs   = newWorkspaceObserverState()
 )
+
+type cliScanScratch struct {
+	pids    []int32
+	nameBuf [64]byte
+	args2   [2]uintptr
+	args3   [3]uintptr
+}
 
 func (d *darwinAPIs) readGlobalPtr(sym uintptr) uintptr {
 	if sym == 0 || d.memcpy == nil {
@@ -209,11 +254,11 @@ func (d *darwinAPIs) load() error {
 			return
 		}
 		purego.RegisterLibFunc(&d.memcpy, libc, "memcpy")
-		if _, symErr := purego.Dlsym(libc, "proc_listallpids"); symErr == nil {
-			purego.RegisterLibFunc(&d.procListAllPIDs, libc, "proc_listallpids")
+		if sym, symErr := purego.Dlsym(libc, "proc_listallpids"); symErr == nil {
+			d.symProcListAllPIDs = sym
 		}
-		if _, symErr := purego.Dlsym(libc, "proc_name"); symErr == nil {
-			purego.RegisterLibFunc(&d.procName, libc, "proc_name")
+		if sym, symErr := purego.Dlsym(libc, "proc_name"); symErr == nil {
+			d.symProcName = sym
 		}
 
 		cfLib, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
@@ -333,11 +378,39 @@ func (d *darwinAPIs) load() error {
 			}
 		}
 
+		// Pre-intern all static AX attribute CFStringRefs once (eliminates up to 2,400 CFString allocs per walk).
+		staticAXAttrs := []string{
+			"AXRole",
+			"AXSubrole",
+			"AXEditable",
+			"AXChildren",
+			"AXPosition",
+			"AXSize",
+			"AXFocusedWindow",
+			"AXMainWindow",
+			"AXFocusedUIElement",
+			"AXFocused",
+			"AXHidden",
+			"AXEnabled",
+			"AXValue",
+			"AXSelectedText",
+			"AXManualAccessibility",
+		}
+		d.axKeys = make(map[string]uintptr, len(staticAXAttrs))
+		for _, k := range staticAXAttrs {
+			if ref := d.cfStr(k); ref != 0 {
+				d.axKeys[k] = ref
+			}
+		}
+
 		// libobjc + AppKit (NSWorkspace / NSRunningApplication for zero-fork FrontmostApp/RunningApps/ActivateApp)
 		objcLib, objcErr := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
-		_, appKitErr := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		appKitLib, appKitErr := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if objcErr == nil && appKitErr == nil {
 			purego.RegisterLibFunc(&d.objcGetClass, objcLib, "objc_getClass")
+			purego.RegisterLibFunc(&d.objcAllocateClassPair, objcLib, "objc_allocateClassPair")
+			purego.RegisterLibFunc(&d.objcRegisterClassPair, objcLib, "objc_registerClassPair")
+			purego.RegisterLibFunc(&d.classAddMethod, objcLib, "class_addMethod")
 			purego.RegisterLibFunc(&d.selRegisterName, objcLib, "sel_registerName")
 			purego.RegisterLibFunc(&d.objcAutoreleasePoolPush, objcLib, "objc_autoreleasePoolPush")
 			purego.RegisterLibFunc(&d.objcAutoreleasePoolPop, objcLib, "objc_autoreleasePoolPop")
@@ -345,13 +418,21 @@ func (d *darwinAPIs) load() error {
 			purego.RegisterLibFunc(&d.objcMsgSendInt32, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSendUInt, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSend1, objcLib, "objc_msgSend")
+			purego.RegisterLibFunc(&d.objcMsgSend4, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSendBool0, objcLib, "objc_msgSend")
 			purego.RegisterLibFunc(&d.objcMsgSendBool1, objcLib, "objc_msgSend")
 
+			d.clsNSObject = d.objcGetClass("NSObject")
 			d.clsNSWorkspace = d.objcGetClass("NSWorkspace")
 			d.clsNSRunningApplication = d.objcGetClass("NSRunningApplication")
 			d.clsNSThread = d.objcGetClass("NSThread")
+			d.selAlloc = d.selRegisterName("alloc")
+			d.selInit = d.selRegisterName("init")
 			d.selSharedWorkspace = d.selRegisterName("sharedWorkspace")
+			d.selNotificationCenter = d.selRegisterName("notificationCenter")
+			d.selAddObserver = d.selRegisterName("addObserver:selector:name:object:")
+			d.selUserInfo = d.selRegisterName("userInfo")
+			d.selObjectForKey = d.selRegisterName("objectForKey:")
 			d.selFrontmostApplication = d.selRegisterName("frontmostApplication")
 			d.selRunningApplications = d.selRegisterName("runningApplications")
 			d.selBundleIdentifier = d.selRegisterName("bundleIdentifier")
@@ -365,6 +446,19 @@ func (d *darwinAPIs) load() error {
 			d.selHide = d.selRegisterName("hide")
 			d.selIsMainThread = d.selRegisterName("isMainThread")
 
+			if sym, err := purego.Dlsym(appKitLib, "NSWorkspaceDidActivateApplicationNotification"); err == nil && sym != 0 {
+				d.nsWorkspaceDidActivateNotification = d.readGlobalPtr(sym)
+			}
+			if sym, err := purego.Dlsym(appKitLib, "NSWorkspaceDidLaunchApplicationNotification"); err == nil && sym != 0 {
+				d.nsWorkspaceDidLaunchNotification = d.readGlobalPtr(sym)
+			}
+			if sym, err := purego.Dlsym(appKitLib, "NSWorkspaceDidTerminateApplicationNotification"); err == nil && sym != 0 {
+				d.nsWorkspaceDidTerminateNotification = d.readGlobalPtr(sym)
+			}
+			if sym, err := purego.Dlsym(appKitLib, "NSWorkspaceApplicationKey"); err == nil && sym != 0 {
+				d.nsWorkspaceApplicationKey = d.readGlobalPtr(sym)
+			}
+
 			d.objcReady = d.clsNSWorkspace != 0 && d.clsNSRunningApplication != 0 &&
 				d.selSharedWorkspace != 0 && d.selFrontmostApplication != 0 &&
 				d.selRunningApplications != 0
@@ -377,20 +471,33 @@ func (d *darwinAPIs) cfStr(s string) uintptr {
 	return d.cfStringCreateWithCString(kCFAllocatorDefault, s, kCFStringEncodingUTF8)
 }
 
-// goStr extracts a UTF-8 Go string from a CFStringRef/NSString, falling back to a dynamic buffer for >=512B strings.
+func (d *darwinAPIs) internAXKey(attrName string) (ref uintptr, owned bool) {
+	if ref, ok := d.axKeys[attrName]; ok && ref != 0 {
+		return ref, false
+	}
+	return d.cfStr(attrName), true
+}
+
+// goStr extracts a UTF-8 Go string from a CFStringRef/NSString using a pooled 512B buffer
+// (eliminating per-call [512]byte heap escapes), falling back to a dynamic buffer for >=512B strings.
 func (d *darwinAPIs) goStr(cf uintptr) (string, bool) {
 	if cf == 0 || d.cfGetTypeID(cf) != d.cfStringGetTypeID() {
 		return "", false
 	}
-	var stackBuf [512]byte
-	if d.cfStringGetCString(cf, &stackBuf[0], int64(len(stackBuf)), kCFStringEncodingUTF8) != 0 {
-		for i, b := range stackBuf {
-			if b == 0 {
-				return string(stackBuf[:i]), true
+	buf := goStrBufPool.Get().(*[512]byte)
+	if d.cfStringGetCString(cf, &buf[0], int64(len(buf)), kCFStringEncodingUTF8) != 0 {
+		end := len(buf)
+		for i := 0; i < len(buf); i++ {
+			if buf[i] == 0 {
+				end = i
+				break
 			}
 		}
-		return string(stackBuf[:]), true
+		s := string(buf[:end])
+		goStrBufPool.Put(buf)
+		return s, true
 	}
+	goStrBufPool.Put(buf)
 	// Fallback for strings >= 512 UTF-8 bytes.
 	charLen := d.cfStringGetLength(cf)
 	if charLen <= 0 {
@@ -416,11 +523,13 @@ func (d *darwinAPIs) axCopyAttr(elem uintptr, attrName string) (uintptr, bool) {
 	if elem == 0 {
 		return 0, false
 	}
-	key := d.cfStr(attrName)
+	key, owned := d.internAXKey(attrName)
 	if key == 0 {
 		return 0, false
 	}
-	defer d.cfRelease(key)
+	if owned {
+		defer d.cfRelease(key)
+	}
 	var val uintptr
 	if d.axUIElementCopyAttributeValue(elem, key, &val) != kAXErrorSuccess || val == 0 {
 		return 0, false
@@ -454,11 +563,13 @@ func (d *darwinAPIs) axIsAttrSettable(elem uintptr, attrName string) (settable b
 	if elem == 0 || d.axUIElementIsAttributeSettable == nil {
 		return false, false
 	}
-	key := d.cfStr(attrName)
+	key, owned := d.internAXKey(attrName)
 	if key == 0 {
 		return false, false
 	}
-	defer d.cfRelease(key)
+	if owned {
+		defer d.cfRelease(key)
+	}
 	var val uint8
 	if d.axUIElementIsAttributeSettable(elem, key, &val) != kAXErrorSuccess {
 		return false, false
@@ -500,11 +611,13 @@ func (d *darwinAPIs) axSetBool(elem uintptr, attrName string, on bool) bool {
 	if cfVal == 0 {
 		return false
 	}
-	key := d.cfStr(attrName)
+	key, owned := d.internAXKey(attrName)
 	if key == 0 {
 		return false
 	}
-	defer d.cfRelease(key)
+	if owned {
+		defer d.cfRelease(key)
+	}
 	return d.axUIElementSetAttributeValue(elem, key, cfVal) == kAXErrorSuccess
 }
 
@@ -698,6 +811,332 @@ func (e *DarwinExecutor) OpenSystemSettings(pane string) error {
 	return exec.Command("/usr/bin/open", target).Run()
 }
 
+// workspaceObserverState maintains an event-driven cache of macOS frontmost & running GUI apps
+// driven by NSWorkspaceDidActivate/DidLaunch/DidTerminate notifications.
+type workspaceObserverState struct {
+	startOnce sync.Once
+	active    atomic.Bool
+	frontPtr  atomic.Pointer[FrontmostApp]
+
+	mu          sync.RWMutex
+	guiBundles  map[string]int
+	guiNames    map[string]bool
+	pidToBundle map[int]string
+	pidToName   map[int]string
+
+	cbMu    sync.RWMutex
+	cb      func()
+	notifyC chan struct{}
+
+	// Retain ObjC observer & 3 purego callbacks for process lifetime.
+	observerObj uintptr
+	impActivate uintptr
+	impLaunch   uintptr
+	impTerm     uintptr
+}
+
+func newWorkspaceObserverState() *workspaceObserverState {
+	return &workspaceObserverState{
+		guiBundles:  make(map[string]int, 96),
+		guiNames:    make(map[string]bool, 96),
+		pidToBundle: make(map[int]string, 96),
+		pidToName:   make(map[int]string, 96),
+		notifyC:     make(chan struct{}, 1),
+	}
+}
+
+func (w *workspaceObserverState) cachedFrontmost() (FrontmostApp, bool) {
+	if !w.active.Load() {
+		return FrontmostApp{}, false
+	}
+	if ptr := w.frontPtr.Load(); ptr != nil && (ptr.BundleID != "" || ptr.Name != "" || ptr.PID > 0) {
+		return *ptr, true
+	}
+	return FrontmostApp{}, false
+}
+
+func (w *workspaceObserverState) setFrontmost(app FrontmostApp) {
+	if app.BundleID == "" && app.Name == "" && app.PID <= 0 {
+		return
+	}
+	cp := app
+	w.frontPtr.Store(&cp)
+}
+
+func (w *workspaceObserverState) seedRunning(bundles map[string]int, names map[string]bool) {
+	w.mu.Lock()
+	w.guiBundles = bundles
+	w.guiNames = names
+	w.pidToBundle = make(map[int]string, len(bundles))
+	for bid, pid := range bundles {
+		if pid > 0 {
+			w.pidToBundle[pid] = bid
+		}
+	}
+	w.mu.Unlock()
+}
+
+func (w *workspaceObserverState) recordRunning(app FrontmostApp) {
+	bid := strings.ToLower(strings.TrimSpace(app.BundleID))
+	name := strings.ToLower(strings.TrimSpace(app.Name))
+	if bid == "" && name == "" {
+		return
+	}
+	w.mu.Lock()
+	if bid != "" {
+		w.guiBundles[bid] = app.PID
+		if app.PID > 0 {
+			w.pidToBundle[app.PID] = bid
+		}
+	}
+	if name != "" {
+		w.guiNames[name] = true
+		if app.PID > 0 {
+			w.pidToName[app.PID] = name
+		}
+	}
+	w.mu.Unlock()
+}
+
+func (w *workspaceObserverState) recordTerminated(app FrontmostApp) {
+	bid := strings.ToLower(strings.TrimSpace(app.BundleID))
+	name := strings.ToLower(strings.TrimSpace(app.Name))
+	w.mu.Lock()
+	if app.PID > 0 {
+		if bid == "" {
+			bid = w.pidToBundle[app.PID]
+		}
+		if name == "" {
+			name = w.pidToName[app.PID]
+		}
+		delete(w.pidToBundle, app.PID)
+		delete(w.pidToName, app.PID)
+	}
+	if bid != "" {
+		stillHasBundle := false
+		for pid, b := range w.pidToBundle {
+			if b == bid && pid > 0 {
+				w.guiBundles[bid] = pid
+				stillHasBundle = true
+				break
+			}
+		}
+		if !stillHasBundle {
+			delete(w.guiBundles, bid)
+		}
+	}
+	if name != "" {
+		stillHasName := false
+		for _, n := range w.pidToName {
+			if n == name {
+				stillHasName = true
+				break
+			}
+		}
+		if !stillHasName {
+			delete(w.guiNames, name)
+		}
+	}
+	w.mu.Unlock()
+}
+
+func (w *workspaceObserverState) copyGUIRunning() RunningSnapshot {
+	w.mu.RLock()
+	snap := RunningSnapshot{
+		BundleIDs:    make(map[string]int, len(w.guiBundles)),
+		ProcessNames: make(map[string]bool, len(w.guiNames)+4),
+	}
+	for k, v := range w.guiBundles {
+		snap.BundleIDs[k] = v
+	}
+	for k, v := range w.guiNames {
+		snap.ProcessNames[k] = v
+	}
+	w.mu.RUnlock()
+	return snap
+}
+
+func (w *workspaceObserverState) notifyAsync() {
+	select {
+	case w.notifyC <- struct{}{}:
+	default:
+	}
+}
+
+func (w *workspaceObserverState) runNotifyLoop() {
+	for range w.notifyC {
+		w.cbMu.RLock()
+		cb := w.cb
+		w.cbMu.RUnlock()
+		if cb != nil {
+			cb()
+		}
+	}
+}
+
+func extractRunningAppInfo(app uintptr) (FrontmostApp, bool) {
+	if app == 0 {
+		return FrontmostApp{}, false
+	}
+	bidRef := darwinLib.objcMsgSend0(app, darwinLib.selBundleIdentifier)
+	nameRef := darwinLib.objcMsgSend0(app, darwinLib.selLocalizedName)
+	pid := darwinLib.objcMsgSendInt32(app, darwinLib.selProcessIdentifier)
+	bid, _ := darwinLib.goStr(bidRef)
+	name, _ := darwinLib.goStr(nameRef)
+	if bid == "" && name == "" && pid <= 0 {
+		return FrontmostApp{}, false
+	}
+	return FrontmostApp{
+		BundleID: bid,
+		Name:     name,
+		PID:      int(pid),
+	}, true
+}
+
+func extractNotificationAppInfo(note uintptr) (FrontmostApp, bool) {
+	if note == 0 || darwinLib.selUserInfo == 0 || darwinLib.selObjectForKey == 0 || darwinLib.nsWorkspaceApplicationKey == 0 {
+		return FrontmostApp{}, false
+	}
+	userInfo := darwinLib.objcMsgSend0(note, darwinLib.selUserInfo)
+	if userInfo == 0 {
+		return FrontmostApp{}, false
+	}
+	app := darwinLib.objcMsgSend1(userInfo, darwinLib.selObjectForKey, darwinLib.nsWorkspaceApplicationKey)
+	return extractRunningAppInfo(app)
+}
+
+func (w *workspaceObserverState) start() bool {
+	if IsHeadlessMode() {
+		return false
+	}
+	if err := darwinLib.load(); err != nil || !darwinLib.objcReady {
+		return false
+	}
+	if darwinLib.clsNSObject == 0 || darwinLib.selAlloc == 0 || darwinLib.selInit == 0 ||
+		darwinLib.selNotificationCenter == 0 || darwinLib.selAddObserver == 0 ||
+		darwinLib.objcAllocateClassPair == nil || darwinLib.objcRegisterClassPair == nil ||
+		darwinLib.classAddMethod == nil || darwinLib.nsWorkspaceDidActivateNotification == 0 {
+		return false
+	}
+
+	w.startOnce.Do(func() {
+		go w.runNotifyLoop()
+
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		pool := darwinLib.objcAutoreleasePoolPush()
+		defer darwinLib.objcAutoreleasePoolPop(pool)
+
+		const className = "VibeKeyWorkspaceObserver"
+		selAct := darwinLib.selRegisterName("onWorkspaceActivate:")
+		selLaunch := darwinLib.selRegisterName("onWorkspaceLaunch:")
+		selTerm := darwinLib.selRegisterName("onWorkspaceTerminate:")
+
+		cls := darwinLib.objcGetClass(className)
+		if cls == 0 {
+			cls = darwinLib.objcAllocateClassPair(darwinLib.clsNSObject, className, 0)
+			if cls == 0 {
+				return
+			}
+			w.impActivate = purego.NewCallback(func(_, _, note uintptr) uintptr {
+				if info, ok := extractNotificationAppInfo(note); ok {
+					w.setFrontmost(info)
+					w.recordRunning(info)
+					scrollWinCache.invalidate()
+					w.notifyAsync()
+				}
+				return 0
+			})
+			w.impLaunch = purego.NewCallback(func(_, _, note uintptr) uintptr {
+				if info, ok := extractNotificationAppInfo(note); ok {
+					w.recordRunning(info)
+					w.notifyAsync()
+				}
+				return 0
+			})
+			w.impTerm = purego.NewCallback(func(_, _, note uintptr) uintptr {
+				if info, ok := extractNotificationAppInfo(note); ok {
+					w.recordTerminated(info)
+					scrollWinCache.invalidatePID(info.PID)
+					composerCache.invalidatePID(info.PID)
+					w.notifyAsync()
+				}
+				return 0
+			})
+
+			darwinLib.classAddMethod(cls, selAct, w.impActivate, "v@:@")
+			darwinLib.classAddMethod(cls, selLaunch, w.impLaunch, "v@:@")
+			darwinLib.classAddMethod(cls, selTerm, w.impTerm, "v@:@")
+			darwinLib.objcRegisterClassPair(cls)
+		}
+
+		obj := darwinLib.objcMsgSend0(darwinLib.objcMsgSend0(cls, darwinLib.selAlloc), darwinLib.selInit)
+		if obj == 0 {
+			return
+		}
+		w.observerObj = obj
+
+		ws := darwinLib.objcMsgSend0(darwinLib.clsNSWorkspace, darwinLib.selSharedWorkspace)
+		if ws == 0 {
+			return
+		}
+		nc := darwinLib.objcMsgSend0(ws, darwinLib.selNotificationCenter)
+		if nc == 0 {
+			return
+		}
+
+		if darwinLib.nsWorkspaceDidActivateNotification != 0 {
+			darwinLib.objcMsgSend4(nc, darwinLib.selAddObserver, obj, selAct, darwinLib.nsWorkspaceDidActivateNotification, 0)
+		}
+		if darwinLib.nsWorkspaceDidLaunchNotification != 0 {
+			darwinLib.objcMsgSend4(nc, darwinLib.selAddObserver, obj, selLaunch, darwinLib.nsWorkspaceDidLaunchNotification, 0)
+		}
+		if darwinLib.nsWorkspaceDidTerminateNotification != 0 {
+			darwinLib.objcMsgSend4(nc, darwinLib.selAddObserver, obj, selTerm, darwinLib.nsWorkspaceDidTerminateNotification, 0)
+		}
+
+		// Seed initial frontmost & GUI running app caches immediately.
+		exec := &DarwinExecutor{}
+		if fm, ok := exec.frontmostAppObjC(); ok {
+			w.setFrontmost(fm)
+		}
+		if bundles, names, ok := exec.snapshotGUIRunningObjC(); ok {
+			w.seedRunning(bundles, names)
+		}
+		w.active.Store(true)
+	})
+	return w.active.Load()
+}
+
+// StartWorkspaceObserver registers the AppKit NSWorkspace notification observer once (GUI mode).
+// Returns true when the event-driven frontmost & running GUI app cache is active.
+func StartWorkspaceObserver() bool {
+	return workspaceObs.start()
+}
+
+// HasWorkspaceObserver reports whether the event-driven NSWorkspace observer is active.
+func HasWorkspaceObserver() bool {
+	return workspaceObs.active.Load() && !IsHeadlessMode()
+}
+
+// SetWorkspaceChangeCallback registers an async listener invoked whenever macOS reports an app
+// activation, launch, or termination via NSWorkspace notifications (never blocks AppKit thread).
+func SetWorkspaceChangeCallback(fn func()) {
+	workspaceObs.cbMu.Lock()
+	workspaceObs.cb = fn
+	workspaceObs.cbMu.Unlock()
+	if fn != nil {
+		workspaceObs.start()
+	}
+}
+
+// ClearWorkspaceChangeCallback detaches the workspace change callback cleanly without re-entering AppKit.
+func ClearWorkspaceChangeCallback() {
+	workspaceObs.cbMu.Lock()
+	workspaceObs.cb = nil
+	workspaceObs.cbMu.Unlock()
+}
+
 // frontmostAppObjC queries NSWorkspace.sharedWorkspace.frontmostApplication in <5us with zero subprocess forks.
 // Only valid when an AppKit main NSRunLoop is running; headless mode bypasses this cache.
 func (e *DarwinExecutor) frontmostAppObjC() (FrontmostApp, bool) {
@@ -714,23 +1153,22 @@ func (e *DarwinExecutor) frontmostAppObjC() (FrontmostApp, bool) {
 		return FrontmostApp{}, false
 	}
 	app := darwinLib.objcMsgSend0(ws, darwinLib.selFrontmostApplication)
-	if app == 0 {
-		return FrontmostApp{}, false
-	}
-	bidRef := darwinLib.objcMsgSend0(app, darwinLib.selBundleIdentifier)
-	nameRef := darwinLib.objcMsgSend0(app, darwinLib.selLocalizedName)
-	pid := darwinLib.objcMsgSendInt32(app, darwinLib.selProcessIdentifier)
+	return extractRunningAppInfo(app)
+}
 
-	bid, _ := darwinLib.goStr(bidRef)
-	name, _ := darwinLib.goStr(nameRef)
-	if bid == "" && name == "" && pid <= 0 {
-		return FrontmostApp{}, false
+func (e *DarwinExecutor) frontmostAppLive(ctx context.Context) (FrontmostApp, error) {
+	if err := ctx.Err(); err != nil {
+		return FrontmostApp{}, err
 	}
-	return FrontmostApp{
-		BundleID: bid,
-		Name:     name,
-		PID:      int(pid),
-	}, true
+	if !IsHeadlessMode() {
+		if app, ok := e.frontmostAppObjC(); ok {
+			if workspaceObs.active.Load() {
+				workspaceObs.setFrontmost(app)
+			}
+			return app, nil
+		}
+	}
+	return e.frontmostAppLSAppInfo(ctx)
 }
 
 func (e *DarwinExecutor) frontmostAppLSAppInfo(ctx context.Context) (FrontmostApp, error) {
@@ -757,6 +1195,9 @@ func (e *DarwinExecutor) FrontmostApp(ctx context.Context) (FrontmostApp, error)
 		return FrontmostApp{}, err
 	}
 	if !IsHeadlessMode() {
+		if app, ok := workspaceObs.cachedFrontmost(); ok {
+			return app, nil
+		}
 		if app, ok := e.frontmostAppObjC(); ok {
 			return app, nil
 		}
@@ -764,66 +1205,113 @@ func (e *DarwinExecutor) FrontmostApp(ctx context.Context) (FrontmostApp, error)
 	return e.frontmostAppLSAppInfo(ctx)
 }
 
-func (e *DarwinExecutor) fillCLIProcesses(names map[string]bool) bool {
-	if darwinLib.procListAllPIDs == nil || darwinLib.procName == nil {
+func bytesEqualString(b []byte, s string) bool {
+	if len(b) != len(s) {
 		return false
 	}
-	est := darwinLib.procListAllPIDs(nil, 0)
-	if est <= 0 {
-		return false
-	}
-	capPIDs := int(est) + 128
-	var pids []int32
-	var n int32
-	for attempt := 0; attempt < 3; attempt++ {
-		pids = make([]int32, capPIDs)
-		n = darwinLib.procListAllPIDs(unsafe.Pointer(&pids[0]), int32(len(pids)*4))
-		if n <= 0 {
+	for i := 0; i < len(b); i++ {
+		if b[i] != s[i] {
 			return false
-		}
-		if int(n) < len(pids) {
-			break
-		}
-		capPIDs *= 2
-	}
-	if int(n) > len(pids) {
-		n = int32(len(pids))
-	}
-	var nameBuf [64]byte
-	for i := int32(0); i < n; i++ {
-		pid := pids[i]
-		if pid <= 0 {
-			continue
-		}
-		length := darwinLib.procName(pid, unsafe.Pointer(&nameBuf[0]), uint32(len(nameBuf)))
-		if length <= 0 {
-			continue
-		}
-		if int(length) > len(nameBuf) {
-			length = int32(len(nameBuf))
-		}
-		end := int(length)
-		for j := 0; j < end; j++ {
-			if nameBuf[j] == 0 {
-				end = j
-				break
-			}
-		}
-		if end > 0 {
-			names[strings.ToLower(string(nameBuf[:end]))] = true
 		}
 	}
 	return true
 }
 
-func (e *DarwinExecutor) runningAppsObjCAndProc() (RunningSnapshot, bool) {
+func (e *DarwinExecutor) fillCLIProcesses(names map[string]bool) bool {
+	filtered, watched := getWatchedCLIProcesses()
+	if filtered && len(watched) == 0 {
+		return true
+	}
+	if darwinLib.symProcListAllPIDs == 0 || darwinLib.symProcName == 0 {
+		return false
+	}
+	scratch := cliScanPool.Get().(*cliScanScratch)
+	defer cliScanPool.Put(scratch)
+
+	scratch.args2[0] = 0
+	scratch.args2[1] = 0
+	estR1, _, _ := purego.SyscallN(darwinLib.symProcListAllPIDs, scratch.args2[:]...)
+	est := int32(estR1)
+	if est <= 0 {
+		return false
+	}
+
+	capPIDs := int(est) + 128
+	var n int32
+	for attempt := 0; attempt < 3; attempt++ {
+		if cap(scratch.pids) < capPIDs {
+			scratch.pids = make([]int32, capPIDs)
+		} else {
+			scratch.pids = scratch.pids[:capPIDs]
+		}
+		scratch.args2[0] = uintptr(unsafe.Pointer(&scratch.pids[0]))
+		scratch.args2[1] = uintptr(int32(len(scratch.pids) * 4))
+		r1, _, _ := purego.SyscallN(darwinLib.symProcListAllPIDs, scratch.args2[:]...)
+		runtime.KeepAlive(scratch)
+		n = int32(r1)
+		if n <= 0 {
+			return false
+		}
+		if int(n) < len(scratch.pids) {
+			break
+		}
+		capPIDs *= 2
+	}
+	if int(n) > len(scratch.pids) {
+		n = int32(len(scratch.pids))
+	}
+
+	scratch.args3[1] = uintptr(unsafe.Pointer(&scratch.nameBuf[0]))
+	scratch.args3[2] = uintptr(len(scratch.nameBuf))
+	for i := int32(0); i < n; i++ {
+		pid := scratch.pids[i]
+		if pid <= 0 {
+			continue
+		}
+		scratch.args3[0] = uintptr(pid)
+		r1, _, _ := purego.SyscallN(darwinLib.symProcName, scratch.args3[:]...)
+		length := int32(r1)
+		if length <= 0 {
+			continue
+		}
+		if int(length) > len(scratch.nameBuf) {
+			length = int32(len(scratch.nameBuf))
+		}
+		end := int(length)
+		for j := 0; j < end; j++ {
+			c := scratch.nameBuf[j]
+			if c == 0 {
+				end = j
+				break
+			}
+			if c >= 'A' && c <= 'Z' {
+				scratch.nameBuf[j] = c + ('a' - 'A')
+			}
+		}
+		if end == 0 {
+			continue
+		}
+		if filtered {
+			for _, w := range watched {
+				if bytesEqualString(scratch.nameBuf[:end], w) {
+					names[w] = true
+					break
+				}
+			}
+		} else {
+			names[string(scratch.nameBuf[:end])] = true
+		}
+	}
+	runtime.KeepAlive(scratch)
+	return true
+}
+
+func (e *DarwinExecutor) snapshotGUIRunningObjC() (map[string]int, map[string]bool, bool) {
 	if err := darwinLib.load(); err != nil || !darwinLib.objcReady {
-		return RunningSnapshot{}, false
+		return nil, nil, false
 	}
-	snap := RunningSnapshot{
-		BundleIDs:    make(map[string]int, 96),
-		ProcessNames: make(map[string]bool, 256),
-	}
+	bundles := make(map[string]int, 96)
+	names := make(map[string]bool, 128)
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -832,11 +1320,11 @@ func (e *DarwinExecutor) runningAppsObjCAndProc() (RunningSnapshot, bool) {
 
 	ws := darwinLib.objcMsgSend0(darwinLib.clsNSWorkspace, darwinLib.selSharedWorkspace)
 	if ws == 0 {
-		return RunningSnapshot{}, false
+		return nil, nil, false
 	}
 	arr := darwinLib.objcMsgSend0(ws, darwinLib.selRunningApplications)
 	if arr == 0 {
-		return RunningSnapshot{}, false
+		return nil, nil, false
 	}
 	count := darwinLib.objcMsgSendUInt(arr, darwinLib.selCount)
 	for i := uint64(0); i < count; i++ {
@@ -846,13 +1334,29 @@ func (e *DarwinExecutor) runningAppsObjCAndProc() (RunningSnapshot, bool) {
 		}
 		pid := int(darwinLib.objcMsgSendInt32(app, darwinLib.selProcessIdentifier))
 		if bid, ok := darwinLib.goStr(darwinLib.objcMsgSend0(app, darwinLib.selBundleIdentifier)); ok && bid != "" {
-			snap.BundleIDs[strings.ToLower(bid)] = pid
+			bundles[strings.ToLower(bid)] = pid
 		}
 		if name, ok := darwinLib.goStr(darwinLib.objcMsgSend0(app, darwinLib.selLocalizedName)); ok && name != "" {
-			snap.ProcessNames[strings.ToLower(name)] = true
+			names[strings.ToLower(name)] = true
 		}
 	}
+	return bundles, names, true
+}
 
+func (e *DarwinExecutor) runningAppsObjCAndProc() (RunningSnapshot, bool) {
+	if workspaceObs.active.Load() {
+		snap := workspaceObs.copyGUIRunning()
+		_ = e.fillCLIProcesses(snap.ProcessNames)
+		return snap, true
+	}
+	bundles, names, ok := e.snapshotGUIRunningObjC()
+	if !ok {
+		return RunningSnapshot{}, false
+	}
+	snap := RunningSnapshot{
+		BundleIDs:    bundles,
+		ProcessNames: names,
+	}
 	_ = e.fillCLIProcesses(snap.ProcessNames)
 	return snap, true
 }
@@ -1073,7 +1577,7 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 	}
 
 	// Fast path 1: target is already frontmost.
-	if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+	if front, err := e.frontmostAppLive(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
 		return nil
 	}
 
@@ -1102,7 +1606,8 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+		if front, err := e.frontmostAppLive(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+			scrollWinCache.invalidate()
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -1117,7 +1622,8 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 			}
 			_ = activateViaAppleScriptArgv(ctx, b, a)
 			// Re-check immediately after AppleScript returns (even if osascript ran past deadline).
-			if front, err := e.FrontmostApp(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+			if front, err := e.frontmostAppLive(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+				scrollWinCache.invalidate()
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -1423,10 +1929,151 @@ func darwinWarpCursorPos(pt cgPoint) {
 	}
 }
 
+type scrollWindowRectCache struct {
+	mu        sync.Mutex
+	valid     bool
+	pid       int
+	winPt     cgPoint
+	winSz     cgSize
+	expiresAt time.Time
+}
+
+func (c *scrollWindowRectCache) get(pid int, now time.Time) (cgPoint, cgSize, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.valid && c.pid == pid && now.Before(c.expiresAt) {
+		return c.winPt, c.winSz, true
+	}
+	return cgPoint{}, cgSize{}, false
+}
+
+func (c *scrollWindowRectCache) set(pid int, pt cgPoint, sz cgSize, now time.Time) {
+	c.mu.Lock()
+	c.valid = true
+	c.pid = pid
+	c.winPt = pt
+	c.winSz = sz
+	c.expiresAt = now.Add(scrollWinCacheTTL)
+	c.mu.Unlock()
+}
+
+func (c *scrollWindowRectCache) invalidate() {
+	c.mu.Lock()
+	c.valid = false
+	c.mu.Unlock()
+}
+
+func (c *scrollWindowRectCache) invalidatePID(pid int) {
+	c.mu.Lock()
+	if c.valid && c.pid == pid {
+		c.valid = false
+	}
+	c.mu.Unlock()
+}
+
+type composerCacheKey struct {
+	pid      int
+	bundleID string
+	winW     int
+	winH     int
+}
+
+type composerCacheEntry struct {
+	relX      float64
+	relY      float64
+	expiresAt time.Time
+}
+
+type composerCoordCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	maxSize int
+	entries map[composerCacheKey]composerCacheEntry
+}
+
+func newComposerCoordCache(ttl time.Duration, maxSize int) *composerCoordCache {
+	return &composerCoordCache{
+		ttl:     ttl,
+		maxSize: maxSize,
+		entries: make(map[composerCacheKey]composerCacheEntry, 16),
+	}
+}
+
+func (c *composerCoordCache) get(pid int, bundleID string, winSz cgSize, now time.Time) (float64, float64, bool) {
+	key := composerCacheKey{
+		pid:      pid,
+		bundleID: strings.ToLower(strings.TrimSpace(bundleID)),
+		winW:     int(math.Round(winSz.W)),
+		winH:     int(math.Round(winSz.H)),
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ent, ok := c.entries[key]
+	if !ok {
+		return 0, 0, false
+	}
+	if !now.Before(ent.expiresAt) {
+		delete(c.entries, key)
+		return 0, 0, false
+	}
+	return ent.relX, ent.relY, true
+}
+
+func (c *composerCoordCache) set(pid int, bundleID string, winSz cgSize, relX, relY float64, now time.Time) {
+	key := composerCacheKey{
+		pid:      pid,
+		bundleID: strings.ToLower(strings.TrimSpace(bundleID)),
+		winW:     int(math.Round(winSz.W)),
+		winH:     int(math.Round(winSz.H)),
+	}
+	c.mu.Lock()
+	if len(c.entries) >= c.maxSize {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= c.maxSize {
+			clear(c.entries)
+		}
+	}
+	c.entries[key] = composerCacheEntry{
+		relX:      relX,
+		relY:      relY,
+		expiresAt: now.Add(c.ttl),
+	}
+	c.mu.Unlock()
+}
+
+func (c *composerCoordCache) invalidate(pid int, bundleID string) {
+	norm := strings.ToLower(strings.TrimSpace(bundleID))
+	c.mu.Lock()
+	for k := range c.entries {
+		if k.pid == pid && (norm == "" || k.bundleID == norm) {
+			delete(c.entries, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *composerCoordCache) invalidatePID(pid int) {
+	c.mu.Lock()
+	for k := range c.entries {
+		if k.pid == pid {
+			delete(c.entries, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
 func (e *DarwinExecutor) frontmostFocusedWindowRect(ctx context.Context) (cgPoint, cgSize, bool) {
 	front, err := e.FrontmostApp(ctx)
 	if err != nil || front.PID <= 0 {
 		return cgPoint{}, cgSize{}, false
+	}
+	now := time.Now()
+	if pt, sz, hit := scrollWinCache.get(front.PID, now); hit {
+		return pt, sz, true
 	}
 	axApp := darwinLib.axUIElementCreateApplication(int32(front.PID))
 	if axApp == 0 {
@@ -1444,7 +2091,11 @@ func (e *DarwinExecutor) frontmostFocusedWindowRect(ctx context.Context) (cgPoin
 		}
 	}
 	defer darwinLib.cfRelease(win)
-	return darwinLib.axRect(win)
+	pt, sz, ok := darwinLib.axRect(win)
+	if ok {
+		scrollWinCache.set(front.PID, pt, sz, now)
+	}
+	return pt, sz, ok
 }
 
 func (e *DarwinExecutor) SendScroll(ctx context.Context, deltaY int) error {
@@ -1484,9 +2135,8 @@ func (e *DarwinExecutor) isFocusedElementEditable(axApp uintptr) bool {
 	if axApp != 0 {
 		if focused, ok := darwinLib.axCopyAttr(axApp, "AXFocusedUIElement"); ok {
 			defer darwinLib.cfRelease(focused)
-			if isEditableAXElement(focused) {
-				return true
-			}
+			// Skip duplicate AXUIElementCreateSystemWide() pass when axApp already reported its focused element.
+			return isEditableAXElement(focused)
 		}
 	}
 	sysWide := darwinLib.axUIElementCreateSystemWide()
@@ -1634,11 +2284,42 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 	defer darwinLib.cfRelease(win)
 
 	winPt, winSz, hasWinRect := darwinLib.axRect(win)
+
+	// Tier 2a: Fast-path relative composer coordinate cache (60s TTL, keyed by pid/bundleID/winSz)
+	// bypasses the 400-node AX BFS on repeat PTT presses (~40x faster).
+	if hasWinRect {
+		if relX, relY, hit := composerCache.get(front.PID, front.BundleID, winSz, time.Now()); hit {
+			cx := winPt.X + relX
+			cy := winPt.Y + relY
+			if pointInsideRect(cgPoint{X: cx, Y: cy}, winPt, winSz) {
+				e.clickAndRestore(cx, cy)
+				select {
+				case <-ctx.Done():
+				case <-time.After(20 * time.Millisecond):
+				}
+				if e.isFocusedElementEditable(axApp) {
+					return FocusInputResult{
+						Focused: true,
+						Method:  "ax_cached",
+						Detail:  fmt.Sprintf("cached(%.0f,%.0f)", cx, cy),
+					}, nil
+				}
+			}
+			composerCache.invalidate(front.PID, front.BundleID)
+		}
+	}
+
 	bestElem, bestPt, bestSz := findBottomMostComposer(ctx, win, winPt, winSz, hasWinRect, time.Now().Add(axWalkDeadline))
 	if bestElem == 0 {
 		return FocusInputResult{Focused: false, Method: "fallback", Detail: "no editable composer found"}, nil
 	}
 	defer darwinLib.cfRelease(bestElem)
+
+	cx := bestPt.X + bestSz.W/2
+	cy := bestPt.Y + bestSz.H/2
+	if hasWinRect {
+		composerCache.set(front.PID, front.BundleID, winSz, cx-winPt.X, cy-winPt.Y, time.Now())
+	}
 
 	if darwinLib.axSetBool(bestElem, "AXFocused", true) {
 		if e.isFocusedElementEditable(axApp) {
@@ -1651,8 +2332,6 @@ func (e *DarwinExecutor) FocusInputBox(ctx context.Context, bundleID string, fal
 	}
 
 	// Fallback click at composer center (strictly inside window bounds) and restore cursor.
-	cx := bestPt.X + bestSz.W/2
-	cy := bestPt.Y + bestSz.H/2
 	e.clickAndRestore(cx, cy)
 	select {
 	case <-ctx.Done():

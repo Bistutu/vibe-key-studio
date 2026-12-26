@@ -782,3 +782,150 @@ func TestManagerLiveGestureTimingSettersAcrossAllFourControls(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRealHardwareBatteryAndFirmwareFrames(t *testing.T) {
+	// 1. Live captured AU05 WorkBuddy frame: 4117 mV (0x1015 LE) + 100% (0x64), not charging.
+	var pt [PlaintextSize]byte
+	raw1, _ := hex.DecodeString("8101021115106400fc0100000000000000000000")
+	copy(pt[:], raw1)
+	r, ok := ParseBatteryReading(pt)
+	if !ok || r.Percent != 100 || r.VoltageMV != 4117 || r.Charging {
+		t.Fatalf("ParseBatteryReading(4117mV/100%%) = (%+v, %v), want Percent=100 VoltageMV=4117 Charging=false", r, ok)
+	}
+
+	// 2. Freshly charged 4120 mV (0x1018 LE -> low byte 0x18 = 24!) MUST decode as 100%, NEVER 24%!
+	var pt2 [PlaintextSize]byte
+	raw2, _ := hex.DecodeString("8101021118106401000000000000000000000000")
+	copy(pt2[:], raw2)
+	r2, ok := ParseBatteryReading(pt2)
+	if !ok || r2.Percent != 100 || r2.VoltageMV != 4120 || !r2.Charging {
+		t.Fatalf("ParseBatteryReading(4120mV/100%%/chg) = (%+v, %v), want Percent=100 VoltageMV=4120 Charging=true", r2, ok)
+	}
+	if pct, ok := ParseBatteryReply(pt2); !ok || pct != 100 {
+		t.Fatalf("ParseBatteryReply(4120mV) = (%d, %v), want (100, true)", pct, ok)
+	}
+
+	// 3. Voltage-curve fallback when pt[6] > 100 (e.g. 0xFF) with 3725 mV (~50%).
+	var pt3 [PlaintextSize]byte
+	pt3[0] = CmdDevice | 0x80
+	pt3[1] = OpBattery.Group
+	pt3[2] = OpBattery.Op
+	pt3[3] = AccessRead + 0x10
+	pt3[4] = byte(3725 & 0xFF)
+	pt3[5] = byte(3725 >> 8)
+	pt3[6] = 0xFF
+	r3, ok := ParseBatteryReading(pt3)
+	if !ok || r3.VoltageMV != 3725 || r3.Percent < 45 || r3.Percent > 55 {
+		t.Fatalf("ParseBatteryReading(voltage fallback) = (%+v, %v), want ~50%% / 3725mV", r3, ok)
+	}
+
+	// 4. Legacy single-byte fallback [pct=75, 0, 0] still works.
+	var pt4 [PlaintextSize]byte
+	pt4[0] = CmdDevice | 0x80
+	pt4[1] = OpBattery.Group
+	pt4[2] = OpBattery.Op
+	pt4[3] = AccessRead + 0x10
+	pt4[4] = 75
+	r4, ok := ParseBatteryReading(pt4)
+	if !ok || r4.Percent != 75 || r4.VoltageMV != 0 {
+		t.Fatalf("ParseBatteryReading(legacy 75%%) = (%+v, %v), want Percent=75 VoltageMV=0", r4, ok)
+	}
+
+	// 5. Real AU05 FirmwareVersion (04/04) binary header -> "1.4.6" (NEVER "65.0.0"!).
+	var ptFW [PlaintextSize]byte
+	rawFW, _ := hex.DecodeString("8104041141000028280104060326092909100000")
+	copy(ptFW[:], rawFW)
+	if got := ParseVersionReply(ptFW); got != "1.4.6" {
+		t.Fatalf("ParseVersionReply(real AU05 04/04) = %q, want \"1.4.6\"", got)
+	}
+}
+
+type mockSeizeTransport struct {
+	*VirtualTransport
+	seizeMu sync.Mutex
+	seized  bool
+}
+
+func (m *mockSeizeTransport) Start(onRep func([]byte), onConn func(bool, error)) error {
+	m.seizeMu.Lock()
+	m.seized = true
+	m.seizeMu.Unlock()
+	return m.VirtualTransport.Start(onRep, onConn)
+}
+
+func (m *mockSeizeTransport) Close() error {
+	m.seizeMu.Lock()
+	m.seized = false
+	m.seizeMu.Unlock()
+	return m.VirtualTransport.Close()
+}
+
+func (m *mockSeizeTransport) Interface2Seized() bool {
+	m.seizeMu.Lock()
+	defer m.seizeMu.Unlock()
+	return m.seized
+}
+
+func TestManagerInterface2SeizedAndVoltageTelemetryAndReleaseOnSleepClose(t *testing.T) {
+	var created []*mockSeizeTransport
+	mgr := NewManager(ManagerOptions{
+		InitialMode: ModeHardware,
+		HardwareFactory: func() DeviceTransport {
+			mt := &mockSeizeTransport{VirtualTransport: NewVirtualTransport()}
+			created = append(created, mt)
+			return mt
+		},
+		HeartbeatInterval:           50 * time.Millisecond,
+		SoftwareOnlineRearmInterval: 80 * time.Millisecond,
+		TelemetryInterval:           5 * time.Second,
+		RequestTimeout:              300 * time.Millisecond,
+	})
+	if err := mgr.Start(); err != nil {
+		t.Fatalf("Start error: %v", err)
+	}
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.State()
+		if st.Connected && st.SoftwareOnline && st.BatteryPercent == 87 && st.BatteryVoltageMV == 4117 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	st := mgr.State()
+	if !st.Interface2Seized {
+		t.Fatalf("expected Interface2Seized=true when transport seized Interface 2, state=%+v", st)
+	}
+	if st.BatteryPercent != 87 || st.BatteryVoltageMV != 4117 {
+		t.Fatalf("expected BatteryPercent=87 BatteryVoltageMV=4117, got %d%% / %dmV", st.BatteryPercent, st.BatteryVoltageMV)
+	}
+
+	// HandleSystemSleep must release Interface 2 synchronously.
+	mgr.HandleSystemSleep()
+	if created[0].Interface2Seized() || mgr.State().Interface2Seized {
+		t.Fatalf("expected Interface 2 released synchronously on HandleSystemSleep()")
+	}
+
+	// HandleSystemWake re-seizes cleanly, and Close() releases synchronously.
+	if err := mgr.HandleSystemWake(); err != nil {
+		t.Fatalf("HandleSystemWake error: %v", err)
+	}
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.State().Connected && mgr.State().Interface2Seized {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !mgr.State().Interface2Seized {
+		t.Fatalf("expected Interface2Seized=true after wake")
+	}
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close error: %v", err)
+	}
+	if created[len(created)-1].Interface2Seized() {
+		t.Fatalf("expected Interface 2 released synchronously on Close()")
+	}
+}
