@@ -352,7 +352,7 @@ const settingsNavItems: SettingsNavItem[] = [
   { id: "general", label: "通用", keywords: "外观 主题 深色 浅色 窗口 玻璃 通透 素白 程序坞 浮层 动效 全局 前景 跳转" },
   { id: "voice", label: "语音输入", keywords: "豆包 ptt 按住说话 热键 option 聚焦 输入法" },
   { id: "device", label: "设备", keywords: "au05 硬件 蓝牙 接收器 模拟 亮度 指示灯 降噪 待机 休眠 手势 滚轮 workbuddy" },
-  { id: "integrations", label: "AI 集成", keywords: "hook webhook 同步 状态 模拟 antigravity codex claude cursor" },
+  { id: "integrations", label: "AI 集成", keywords: "hook webhook 同步 状态 模拟 antigravity codex workbuddy claude cursor" },
   { id: "permissions", label: "权限", keywords: "辅助功能 输入监控 自检 诊断 授权 隐私 重装" },
   { id: "data", label: "数据", keywords: "导入 导出 备份 json 配置" },
   { id: "about", label: "关于", keywords: "版本 更新 平台 go" },

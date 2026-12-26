@@ -58,10 +58,16 @@ func newTestStudioService(t *testing.T) (*StudioService, *macos.MockExecutor) {
 func TestStudioService_VirtualInputAndSmartConfirmFlow(t *testing.T) {
 	svc, mockExec := newTestStudioService(t)
 
-	// 1. Verify initial targets include Antigravity, Codex, Claude Desktop, T3 Code, Claude Code, Cursor, etc.
+	// 1. Verify initial targets include Antigravity, Codex, WorkBuddy (Slot #3), Claude Desktop, T3 Code, Claude Code, Cursor, etc.
 	snap := svc.GetSnapshot()
-	if len(snap.Targets) < 9 {
-		t.Fatalf("expected >= 9 built-in targets, got %d", len(snap.Targets))
+	if len(snap.Targets) < 10 {
+		t.Fatalf("expected >= 10 built-in targets, got %d", len(snap.Targets))
+	}
+	if snap.Targets[2].ID != "workbuddy" || snap.Targets[2].Name != "WorkBuddy" || !snap.Targets[2].Capabilities.BuiltinDictation {
+		t.Fatalf("expected Slot #3 to be WorkBuddy with BuiltinDictation=true, got %+v", snap.Targets[2])
+	}
+	if len(snap.Targets[2].BundleIDs) != 1 || snap.Targets[2].BundleIDs[0] != "com.tencent.workbuddy.mac" {
+		t.Fatalf("unexpected WorkBuddy BundleIDs in snapshot: %+v", snap.Targets[2].BundleIDs)
 	}
 	if snap.ActiveTargetID != "antigravity" {
 		t.Fatalf("expected default active target antigravity, got %q", snap.ActiveTargetID)

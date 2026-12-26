@@ -633,6 +633,12 @@ async function main() {
     //    and clicking `app-row-codex` -> opens `AI 应用 › Codex` (AppProfileView) with ZERO external OS launches!
     await driver.waitVisible("nav-apps");
     await driver.waitVisible("sidebar-apps-count");
+    const sidebarAppsCount = (await driver.innerText("sidebar-apps-count")).trim();
+    assert.equal(
+      sidebarAppsCount,
+      "10/10",
+      `expected sidebar-apps-count to show 10/10, got: ${sidebarAppsCount}`
+    );
     assert.equal(await driver.count("sidebar-active-context"), 0, "redundant sidebar-active-context pill must be removed");
     assert.equal(await driver.count("home-permission-banner"), 0, "redundant home-permission-banner must be removed");
     await driver.click("home-open-device-btn");
@@ -720,17 +726,39 @@ async function main() {
     await driver.waitVisible("home-target-rail");
     await driver.waitVisible("home-target-auto");
     await driver.waitVisible("home-target-codex");
+    await driver.waitVisible("home-target-workbuddy");
     const beforeRailActivities = ((await getBackendState()).activities || []).length;
     const readRailOrder = () =>
       driver.evalExpr(
         'Array.from(document.querySelectorAll(\'[data-testid="home-target-rail"] > button\')).map((el) => el.getAttribute("data-testid"))'
       );
     const initialRailOrder = await readRailOrder();
+    assert.deepEqual(
+      initialRailOrder.slice(0, 4),
+      ["home-target-auto", "home-target-antigravity", "home-target-codex", "home-target-workbuddy"],
+      `expected WorkBuddy at Slot #3 in Home primary pill bar, got: ${JSON.stringify(initialRailOrder)}`
+    );
     await driver.click("home-target-auto");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-auto"]\')?.getAttribute("aria-pressed") === "true"'
     );
     assert.equal((await getBackendState()).routingMode, "auto_follow", "home-target-auto must switch to auto_follow");
+    await driver.click("home-target-workbuddy");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="home-target-workbuddy"]\')?.getAttribute("aria-pressed") === "true"'
+    );
+    assert.deepEqual(
+      await readRailOrder(),
+      initialRailOrder,
+      "clicking home-target-workbuddy must NOT reorder or teleport visible Home pills"
+    );
+    const workbuddyLocked = await getBackendState();
+    assert.equal(workbuddyLocked.routingMode, "locked", "clicking home-target-workbuddy must switch to locked");
+    assert.equal(
+      workbuddyLocked.activeTargetId,
+      "workbuddy",
+      "clicking home-target-workbuddy must lock activeTargetId to workbuddy"
+    );
     await driver.click("home-target-codex");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-codex"]\')?.getAttribute("aria-pressed") === "true"'
@@ -1265,14 +1293,50 @@ async function main() {
     }
     await driver.click("settings-back-btn");
 
-    // 9b. Apps Hub Light screenshot + Click-to-Record Per-App Shortcut & Reset on Antigravity.
+    // 9b. Apps Hub Light screenshot + WorkBuddy AppProfileView verified shortcuts check
+    //     + Click-to-Record Per-App Shortcut & Reset on Antigravity.
     await driver.click("nav-apps");
     await driver.waitVisible("apps-view");
+    await driver.waitVisible("app-row-workbuddy");
     if (screenshotDir) {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "apps-hub-light.png"));
+      await driver.screenshot(path.join(screenshotDir, "workbuddy-apps-light.png"));
     }
+
+    // Verify WorkBuddy AppProfileView renders verified macOS shortcuts cleanly.
+    await driver.click("app-row-workbuddy");
+    await driver.waitVisible("app-profile-view");
+    const wbTitle = await driver.innerText("app-profile-name");
+    assert.match(wbTitle, /WorkBuddy/, `expected WorkBuddy AppProfileView, got: ${wbTitle}`);
+    const wbShortcutExpectations = [
+      ["voice_toggle", ["⌘", "D"]],
+      ["new_chat", ["⌘", "N"]],
+      ["prev_session", ["⌘", "["]],
+      ["next_session", ["⌘", "]"]],
+      ["quick_switcher", ["⌘", "K"]],
+      ["toggle_sidebar", ["⌘", "B"]],
+      ["toggle_diff", ["⌘", "⇧", "B"]],
+    ];
+    for (const [actId, tokens] of wbShortcutExpectations) {
+      await driver.waitVisible(`shortcut-record-${actId}`);
+      const txt = await driver.innerText(`shortcut-record-${actId}`);
+      for (const tok of tokens) {
+        assert.ok(
+          txt.includes(tok),
+          `expected WorkBuddy ${actId} shortcut to include ${tok}, got: ${txt}`
+        );
+      }
+    }
+    if (screenshotDir) {
+      await driver.waitHiddenOrDetached("studio-toast");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "workbuddy-profile-light.png"));
+    }
+    await driver.click("nav-apps");
+    await driver.waitVisible("apps-view");
+
     await driver.click("app-row-antigravity");
     await driver.waitVisible("app-profile-view");
     await driver.waitVisible("shortcut-record-next_session");
@@ -1310,6 +1374,7 @@ async function main() {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "home-light.png"));
+      await driver.screenshot(path.join(screenshotDir, "workbuddy-home-light.png"));
       await driver.click("home-target-more");
       await driver.waitVisible("home-target-more-menu");
       await driver.sleep(200);

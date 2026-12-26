@@ -79,6 +79,7 @@ export const GESTURE_LABELS: Record<GestureKind, string> = {
 export const RESERVED_BUILTIN_IDS = new Set([
   "antigravity",
   "codex",
+  "workbuddy",
   "claude-desktop",
   "t3-code",
   "claude-code",

@@ -58,8 +58,8 @@
 - **默认「全局前景模式」+ 豆包语音按住说话 (PTT)**
   - 默认 `autoJumpOnKey: false`：未主动按旋钮跳转时，**Key 1 豆包右 Option 语音**与**旋钮滚动**直接作用于当前前台任意应用（Chrome / 微信 / 备忘录 / Codex / Antigravity），绝不抢焦点；**Key 2 / Key 3** 在前台为已启用 AI 应用时执行专属快捷键，在普通应用内回退为通用 `Return / Escape`；**短按旋钮**专职「一键显示 / 切回目标 AI 应用」。
   - 自动 3 层聚焦聊天输入框（`0ms` 直通 → 原生聚焦快捷键 → 缓存式 `AXUIElement` 底部输入框定位），支持可选自动切豆包输入法与松开自动回车发送。
-- **9 款主流 AI 编程助手开箱即用 + 点击录制快捷键 + 按应用启停**
-  - 内置并实机校对 **Antigravity**（`⌥↑`/`⌥↓` 切会话）、**Codex**（`com.openai.codex`/`com.openai.chat`、`⌘⌥[`/`]`、`⌘⌥B`）、**T3 Code**（`⌃Tab`/`⌘⇧A`）、**Cursor**（`⌘[`/`]`、`⌘.`、`⌘⇧L`）、**Claude Desktop**、**Claude Code (CLI)**、**Windsurf**、**Zed**、**OpenCode**。
+- **10 款主流 AI 编程助手开箱即用 + 点击录制快捷键 + 按应用启停**
+  - 内置并实机校对 **Antigravity**（`⌥↑`/`⌥↓` 切会话）、**Codex**（`com.openai.codex`/`com.openai.chat`、`⌘⌥[`/`]`、`⌘⌥B`）、**WorkBuddy**（AU05 联名版原生支持，`com.tencent.workbuddy.mac`、`⌘D` 语音、`⌘N`/`⌘[`/`⌘]`/`⌘K`/`⌘B`/`⌘⇧B`）、**T3 Code**（`⌃Tab`/`⌘⇧A`）、**Cursor**（`⌘[`/`]`、`⌘.`、`⌘⇧L`）、**Claude Desktop**、**Claude Code (CLI)**、**Windsurf**、**Zed**、**OpenCode**。
   - 每个应用均可独立开关「在此应用中生效」、点击任意快捷键胶囊现场录制自定义组合键（一键恢复默认），并支持零代码自定义 Profile 与配置导出/导入。
 - **Meso 原生 macOS 界面、动效权限引导与 100×–18,000× 极致性能**
   - 极简 5 项侧边栏（`首页` / `按键与旋钮` / `AI 应用` / `场景配方` / `使用统计`）、原生 **素白 / 玻璃 / 通透** 材质、等比例窗口锁定、`shallowRef` 零深度响应式开销，以及可交互 **macOS 辅助功能动效引导**（演示重装后 `−` 移除旧记录再 `+` 重新添加，授权后自动 1s 检测转绿）。
@@ -123,6 +123,7 @@ xattr -cr "/Applications/Keymote.app"
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | `com.google.antigravity` | Global Hooks (`~/.gemini/config/hooks.json`) + Transcript JSONL | 原生语音 `⌃M`、审批 `⌥↩`、打断 `⌘.`/`Esc`、AX 自动聚焦 |
 | **Codex** | `com.openai.codex` (`ChatGPT.app`) | Global Hooks (`~/.codex/hooks.json`) + Rollout JSONL + 可选 Bridge | 兼容内置 `codex-cli`、审批/发送/打断、AX 自动聚焦 |
+| **WorkBuddy** | `com.tencent.workbuddy.mac` | 进程识别 / 手动 Webhook `/v1/hook/workbuddy` | AU05 联名版原生支持（自动抑制离线弹窗）、内置语音 `⌘D`、会话 `⌘N`/`⌘[`/`⌘]`、搜索 `⌘K`、侧栏 `⌘B`、产物 `⌘⇧B` |
 | **Claude Desktop** | `com.anthropic.claudefordesktop` | Code Tab 共享 `~/.claude/settings.json` Hooks | 覆盖 Chat / Code Tab / Cowork |
 | **T3 Code** | `com.t3tools.t3code` | 只读 SQLite (`~/.t3/userdata/statev2.sqlite`) + `:3773` | 内置听写 `⌘⇧D`、线程切换 `⌘⇧[`/`⌘⇧]`、Diff `⌘D` |
 | **Claude Code (CLI)** | `claude` 进程 + 终端宿主 | 原生异步 HTTP Hooks (`~/.claude/settings.json`) | 仅在 `claude` 实际运行时激活，绝不误劫持空闲 iTerm2 |

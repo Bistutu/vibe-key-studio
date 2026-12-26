@@ -1058,8 +1058,8 @@ func TestVerifiedCodexAndAntigravityShortcuts(t *testing.T) {
 		assertLastShortcut(t, mock, tc.want)
 	}
 
-	// Verify ALL 9 built-in apps respond to Knob DoublePress (next_session) with zero errors.
-	allTargets := []string{"antigravity", "codex", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"}
+	// Verify ALL 10 built-in apps respond to Knob DoublePress (next_session) with zero errors.
+	allTargets := []string{"antigravity", "codex", "workbuddy", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"}
 	for _, tid := range allTargets {
 		entry := eng.ExecuteAction(ctx, "hardware", "Knob", "double_press", targets.ActionNextSession, tid, nil)
 		if !entry.OK {
@@ -1457,4 +1457,83 @@ func TestPhase2BugFixesCountedCallbackDisabledFrontmostStudioPTTAndFocusOverride
 	if !foundOverrideHint {
 		t.Fatalf("Bug #10: expected FocusInputBox to receive overridden hint cmd+opt+k, calls=%+v", mock.RecordedCalls())
 	}
+}
+
+func TestWorkBuddyFullEngineDispatchCycleAndPTT(t *testing.T) {
+	ctx := context.Background()
+	eng, mgr, mock := setupTestEngine(t)
+	mock.Running["com.tencent.workbuddy.mac"] = true
+	mock.Running["com.google.Chrome"] = true
+
+	// 1. Verify full registration order (Slot #3): antigravity -> codex -> workbuddy -> claude-desktop.
+	if err := mgr.SetLockedTarget("antigravity"); err != nil {
+		t.Fatalf("SetLockedTarget(antigravity): %v", err)
+	}
+	for _, want := range []string{"codex", "workbuddy", "claude-desktop"} {
+		got, err := mgr.CycleTarget(1)
+		if err != nil || got != want {
+			t.Fatalf("CycleTarget(+1) = %q (err=%v), want %q", got, err, want)
+		}
+	}
+
+	// Lock WorkBuddy for full engine dispatch checks.
+	if err := mgr.SetLockedTarget("workbuddy"); err != nil {
+		t.Fatalf("SetLockedTarget(workbuddy): %v", err)
+	}
+
+	// 2. ActionFocus activates com.tencent.workbuddy.mac when Chrome is frontmost, and toggles back when already frontmost.
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"})
+	mock.ResetCalls()
+	focusShow := eng.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "workbuddy", nil)
+	if !focusShow.OK || focusShow.Message != "已显示「WorkBuddy」" {
+		t.Fatalf("ActionFocus show workbuddy failed: %+v", focusShow)
+	}
+	foundWBActivate := false
+	for _, c := range mock.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "com.tencent.workbuddy.mac" {
+			foundWBActivate = true
+		}
+	}
+	if !foundWBActivate {
+		t.Fatalf("expected ActivateApp(com.tencent.workbuddy.mac), calls=%+v", mock.RecordedCalls())
+	}
+
+	// 3. Dispatch all verified WorkBuddy shortcuts while WorkBuddy is frontmost.
+	mock.SetFrontmost(macos.FrontmostApp{BundleID: "com.tencent.workbuddy.mac", Name: "WorkBuddy"})
+	shortcutCases := []struct {
+		action targets.ActionID
+		want   []string
+	}{
+		{targets.ActionVoiceToggle, []string{"cmd", "d"}},
+		{targets.ActionSend, []string{"return"}},
+		{targets.ActionApprove, []string{"return"}},
+		{targets.ActionReject, []string{"escape"}},
+		{targets.ActionStop, []string{"escape"}},
+		{targets.ActionNewChat, []string{"cmd", "n"}},
+		{targets.ActionPrevSession, []string{"cmd", "["}},
+		{targets.ActionNextSession, []string{"cmd", "]"}},
+		{targets.ActionQuickSwitcher, []string{"cmd", "k"}},
+		{targets.ActionToggleSidebar, []string{"cmd", "b"}},
+		{targets.ActionToggleDiff, []string{"cmd", "shift", "b"}},
+	}
+	for _, tc := range shortcutCases {
+		mock.ResetCalls()
+		entry := eng.ExecuteAction(ctx, "hardware", "Key", "short_press", tc.action, "workbuddy", nil)
+		if !entry.OK || entry.TargetID != "workbuddy" {
+			t.Fatalf("workbuddy %s failed: %+v", tc.action, entry)
+		}
+		assertLastShortcut(t, mock, tc.want)
+	}
+
+	// 4. PushToTalk on WorkBuddy focuses input via AXUIElement (nil shortcut hint) and holds/releases right_opt.
+	mock.ResetCalls()
+	pttStart := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
+	if pttStart == nil || !pttStart.OK || pttStart.TargetID != "workbuddy" || !eng.PTTActive() {
+		t.Fatalf("workbuddy PTT start failed: %+v active=%v", pttStart, eng.PTTActive())
+	}
+	pttStop := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
+	if pttStop == nil || !pttStop.OK || eng.PTTActive() {
+		t.Fatalf("workbuddy PTT stop failed: %+v active=%v", pttStop, eng.PTTActive())
+	}
+	assertMethodOrder(t, mock.RecordedCalls(), "FocusInputBox", "HoldKeyDown", "HoldKeyUp")
 }

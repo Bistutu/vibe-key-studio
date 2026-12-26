@@ -22,8 +22,8 @@ import (
 func TestBuiltinPresetShortcutsValid(t *testing.T) {
 	execMock := macos.NewMockExecutor()
 	adapters := NewBuiltinProfileAdapters(execMock)
-	if len(adapters) != 7 {
-		t.Fatalf("expected 7 builtin preset adapters, got %d", len(adapters))
+	if len(adapters) != 8 {
+		t.Fatalf("expected 8 builtin preset adapters, got %d", len(adapters))
 	}
 
 	ctx := context.Background()
@@ -496,6 +496,7 @@ func TestFocusInputHintsAndExecution(t *testing.T) {
 	mgr.RegisterBuiltinPresets()
 
 	expectedHints := map[string][]string{
+		"workbuddy":      nil,
 		"cursor":         {"cmd", "l"},
 		"windsurf":       {"cmd", "l"},
 		"zed":            {"cmd", "\\"},
@@ -1209,6 +1210,17 @@ func TestBuiltinShortcutsPrevNextSessionAndScrollSteps(t *testing.T) {
 		}
 	}
 
+	checkActionKeys("workbuddy", ActionVoiceToggle, []string{"cmd", "d"})
+	checkActionKeys("workbuddy", ActionSend, []string{"return"})
+	checkActionKeys("workbuddy", ActionApprove, []string{"return"})
+	checkActionKeys("workbuddy", ActionReject, []string{"escape"})
+	checkActionKeys("workbuddy", ActionStop, []string{"escape"})
+	checkActionKeys("workbuddy", ActionNewChat, []string{"cmd", "n"})
+	checkActionKeys("workbuddy", ActionPrevSession, []string{"cmd", "["})
+	checkActionKeys("workbuddy", ActionNextSession, []string{"cmd", "]"})
+	checkActionKeys("workbuddy", ActionQuickSwitcher, []string{"cmd", "k"})
+	checkActionKeys("workbuddy", ActionToggleSidebar, []string{"cmd", "b"})
+	checkActionKeys("workbuddy", ActionToggleDiff, []string{"cmd", "shift", "b"})
 	checkActionKeys("t3-code", ActionPrevSession, []string{"ctrl", "shift", "tab"})
 	checkActionKeys("t3-code", ActionNextSession, []string{"ctrl", "tab"})
 	checkActionKeys("t3-code", ActionToggleMode, []string{"cmd", "shift", "a"})
@@ -1223,7 +1235,7 @@ func TestBuiltinShortcutsPrevNextSessionAndScrollSteps(t *testing.T) {
 	checkActionKeys("zed", ActionQuickSwitcher, []string{"cmd", "\\"})
 
 	// Every built-in declarative preset must execute prev_session and next_session without errors.
-	for _, id := range []string{"claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"} {
+	for _, id := range []string{"workbuddy", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"} {
 		a, ok := mgr.Get(id)
 		if !ok {
 			t.Fatalf("missing builtin target %q", id)
@@ -1327,5 +1339,90 @@ func TestPhase2BugFixesHookAliasDisabledFrontmostAndFocusInputSkipActivate(t *te
 	}
 	if !foundFocus {
 		t.Fatalf("expected FocusInputBox call, got %+v", mock.RecordedCalls())
+	}
+}
+
+func TestWorkBuddyBuiltinProfileMetadataCycleAndHook(t *testing.T) {
+	ctx := context.Background()
+	mock := macos.NewMockExecutor()
+	mgr := NewTargetManager(nil, mock)
+	mgr.RegisterBuiltinPresets()
+
+	// 1. WorkBuddy is registered first in BuiltinProfileSpecs (Slot #3 overall after Antigravity & Codex).
+	specs := BuiltinProfileSpecs()
+	if len(specs) != 8 || specs[0].ID != "workbuddy" {
+		t.Fatalf("expected BuiltinProfileSpecs()[0] == workbuddy (len=8), got len=%d id=%q", len(specs), specs[0].ID)
+	}
+	wb, ok := mgr.Get("workbuddy")
+	if !ok {
+		t.Fatalf("missing workbuddy adapter")
+	}
+	if wb.Name() != "WorkBuddy" || wb.Kind() != "builtin" || wb.AccentColor() != "#2563EB" {
+		t.Fatalf("unexpected workbuddy metadata: name=%q kind=%q color=%q", wb.Name(), wb.Kind(), wb.AccentColor())
+	}
+	if !wb.Capabilities().BuiltinDictation {
+		t.Fatalf("expected workbuddy Capabilities().BuiltinDictation=true")
+	}
+	rule := wb.MatchRule()
+	if len(rule.BundleIDs) != 1 || rule.BundleIDs[0] != "com.tencent.workbuddy.mac" {
+		t.Fatalf("unexpected workbuddy BundleIDs: %v", rule.BundleIDs)
+	}
+	if len(rule.ProcessNames) != 1 || rule.ProcessNames[0] != "WorkBuddy" {
+		t.Fatalf("unexpected workbuddy ProcessNames (must never include Electron): %v", rule.ProcessNames)
+	}
+	spec := wb.(ProfileProvider).ProfileSpec()
+	if spec.Status.Source != "process" || spec.Status.HookEndpoint != "/v1/hook/workbuddy" || spec.Status.IdleTimeoutSec != 300 {
+		t.Fatalf("unexpected workbuddy Status config: %+v", spec.Status)
+	}
+	if spec.Actions["dictation"].Type != "dictation" {
+		t.Fatalf("expected workbuddy dictation action type=dictation, got %+v", spec.Actions["dictation"])
+	}
+
+	// 2. Auto-follow matches com.tencent.workbuddy.mac & WorkBuddy, and never hijacks generic Electron apps.
+	if active := mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.tencent.workbuddy.mac", Name: "WorkBuddy"}); active != "workbuddy" {
+		t.Fatalf("expected auto-follow to match workbuddy, got %q", active)
+	}
+	if active := mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"}); active != "cursor" {
+		t.Fatalf("expected auto-follow to switch to cursor, got %q", active)
+	}
+	genericElectron := macos.FrontmostApp{BundleID: "com.example.other-electron", Name: "Electron"}
+	if matched := mgr.MatchFrontmostTarget(genericElectron); matched != nil {
+		t.Fatalf("generic Electron app must NOT match any target, got %q", matched.ID())
+	}
+	if active := mgr.HandleFrontmostApp(genericElectron); active != "cursor" {
+		t.Fatalf("generic Electron app must keep sticky cursor (not match workbuddy), got %q", active)
+	}
+
+	// 3. CycleTarget order: workbuddy -> claude-desktop -> t3-code, and reverse claude-desktop -> workbuddy.
+	if err := mgr.SetLockedTarget("workbuddy"); err != nil {
+		t.Fatalf("SetLockedTarget(workbuddy): %v", err)
+	}
+	if next, err := mgr.CycleTarget(1); err != nil || next != "claude-desktop" {
+		t.Fatalf("CycleTarget(+1) from workbuddy = %q (err=%v), want claude-desktop", next, err)
+	}
+	if prev, err := mgr.CycleTarget(-1); err != nil || prev != "workbuddy" {
+		t.Fatalf("CycleTarget(-1) from claude-desktop = %q (err=%v), want workbuddy", prev, err)
+	}
+
+	// 4. Priority selection prefers running WorkBuddy over lower-priority GUI targets.
+	mock.Running["com.tencent.workbuddy.mac"] = true
+	mock.Running["com.t3tools.t3code"] = true
+	mgr2 := NewTargetManager(nil, mock)
+	mgr2.RegisterBuiltinPresets()
+	mgr2.PollOnce(ctx)
+	if got := mgr2.ActiveTargetID(); got != "workbuddy" {
+		t.Fatalf("expected guiTargetPriority to prefer running workbuddy over t3-code, got %q", got)
+	}
+
+	// 5. Hook server accepts /v1/hook/workbuddy cleanly.
+	srv := NewHookServer(17865, mgr.UpdateStatus).WithTargetValidator(mgr.HasTarget)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/hook/workbuddy", bytes.NewBufferString(`{"status":"running","detail":"WorkBuddy active"}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /v1/hook/workbuddy, got %d", rec.Code)
+	}
+	if st := mgr.GetStatus("workbuddy"); st.Status != StatusRunning || st.Source != "hook" {
+		t.Fatalf("unexpected status after /v1/hook/workbuddy: %+v", st)
 	}
 }

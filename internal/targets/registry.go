@@ -27,6 +27,7 @@ const (
 var guiTargetPriority = []string{
 	"antigravity",
 	"codex",
+	"workbuddy",
 	"t3-code",
 	"claude-desktop",
 	"cursor",
@@ -132,7 +133,7 @@ func (m *TargetManager) registerLocked(adapter TargetAdapter) {
 	}
 }
 
-// RegisterBuiltinPresets 批量注册 7 个内置声明式 AI 应用适配器。
+// RegisterBuiltinPresets 批量注册 8 个内置声明式 AI 应用适配器。
 func (m *TargetManager) RegisterBuiltinPresets() {
 	for _, adapter := range NewBuiltinProfileAdapters(m.exec) {
 		m.Register(adapter)
