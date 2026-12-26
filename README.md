@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/icon.svg" alt="Vibe Key Studio" width="92" />
+<img src="./assets/icon.png" alt="Vibe Key Studio" width="92" />
 
 # Vibe Key Studio
 
