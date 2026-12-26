@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import {
+  describeLayerSwitchHint,
   formatHumanActivity,
   formatVirtualPreview,
   resolveLayerPreviews,
@@ -36,7 +37,7 @@ const emit = defineEmits<{
   simulateKeyHold: [control: ControlIndex, down: boolean];
 }>();
 
-const selectedSlot = ref<SelectedSlot>("key0");
+const selectedSlot = ref<SelectedSlot>("knob");
 const knobAngle = ref(0);
 const knobFlash = ref<"cw" | "ccw" | null>(null);
 const virtualPressedKey = ref<number | null>(null);
@@ -98,11 +99,20 @@ const previews = computed<KeyPreview[]>(() => {
 });
 
 const slotTabs: { id: SelectedSlot; label: string }[] = [
-  { id: "key0", label: "Key 1" },
-  { id: "key1", label: "Key 2" },
-  { id: "key2", label: "Key 3" },
   { id: "knob", label: "旋钮" },
+  { id: "key0", label: "K1" },
+  { id: "key1", label: "K2" },
+  { id: "key2", label: "K3" },
 ];
+
+const layerSwitchHint = computed(() => describeLayerSwitchHint(currentLayer.value));
+
+// 点击顶部切模式提示胶囊时直接跳转到对应物理控件的配置面板
+function focusLayerSwitchSlot() {
+  if (layerSwitchHint.value.slot) {
+    selectedSlot.value = layerSwitchHint.value.slot;
+  }
+}
 
 const selectedSlotIndex = computed(() =>
   Math.max(0, slotTabs.findIndex((t) => t.id === selectedSlot.value))
@@ -146,9 +156,17 @@ const latestRealEvent = computed(() => {
 });
 
 const knobDoublePressOptions = computed<MacSelectOption[]>(() => [
-  { value: "none", label: "无（单按零延迟）" },
+  { value: "none", label: "不启用" },
   ...actionSelectOptions.value,
 ]);
+
+// 返回指定按键的“按两次”动作短标签，未启用或 PTT 模式时返回空字符串
+function keyDoubleShortLabel(idx: 0 | 1 | 2): string {
+  const slot = currentLayer.value.keys[idx];
+  if (!slot || slot.mode === "push_to_talk") return "";
+  if (!slot.double || slot.double === "none") return "";
+  return ACTION_BY_ID[slot.double]?.shortLabel ?? slot.double;
+}
 
 const normalizedKnobDoublePress = computed<string>(() => {
   const raw = currentLayer.value.knob.doublePress;
@@ -364,6 +382,20 @@ function previewKeyLong(idx: 0 | 1 | 2) {
   );
 }
 
+// 处理标注卡片上“按两次”按钮的纯界面预览
+function previewKeyDouble(idx: 0 | 1 | 2) {
+  // Step 1: 选中键位、触发涟漪并展示按两次动作预览文案
+  selectedSlot.value = `key${idx}` as SelectedSlot;
+  triggerRipple(idx);
+  flashPreview(
+    formatVirtualPreview({
+      kind: "key_double",
+      label: keyDoubleShortLabel(idx),
+      targetName: props.activeTarget?.name,
+    })
+  );
+}
+
 // 处理旋钮短按纯界面预览
 function onPreviewKnobPress() {
   // Step 1: 选中旋钮并播放短促按压回弹动画
@@ -445,12 +477,16 @@ const activeSlotLegend = computed(() => {
       `逆时针 ${ACTION_BY_ID[currentLayer.value.knob.ccw]?.shortLabel ?? currentLayer.value.knob.ccw}`,
     ];
     if (knobDoublePressShortLabel.value) {
-      parts.push(`双击 ${knobDoublePressShortLabel.value}`);
+      parts.push(`按两次 ${knobDoublePressShortLabel.value}`);
     }
     return parts.join(" · ");
   }
-  const idx = selectedKeyIndex.value ?? 0;
-  return previews.value[idx]?.sublabel || "";
+  const idx = (selectedKeyIndex.value ?? 0) as 0 | 1 | 2;
+  const dbl = keyDoubleShortLabel(idx);
+  const sub = previews.value[idx]?.sublabel || "";
+  if (dbl && sub) return `按两次 ${dbl} · ${sub}`;
+  if (dbl) return `按两次 ${dbl}`;
+  return sub;
 });
 </script>
 
@@ -488,16 +524,23 @@ const activeSlotLegend = computed(() => {
 
       <div class="flex items-center gap-2">
         <span
+          v-if="state.pttActive"
           data-testid="ptt-active-badge"
-          class="status-pill tabular-nums"
-          :class="state.pttActive ? 'status-pill-done' : 'status-pill-todo'"
+          class="status-pill status-pill-done tabular-nums"
         >
-          <span
-            class="h-1.5 w-1.5 rounded-full"
-            :class="state.pttActive ? 'status-dot-done' : 'status-dot-todo'"
-          />
-          {{ state.pttActive ? "正在录音" : `Layer ${state.activeLayer + 1}` }}
+          <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
+          正在录音
         </span>
+        <button
+          v-else
+          type="button"
+          data-testid="layer-switch-hint"
+          class="ui-pressable status-pill status-pill-todo"
+          :class="layerSwitchHint.slot ? 'cursor-pointer hover:opacity-85' : 'cursor-default'"
+          @click="focusLayerSwitchSlot"
+        >
+          {{ layerSwitchHint.label }}
+        </button>
         <button
           type="button"
           data-testid="reset-layer-btn"
@@ -598,7 +641,7 @@ const activeSlotLegend = computed(() => {
                 class="ui-pressable truncate text-left text-[10px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
                 @click.stop="previewKnobDouble"
               >
-                双击 · {{ knobDoublePressShortLabel }}
+                按两次 · {{ knobDoublePressShortLabel }}
               </button>
             </div>
 
@@ -607,9 +650,9 @@ const activeSlotLegend = computed(() => {
               <div
                 v-for="idx in ([0, 1, 2] as const)"
                 :key="idx"
-                class="ui-pressable flex flex-col justify-center rounded-[8px] px-2 text-left cursor-pointer"
+                class="ui-pressable flex flex-col justify-center rounded-[8px] px-2 py-1 text-left cursor-pointer"
                 :style="{
-                  height: 'calc(46 * var(--au05-scale))',
+                  minHeight: 'calc(46 * var(--au05-scale))',
                   background: selectedSlot === `key${idx}` ? 'var(--p-elevated)' : 'transparent',
                   boxShadow: selectedSlot === `key${idx}` ? 'var(--p-ring-strong)' : 'none',
                 }"
@@ -643,6 +686,15 @@ const activeSlotLegend = computed(() => {
                 >
                   {{ previews[idx]?.label }}
                 </span>
+                <button
+                  v-if="keyDoubleShortLabel(idx)"
+                  type="button"
+                  :data-testid="`deck-key-${idx + 1}-double`"
+                  class="ui-pressable truncate text-left text-[10px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
+                  @click.stop="previewKeyDouble(idx)"
+                >
+                  按两次 · {{ keyDoubleShortLabel(idx) }}
+                </button>
               </div>
             </div>
           </div>
@@ -754,7 +806,7 @@ const activeSlotLegend = computed(() => {
                     :class="!isSelectedPTT ? 'is-active' : ''"
                     @click="setKeyMode('tap_hold')"
                   >
-                    短按 / 长按
+                    按键动作
                   </button>
                   <button
                     type="button"
@@ -836,10 +888,10 @@ const activeSlotLegend = computed(() => {
               <!-- Tap / Hold Mode Rows -->
               <template v-else>
                 <div class="meso-row-compact">
-                  <div class="meso-row-title">短按动作</div>
+                  <div class="meso-row-title">按一次</div>
                   <MacSelect
                     test-id="keymap-short-select"
-                    aria-label="短按动作"
+                    aria-label="按一次动作"
                     :model-value="selectedKeySlot.short"
                     :options="actionSelectOptions"
                     @update:model-value="updateKeyField('short', String($event))"
@@ -847,10 +899,10 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div class="meso-row-title">双击动作</div>
+                  <div class="meso-row-title">按两次</div>
                   <MacSelect
                     test-id="key-double-select"
-                    aria-label="双击动作"
+                    aria-label="按两次动作"
                     :model-value="normalizedSelectedKeyDouble"
                     :options="knobDoublePressOptions"
                     @update:model-value="updateKeyField('double', String($event))"
@@ -858,7 +910,7 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div class="meso-row-title">长按动作</div>
+                  <div class="meso-row-title">长按</div>
                   <MacSelect
                     test-id="keymap-long-select"
                     aria-label="长按动作"
@@ -917,16 +969,16 @@ const activeSlotLegend = computed(() => {
                     class="ui-btn-secondary"
                     @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'short_press')"
                   >
-                    测试短按
+                    按一次
                   </button>
                   <button
-                    v-if="hasSelectedKeyDouble"
                     type="button"
                     data-testid="inspector-test-double"
+                    :disabled="!hasSelectedKeyDouble"
                     class="ui-btn-secondary"
                     @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'double_press')"
                   >
-                    双击
+                    按两次
                   </button>
                   <button
                     type="button"
@@ -934,7 +986,7 @@ const activeSlotLegend = computed(() => {
                     class="ui-btn-secondary"
                     @click="emit('triggerControl', selectedKeyIndex as ControlIndex, 'long_press')"
                   >
-                    测试长按
+                    长按
                   </button>
                 </div>
               </div>
@@ -967,10 +1019,10 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div class="meso-row-title">短按旋钮</div>
+                <div class="meso-row-title">按一次</div>
                 <MacSelect
                   test-id="knob-press-select"
-                  aria-label="短按旋钮动作"
+                  aria-label="旋钮按一次动作"
                   :model-value="currentLayer.knob.press"
                   :options="actionSelectOptions"
                   @update:model-value="updateKnobField('press', String($event))"
@@ -978,10 +1030,10 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div class="meso-row-title">旋钮双击</div>
+                <div class="meso-row-title">按两次</div>
                 <MacSelect
                   test-id="knob-double-press-select"
-                  aria-label="旋钮双击动作"
+                  aria-label="旋钮按两次动作"
                   :model-value="normalizedKnobDoublePress"
                   :options="knobDoublePressOptions"
                   @update:model-value="updateKnobField('doublePress', String($event))"
@@ -989,10 +1041,10 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div class="meso-row-title">长按旋钮</div>
+                <div class="meso-row-title">长按</div>
                 <MacSelect
                   test-id="knob-long-select"
-                  aria-label="长按旋钮动作"
+                  aria-label="旋钮长按动作"
                   :model-value="currentLayer.knob.longPress"
                   :options="actionSelectOptions"
                   @update:model-value="updateKnobField('longPress', String($event))"
@@ -1021,7 +1073,7 @@ const activeSlotLegend = computed(() => {
                     class="ui-btn-secondary"
                     @click="emit('triggerControl', 3, 'short_press')"
                   >
-                    按下
+                    按一次
                   </button>
                   <button
                     type="button"
@@ -1030,7 +1082,7 @@ const activeSlotLegend = computed(() => {
                     class="ui-btn-secondary"
                     @click="emit('triggerControl', 3, 'double_press')"
                   >
-                    双击
+                    按两次
                   </button>
                   <button
                     type="button"

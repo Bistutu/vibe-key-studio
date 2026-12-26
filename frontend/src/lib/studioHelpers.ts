@@ -286,6 +286,7 @@ export function formatVirtualPreview(opts: {
     | "ptt_hold"
     | "ptt_release"
     | "key_short"
+    | "key_double"
     | "key_long"
     | "knob_press"
     | "knob_double"
@@ -305,6 +306,10 @@ export function formatVirtualPreview(opts: {
       return `预览 · 松开即结束语音输入（仅界面预览）`;
     case "key_short":
       return `预览 · 短按将对 ${target} 执行「${opts.label}」`;
+    case "key_double":
+      return opts.label
+        ? `预览 · 按两次将对 ${target} 执行「${opts.label}」`
+        : "预览 · 按两次未启用";
     case "key_long":
       return `预览 · 长按将对 ${target} 执行「${opts.label}」`;
     case "knob_press":
@@ -320,6 +325,43 @@ export function formatVirtualPreview(opts: {
     case "knob_ccw":
       return `预览 · 逆时针旋转将执行「${opts.label}」`;
   }
+}
+
+export interface LayerSwitchHint {
+  label: string;
+  slot: "knob" | "key0" | "key1" | "key2" | null;
+}
+
+// 扫描当前层的切层绑定，生成直观的物理触发方式提示（优先匹配 next_layer，其次 prev_layer）
+export function describeLayerSwitchHint(layer?: LayerConfig | null): LayerSwitchHint {
+  // Step 1: 若层配置缺失则回退为菜单栏切换提示
+  if (!layer) {
+    return { label: "菜单栏切模式", slot: null };
+  }
+
+  // Step 2: 依次按 next_layer、prev_layer 检查旋钮与 K1~K3 的切层手势绑定
+  const targets: readonly ("next_layer" | "prev_layer")[] = ["next_layer", "prev_layer"];
+  for (const targetAction of targets) {
+    const knob = layer.knob;
+    if (knob.longPress === targetAction) return { label: "长按旋钮切模式", slot: "knob" };
+    if (knob.doublePress === targetAction) return { label: "按两次旋钮切模式", slot: "knob" };
+    if (knob.press === targetAction) return { label: "按一次旋钮切模式", slot: "knob" };
+    if (knob.cw === targetAction || knob.ccw === targetAction) {
+      return { label: "旋转旋钮切模式", slot: "knob" };
+    }
+
+    for (let idx = 0; idx < layer.keys.length; idx++) {
+      const key = layer.keys[idx];
+      if (!key || key.mode === "push_to_talk") continue;
+      const slot = `key${idx}` as "key0" | "key1" | "key2";
+      const keyName = `K${idx + 1}`;
+      if (key.long === targetAction) return { label: `长按 ${keyName} 切模式`, slot };
+      if (key.double === targetAction) return { label: `按两次 ${keyName} 切模式`, slot };
+      if (key.short === targetAction) return { label: `按一次 ${keyName} 切模式`, slot };
+    }
+  }
+
+  return { label: "菜单栏切模式", slot: null };
 }
 
 export interface TimeGreeting {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   captureShortcutFromKeyEvent,
+  describeLayerSwitchHint,
   formatCleanStatusDetail,
   formatCompactDeviceBadge,
   formatDeviceStatusPill,
@@ -257,11 +258,70 @@ describe("studioHelpers", () => {
     );
     assert.equal(
       formatVirtualPreview({
+        kind: "key_double",
+        label: "新建会话",
+        targetName: "Antigravity",
+      }),
+      "预览 · 按两次将对 Antigravity 执行「新建会话」"
+    );
+    assert.equal(
+      formatVirtualPreview({
         kind: "knob_double",
         label: "",
       }),
       "预览 · 旋钮双击已关闭（单按零延迟）"
     );
+  });
+
+  it("describes dynamic physical layer-switch hints from active layer bindings", () => {
+    const baseLayer: LayerConfig = {
+      index: 0,
+      name: "助手层",
+      subtitle: "",
+      keys: [
+        { mode: "push_to_talk", short: "push_to_talk", double: "next_layer", long: "next_layer", label: "语音" },
+        { mode: "tap_hold", short: "smart_confirm", double: "none", long: "accept_all", label: "确认" },
+        { mode: "tap_hold", short: "smart_cancel", double: "none", long: "new_chat", label: "取消" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "focus_target", doublePress: "next_chat", longPress: "next_layer" },
+    };
+
+    assert.deepEqual(describeLayerSwitchHint(baseLayer), {
+      label: "长按旋钮切模式",
+      slot: "knob",
+    });
+
+    const knobDoubleLayer: LayerConfig = {
+      ...baseLayer,
+      knob: { ...baseLayer.knob, longPress: "toggle_follow_mode", doublePress: "next_layer" },
+    };
+    assert.deepEqual(describeLayerSwitchHint(knobDoubleLayer), {
+      label: "按两次旋钮切模式",
+      slot: "knob",
+    });
+
+    const key2DoubleLayer: LayerConfig = {
+      ...baseLayer,
+      knob: { ...baseLayer.knob, longPress: "toggle_follow_mode", doublePress: "none" },
+      keys: [
+        baseLayer.keys[0],
+        { ...baseLayer.keys[1], double: "next_layer" },
+        baseLayer.keys[2],
+      ],
+    };
+    assert.deepEqual(describeLayerSwitchHint(key2DoubleLayer), {
+      label: "按两次 K2 切模式",
+      slot: "key1",
+    });
+
+    const unboundLayer: LayerConfig = {
+      ...baseLayer,
+      knob: { ...baseLayer.knob, longPress: "toggle_follow_mode", doublePress: "none" },
+    };
+    assert.deepEqual(describeLayerSwitchHint(unboundLayer), {
+      label: "菜单栏切模式",
+      slot: null,
+    });
   });
 
   it("computes time-aware greeting, 24-hour usage histogram, and macOS shortcut glyphs", () => {

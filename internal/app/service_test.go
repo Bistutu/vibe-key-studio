@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -1223,5 +1224,116 @@ func TestStudioService_UpdateDeviceSettingsDiffOnlyHardwareWrites(t *testing.T) 
 	}
 	if got := svc.au05Mgr.State().StandbySeconds; got != 420 {
 		t.Fatalf("unchanged StandbySeconds must remain 420, got %d", got)
+	}
+}
+
+func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
+	svc, _ := newTestStudioService(t)
+
+	// Capture HUD notifications emitted on hardware next_layer/prev_layer and UI SetLayer.
+	var hudMu sync.Mutex
+	var hudBodies []string
+	SetHUDFeedbackCallback(svc, func(_, body string) {
+		hudMu.Lock()
+		hudBodies = append(hudBodies, body)
+		hudMu.Unlock()
+	})
+	popHUD := func() []string {
+		hudMu.Lock()
+		defer hudMu.Unlock()
+		out := append([]string(nil), hudBodies...)
+		hudBodies = nil
+		return out
+	}
+
+	// Configure Layer 1 (app-switcher) so ALL 4 controls (Key1/Key2/Key3 in tap_hold + Knob) have DoublePress actions!
+	snap := svc.GetSnapshot()
+	layer1 := snap.Layers[1]
+	layer1.Keys[0].Mode = config.KeyModeTapHold
+	layer1.Keys[0].Double = "new_chat"
+	layer1.Keys[1].Mode = config.KeyModeTapHold
+	layer1.Keys[1].Double = "toggle_diff"
+	layer1.Keys[2].Mode = config.KeyModeTapHold
+	layer1.Keys[2].Double = "command_palette"
+	layer1.Knob.DoublePress = "toggle_follow_mode"
+	if _, err := svc.UpdateLayerKeymap(layer1); err != nil {
+		t.Fatalf("UpdateLayerKeymap(layer1): %v", err)
+	}
+
+	// 1. Hardware next_layer (Knob LongPress on Layer 0) -> switches to Layer 1, re-syncs all 4 DoublePress slots, emits HUD!
+	st, err := svc.SimulateInput(int(au05.ControlKnobPress), "long_press")
+	if err != nil {
+		t.Fatalf("SimulateInput knob long_press: %v", err)
+	}
+	if st.ActiveLayer != 1 {
+		t.Fatalf("expected ActiveLayer=1 after hardware next_layer, got %d", st.ActiveLayer)
+	}
+	huds := popHUD()
+	if len(huds) != 1 || huds[0] != "模式已切换：切换 (2/3)" {
+		t.Fatalf("expected hardware next_layer HUD \"模式已切换：切换 (2/3)\", got %v", huds)
+	}
+
+	// 2. Drive real physical double-taps (Down/Up x2 through VirtualTransport + GestureRecognizer) on ALL 4 controls!
+	doubleTap := func(ctrl au05.ControlID, wantAction targets.ActionID) {
+		t.Helper()
+		svc.ClearActivities()
+		svc.au05Mgr.SimulateDown(ctrl)
+		time.Sleep(25 * time.Millisecond)
+		svc.au05Mgr.SimulateUp(ctrl)
+		time.Sleep(35 * time.Millisecond)
+		svc.au05Mgr.SimulateDown(ctrl)
+		time.Sleep(25 * time.Millisecond)
+		svc.au05Mgr.SimulateUp(ctrl)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			acts := svc.GetSnapshot().Activities
+			if len(acts) > 0 && acts[0].ActionID == wantAction && acts[0].Gesture == "double_press" && acts[0].OK {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("control %s did not dispatch real GestureDoublePress -> %s; activities=%+v", ctrl, wantAction, svc.GetSnapshot().Activities)
+	}
+
+	doubleTap(au05.ControlKey1, targets.ActionNewChat)
+	doubleTap(au05.ControlKey2, targets.ActionToggleDiff)
+	doubleTap(au05.ControlKey3, targets.ActionCommandPalette)
+	doubleTap(au05.ControlKnobPress, targets.ActionToggleFollowMode)
+
+	// 3. UI SetLayer(2) emits HUD "模式已切换：工作区 (3/3)", and hardware prev_layer / SetLayer(0) restores Layer 0 (Key 1 PTT = 0ms, no DoublePress).
+	if _, err := svc.SetLayer(2); err != nil {
+		t.Fatalf("SetLayer(2): %v", err)
+	}
+	huds = popHUD()
+	if len(huds) != 1 || huds[0] != "模式已切换：工作区 (3/3)" {
+		t.Fatalf("expected UI SetLayer(2) HUD \"模式已切换：工作区 (3/3)\", got %v", huds)
+	}
+
+	if _, err := svc.SetLayer(0); err != nil {
+		t.Fatalf("SetLayer(0): %v", err)
+	}
+	huds = popHUD()
+	if len(huds) != 1 || huds[0] != "模式已切换：助手 (1/3)" {
+		t.Fatalf("expected UI SetLayer(0) HUD \"模式已切换：助手 (1/3)\", got %v", huds)
+	}
+
+	// Verify Layer 0 re-synced Key 2 DoublePress back to disabled (single tap fires immediately without double-press deferral).
+	svc.ClearActivities()
+	svc.au05Mgr.SimulateDown(au05.ControlKey2)
+	time.Sleep(25 * time.Millisecond)
+	svc.au05Mgr.SimulateUp(au05.ControlKey2)
+	deadline := time.Now().Add(200 * time.Millisecond)
+	gotFastSingle := false
+	for time.Now().Before(deadline) {
+		acts := svc.GetSnapshot().Activities
+		if len(acts) > 0 && acts[0].Gesture == "short_press" && acts[0].OK {
+			gotFastSingle = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !gotFastSingle {
+		t.Fatalf("expected Layer 0 Key 2 single tap to fire immediately (<200ms, DoublePress disabled after layer switch), activities=%+v", svc.GetSnapshot().Activities)
 	}
 }

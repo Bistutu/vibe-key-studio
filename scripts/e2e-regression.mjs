@@ -778,11 +778,20 @@ async function main() {
       await driver.screenshot(path.join(screenshotDir, "home-dark.png"));
     }
 
-    // 4. Device Studio (`nav-device`): Live HTTP Hook dynamic key previews,
-    //    100% safe virtual preview on hardware click/hold, and explicit opt-in Inspector real trigger.
+    // 4. Device Studio (`nav-device`): Knob-first physical order (`knob` default), dynamic
+    //    `layer-switch-hint`, Live HTTP Hook dynamic key previews, 100% safe virtual preview,
+    //    and explicit opt-in Inspector real trigger.
     await driver.click("nav-device");
     await driver.waitVisible("device-studio-view");
     await driver.waitVisible("vibe-key-deck");
+    await driver.waitVisible("knob-double-press-select");
+    await driver.waitVisible("layer-switch-hint");
+    const layerSwitchHint = await driver.innerText("layer-switch-hint");
+    assert.match(
+      layerSwitchHint,
+      /长按旋钮切模式/,
+      `expected layer-switch-hint to show 长按旋钮切模式, got: ${layerSwitchHint}`
+    );
     if (screenshotDir) {
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "device-studio-dark.png"));
@@ -900,17 +909,30 @@ async function main() {
     );
 
     // Select Key 2, wait for inspector to bind smart_confirm, mutate via MacSelect,
-    // also verify Key 2 Double-Press (`key-double-select`) + live trigger strip (`studio-last-event`),
+    // also verify unified 按一次/按两次/长按 copy, Key 2 Double-Press (`key-double-select`)
+    // rendering `deck-key-2-double` on left AU05 callout + live trigger strip (`studio-last-event`),
     // then reset layer!
     await driver.click("deck-key-2");
     await driver.waitVisible("studio-last-event");
     await driver.waitVisible("key-double-select");
+    const studioViewText = await driver.innerText("device-studio-view");
+    assert.ok(
+      studioViewText.includes("按一次") && studioViewText.includes("按两次") && studioViewText.includes("长按"),
+      "Key 2 inspector must display unified 按一次 / 按两次 / 长按 labels"
+    );
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
     await driver.selectMacOption("key-double-select", "new_chat");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "new_chat"'
+    );
+    await driver.waitVisible("deck-key-2-double");
+    const key2DoubleCallout = await driver.innerText("deck-key-2-double");
+    assert.match(
+      key2DoubleCallout,
+      /按两次/,
+      `expected deck-key-2-double callout to display 按两次, got: ${key2DoubleCallout}`
     );
     assert.equal(
       (await getBackendState()).layers?.[0]?.keys?.[1]?.double,
@@ -920,6 +942,7 @@ async function main() {
     if (screenshotDir) {
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "device-studio-k2-dark.png"));
+      await driver.screenshot(path.join(screenshotDir, "studio-k2-double-dark.png"));
     }
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="keymap-short-select"]\')?.getAttribute("data-value") === "smart_confirm"'
@@ -1209,6 +1232,11 @@ async function main() {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "home-light.png"));
+      await driver.click("nav-device");
+      await driver.waitVisible("device-studio-view");
+      await driver.waitVisible("knob-double-press-select");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "studio-knob-light.png"));
     }
 
     // Min viewport (780x550)

@@ -78,9 +78,14 @@ func (s *StudioService) registerManagerSubscriptions() []func() {
 		}
 	}))
 
-	// Step 3: 订阅目标状态与活动日志变化以触发合流广播。
+	// Step 3: 订阅目标状态与活动日志变化，硬件切层成功时同步推送 HUD 轻提示。
 	unsubs = append(unsubs, s.targetMgr.Subscribe(func() { s.requestBroadcast() }))
-	unsubs = append(unsubs, s.actionEngine.Subscribe(func(engine.ActivityEntry) { s.requestBroadcast() }))
+	unsubs = append(unsubs, s.actionEngine.Subscribe(func(entry engine.ActivityEntry) {
+		if entry.OK && (entry.ActionID == targets.ActionNextLayer || entry.ActionID == targets.ActionPrevLayer) {
+			s.notifyLayerSwitchHUD(entry.LayerIndex)
+		}
+		s.requestBroadcast()
+	}))
 	return unsubs
 }
 

@@ -109,7 +109,7 @@ const smartFlowPreviews = computed(() => {
                     slot.mode === "push_to_talk"
                       ? "豆包语音输入"
                       : `长按 · ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`
-                  }}
+                  }}<template v-if="slot.mode !== 'push_to_talk' && slot.double && slot.double !== 'none'"> · 按两次 {{ ACTION_BY_ID[slot.double]?.shortLabel ?? slot.double }}</template>
                 </div>
               </div>
 
@@ -124,7 +124,7 @@ const smartFlowPreviews = computed(() => {
                   {{ ACTION_BY_ID[layer.knob.press]?.shortLabel ?? layer.knob.press }}
                 </div>
                 <div class="truncate text-[10.5px] text-[var(--p-text-2)]">
-                  {{ ACTION_BY_ID[layer.knob.ccw]?.shortLabel }} / {{ ACTION_BY_ID[layer.knob.cw]?.shortLabel }}<template v-if="layer.knob.doublePress && layer.knob.doublePress !== 'none'"> · 双击 {{ ACTION_BY_ID[layer.knob.doublePress]?.shortLabel }}</template>
+                  {{ ACTION_BY_ID[layer.knob.ccw]?.shortLabel }} / {{ ACTION_BY_ID[layer.knob.cw]?.shortLabel }}<template v-if="layer.knob.doublePress && layer.knob.doublePress !== 'none'"> · 按两次 {{ ACTION_BY_ID[layer.knob.doublePress]?.shortLabel }}</template>
                 </div>
               </div>
             </div>

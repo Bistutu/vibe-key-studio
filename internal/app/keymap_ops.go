@@ -102,11 +102,44 @@ func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
 	s.markDirtyAndBroadcast()
 
 	// Step 2: 广播完成后向隐藏在后台的桌面用户推送切层轻提示。
-	layers := s.actionEngine.Layers()
-	if layerIndex >= 0 && layerIndex < len(layers) {
-		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已切换到 Layer %d · %s", layerIndex+1, layers[layerIndex].Name))
-	}
+	s.notifyLayerSwitchHUD(layerIndex)
 	return s.GetSnapshot(), nil
+}
+
+// notifyLayerSwitchHUD 在硬件切层或界面切层后发送清晰的模式切换 HUD 通知（如“模式已切换：切换 (2/3)”）。
+func (s *StudioService) notifyLayerSwitchHUD(layerIndex int) {
+	// Step 1: 校验索引并解析简洁的模式展示名称后触发 HUD 回调。
+	layers := s.actionEngine.Layers()
+	if layerIndex < 0 || layerIndex >= len(layers) {
+		return
+	}
+	name := shortLayerDisplayName(layers[layerIndex], layerIndex)
+	s.notifyHUD("Vibe Key Studio", fmt.Sprintf("模式已切换：%s (%d/%d)", name, layerIndex+1, len(layers)))
+}
+
+// shortLayerDisplayName 将默认模式层映射为与界面一致的简短中文名，保留用户自定义名称。
+func shortLayerDisplayName(layer config.LayerConfig, idx int) string {
+	// Step 1: 去除旧版 Layer 前缀并匹配内置模式简名。
+	raw := strings.TrimSpace(layer.Name)
+	raw = strings.TrimPrefix(raw, fmt.Sprintf("Layer %d: ", idx+1))
+	switch strings.ToLower(strings.TrimSpace(layer.ID)) {
+	case "active-agent":
+		if raw == "" || raw == "活跃 Agent" || raw == "助手" {
+			return "助手"
+		}
+	case "app-switcher":
+		if raw == "" || raw == "应用与会话切换" || raw == "切换" {
+			return "切换"
+		}
+	case "workspace":
+		if raw == "" || raw == "工作区效率" || raw == "工作区" {
+			return "工作区"
+		}
+	}
+	if raw == "" {
+		return fmt.Sprintf("模式 %d", idx+1)
+	}
+	return raw
 }
 
 // ResetLayer 将指定功能层恢复为出厂默认按键与旋钮映射并落盘。
