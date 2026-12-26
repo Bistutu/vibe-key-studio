@@ -1114,6 +1114,15 @@ async function main() {
     await driver.waitHiddenOrDetached("guide-reinstall-stepper");
     await driver.click("run-selfcheck-btn");
     await driver.waitVisible("selfcheck-report");
+    const selfCheckText = await driver.innerText("selfcheck-report");
+    assert.ok(
+      !selfCheckText.includes("µs") &&
+        !selfCheckText.includes("com.bytedance") &&
+        !selfCheckText.includes("127.0.0.1") &&
+        !selfCheckText.includes("辅助功能权限") &&
+        !selfCheckText.includes("输入监控权限"),
+      `Settings > Permissions selfcheck-report must show clean human-readable rows without µs/raw IDs/duplicate permissions, got: ${selfCheckText}`
+    );
 
     await driver.click("settings-tab-general");
     await driver.setChecked("settings-reduced-motion-switch", true);
@@ -1308,6 +1317,20 @@ async function main() {
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "recipes-light.png"));
     }
+
+    // Help popover (`?`) & QuickStart modal verification (runs in CI & local E2E).
+    await driver.click("nav-home");
+    await driver.waitVisible("home-view");
+    await driver.click("open-selfcheck-btn");
+    await driver.waitVisible("help-menu-popover");
+    if (screenshotDir) {
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "help-popover-light.png"));
+    }
+    await driver.click("help-quickstart-btn");
+    await driver.waitVisible("quickstart-modal");
+    await driver.click("quickstart-close-btn");
+    await driver.waitHiddenOrDetached("quickstart-modal");
 
     // Min viewport (780x550)
     await driver.setViewport(780, 550);

@@ -7,6 +7,7 @@ import {
   type HardwareSettings,
   type LEDMode,
   type PTTConfig,
+  type SelfCheckItem,
   type SelfCheckReport,
   type StudioState,
   type ThemeMode,
@@ -262,6 +263,93 @@ const brightnessTrackBg = computed(
   () =>
     `linear-gradient(to right, var(--p-accent) 0%, var(--p-accent) ${hwForm.ledBrightness}%, var(--p-field-hover) ${hwForm.ledBrightness}%, var(--p-field-hover) 100%)`
 );
+
+interface CleanCheckRow {
+  id: string;
+  label: string;
+  statusText: string;
+  pillClass: string;
+}
+
+// 将单条自检原始项格式化为去术语、面向用户的中文状态行
+function formatCleanCheckRow(item: SelfCheckItem): CleanCheckRow | null {
+  // Step 1: 过滤已在上方「系统权限」卡片展示的重复权限项
+  if (item.id === "accessibility" || item.id === "input_monitoring") return null;
+
+  // Step 2: 按检查项 ID 映射人类可读名称与简洁状态胶囊
+  if (item.id === "au05_device") {
+    const d = props.state.device;
+    if (d.connected && d.transportMode === "virtual") {
+      return { id: item.id, label: "AU05 硬件", statusText: "模拟模式", pillClass: "status-pill-done" };
+    }
+    if (d.connected && d.bodyOnline) {
+      return { id: item.id, label: "AU05 硬件", statusText: "已连接", pillClass: "status-pill-done" };
+    }
+    if (d.connected && !d.bodyOnline) {
+      return { id: item.id, label: "AU05 硬件", statusText: "休眠中", pillClass: "status-pill-todo" };
+    }
+    return { id: item.id, label: "AU05 硬件", statusText: "未连接", pillClass: "status-pill-waiting" };
+  }
+
+  if (item.id === "doubao_ime") {
+    const ok = item.status === "pass";
+    return {
+      id: item.id,
+      label: "豆包语音输入法",
+      statusText: ok ? "已就绪" : "未安装",
+      pillClass: ok ? "status-pill-done" : "status-pill-waiting",
+    };
+  }
+
+  if (item.id === "ai_targets") {
+    const ok = item.status === "pass";
+    return {
+      id: item.id,
+      label: "AI 应用",
+      statusText: ok ? "运行中" : "未运行",
+      pillClass: ok ? "status-pill-done" : "status-pill-todo",
+    };
+  }
+
+  if (item.id === "hook_server") {
+    const ok = item.status === "pass";
+    return {
+      id: item.id,
+      label: "状态同步",
+      statusText: ok ? "运行中" : "未启动",
+      pillClass: ok ? "status-pill-done" : "status-pill-waiting",
+    };
+  }
+
+  return {
+    id: item.id,
+    label: item.label,
+    statusText: item.status === "pass" ? "正常" : item.status === "warn" ? "待检查" : "异常",
+    pillClass:
+      item.status === "pass"
+        ? "status-pill-done"
+        : item.status === "warn"
+          ? "status-pill-waiting"
+          : "status-pill-blocked",
+  };
+}
+
+const cleanCheckOrder = ["au05_device", "doubao_ime", "ai_targets", "hook_server"];
+
+const cleanSelfCheckRows = computed<CleanCheckRow[]>(() => {
+  const report = props.selfCheckReport;
+  if (!report) return [];
+  const rows: CleanCheckRow[] = [];
+  for (const item of report.items) {
+    const formatted = formatCleanCheckRow(item);
+    if (formatted) rows.push(formatted);
+  }
+  return rows.sort((a, b) => {
+    const ia = cleanCheckOrder.indexOf(a.id);
+    const ib = cleanCheckOrder.indexOf(b.id);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+});
 
 /* ---- Integrations / Status Simulator / Copy Morph ---- */
 const simTargetId = ref(props.state.activeTargetId || "antigravity");
@@ -926,12 +1014,12 @@ onUnmounted(() => {
         </section>
 
         <section>
-          <div class="meso-section-title">系统自检</div>
+          <div class="meso-section-title">连接检测</div>
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">
-                <div class="meso-row-title">运行系统自检</div>
-                <div class="meso-row-sub">核验权限、语音与硬件链路</div>
+                <div class="meso-row-title">检测硬件与语音链路</div>
+                <div class="meso-row-sub">检查 AU05、语音输入与 AI 应用状态</div>
               </div>
               <button
                 type="button"
@@ -940,41 +1028,23 @@ onUnmounted(() => {
                 class="ui-btn-secondary shrink-0"
                 @click="emit('runSelfCheck')"
               >
-                {{ runningSelfCheck ? "检测中..." : "立即自检" }}
+                {{ runningSelfCheck ? "检测中..." : "立即检测" }}
               </button>
             </div>
 
             <div
-              v-if="selfCheckReport"
+              v-if="selfCheckReport && cleanSelfCheckRows.length > 0"
               data-testid="selfcheck-report"
               style="border-top: 1px solid var(--p-line-subtle);"
             >
-              <div class="meso-row-compact">
-                <div class="text-[13px] text-[var(--p-text-2)]">前景 / 进程探测延迟</div>
-                <div class="font-mono text-[12.5px] text-[var(--p-text)] tabular-nums">
-                  {{ selfCheckReport.frontmostLatencyUs }} µs / {{ selfCheckReport.runningLatencyUs }} µs
-                </div>
-              </div>
               <div
-                v-for="item in selfCheckReport.items"
-                :key="item.id"
+                v-for="row in cleanSelfCheckRows"
+                :key="row.id"
                 class="meso-row-compact"
               >
-                <div class="min-w-0">
-                  <div class="text-[13.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
-                  <div class="text-[12px] text-[var(--p-text-2)]">{{ item.detail }}</div>
-                </div>
-                <span
-                  class="status-pill shrink-0"
-                  :class="
-                    item.status === 'pass'
-                      ? 'status-pill-done'
-                      : item.status === 'warn'
-                        ? 'status-pill-waiting'
-                        : 'status-pill-blocked'
-                  "
-                >
-                  {{ item.status === "pass" ? "正常" : item.status === "warn" ? "提醒" : "异常" }}
+                <span class="meso-row-title">{{ row.label }}</span>
+                <span class="status-pill shrink-0" :class="row.pillClass">
+                  {{ row.statusText }}
                 </span>
               </div>
             </div>

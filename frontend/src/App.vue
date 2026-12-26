@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import AppProfileView from "./components/AppProfileView.vue";
 import AppsView from "./components/AppsView.vue";
 import CustomProfileModal from "./components/CustomProfileModal.vue";
@@ -51,9 +51,21 @@ const savingProfile = ref(false);
 const profileModalError = ref("");
 
 const permissionGuideOpen = ref(false);
+const helpMenuOpen = ref(false);
+const quickstartOpen = ref(false);
+const helpBtnRef = ref<HTMLButtonElement | null>(null);
+const helpMenuRef = ref<HTMLDivElement | null>(null);
+const helpMenuStyle = ref<Record<string, string>>({});
 const selfCheckReport = ref<SelfCheckReport | null>(null);
 const runningSelfCheck = ref(false);
 const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
+
+const quickstartRows: { gesture: string; desc: string }[] = [
+  { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+  { gesture: "按两次旋钮", desc: "切换下一个会话" },
+  { gesture: "长按旋钮", desc: "切换 助手 / 切换 / 工作区" },
+  { gesture: "按住 K1", desc: "豆包语音按住说话" },
+];
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
@@ -282,11 +294,17 @@ onMounted(() => {
   unsubscribe = bridge.onStateUpdated((next) => commitState(next));
   mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
   mediaQuery?.addEventListener("change", onSystemThemeChange);
+  document.addEventListener("keydown", onHelpDocumentKeydown, true);
+  document.addEventListener("pointerdown", onHelpDocumentPointerDown, true);
+  window.addEventListener("resize", onHelpWindowResize);
 });
 
 onUnmounted(() => {
   unsubscribe?.();
   mediaQuery?.removeEventListener("change", onSystemThemeChange);
+  document.removeEventListener("keydown", onHelpDocumentKeydown, true);
+  document.removeEventListener("pointerdown", onHelpDocumentPointerDown, true);
+  window.removeEventListener("resize", onHelpWindowResize);
   if (toastTimer) clearTimeout(toastTimer);
 });
 
@@ -452,10 +470,96 @@ async function onExportConfig() {
   }
 }
 
-// 快捷进入权限设置页并立即执行系统自检
-function openQuickSelfCheck() {
-  navigateTo({ kind: "settings", section: "permissions" });
-  onRunSelfCheck();
+// 计算左下角帮助浮层菜单位于「?」按钮上方的固定坐标
+function updateHelpMenuPosition() {
+  // Step 1: 读取触发按钮位置并限定浮层宽度与左右边距
+  const btn = helpBtnRef.value;
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  const width = 180;
+  const left = Math.max(8, Math.min(Math.round(rect.right - width), window.innerWidth - width - 8));
+  const bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 6));
+
+  // Step 2: 写入固定定位样式使菜单紧贴按钮正上方展开
+  helpMenuStyle.value = {
+    position: "fixed",
+    left: `${left}px`,
+    bottom: `${bottom}px`,
+    width: `${width}px`,
+  };
+}
+
+// 关闭帮助浮层菜单并按需将焦点交回触发按钮
+function closeHelpMenu(restoreFocus = false) {
+  if (!helpMenuOpen.value) return;
+  helpMenuOpen.value = false;
+  if (restoreFocus) {
+    helpBtnRef.value?.focus();
+  }
+}
+
+// 切换左下角帮助浮层菜单的展开与收起状态
+async function toggleHelpMenu() {
+  // Step 1: 已展开时直接收起
+  if (helpMenuOpen.value) {
+    closeHelpMenu(false);
+    return;
+  }
+
+  // Step 2: 展开并在下一帧二次校准浮层位置
+  updateHelpMenuPosition();
+  helpMenuOpen.value = true;
+  await nextTick();
+  updateHelpMenuPosition();
+}
+
+// 从帮助菜单打开极简快速上手弹窗
+function openQuickstartModal() {
+  closeHelpMenu(false);
+  quickstartOpen.value = true;
+}
+
+// 从帮助菜单直接打开系统权限引导弹窗
+function openHelpPermissionGuide() {
+  closeHelpMenu(false);
+  permissionGuideOpen.value = true;
+}
+
+// 从帮助菜单跳转到「设置 › 关于」页面
+function openHelpAbout() {
+  closeHelpMenu(false);
+  navigateTo({ kind: "settings", section: "about" });
+}
+
+// 捕获阶段拦截 Escape 键以关闭帮助浮层或快速上手弹窗
+function onHelpDocumentKeydown(ev: KeyboardEvent) {
+  // Step 1: 优先关闭帮助浮层，其次关闭快速上手弹窗
+  if (ev.key !== "Escape") return;
+  if (helpMenuOpen.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeHelpMenu(true);
+    return;
+  }
+  if (quickstartOpen.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    quickstartOpen.value = false;
+  }
+}
+
+// 点击帮助按钮与浮层菜单外部时自动收起帮助浮层
+function onHelpDocumentPointerDown(ev: PointerEvent) {
+  if (!helpMenuOpen.value) return;
+  const target = ev.target as Node | null;
+  if (!target) return;
+  if (helpBtnRef.value?.contains(target) || helpMenuRef.value?.contains(target)) return;
+  closeHelpMenu(false);
+}
+
+// 窗口尺寸变化时自动关闭帮助浮层
+function onHelpWindowResize() {
+  closeHelpMenu(false);
 }
 </script>
 
@@ -749,18 +853,22 @@ function openQuickSelfCheck() {
               </svg>
               <span
                 v-if="state && !state.permissions.accessibility"
-                class="pointer-events-none absolute top-1 right-1 flex"
+                class="pointer-events-none absolute top-0.5 right-0.5 flex"
+                style="transform: scale(0.85);"
               >
                 <span class="amber-beacon" aria-hidden="true" />
               </span>
             </button>
             <button
+              ref="helpBtnRef"
               type="button"
               data-testid="open-selfcheck-btn"
-              title="权限与系统自检"
-              aria-label="打开系统自检"
+              title="帮助"
+              aria-label="帮助"
+              aria-haspopup="menu"
+              :aria-expanded="helpMenuOpen"
               class="meso-icon-btn"
-              @click="openQuickSelfCheck"
+              @click.stop="toggleHelpMenu"
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.25" />
@@ -1052,6 +1160,135 @@ function openQuickSelfCheck() {
       @close="customModalOpen = false"
       @save="onSaveCustomProfile"
     />
+
+    <!-- Bottom-Left Concentric Meso Help Popover (10px = 6px + 4px) -->
+    <Teleport to="body">
+      <Transition name="popover-fade">
+        <div
+          v-if="helpMenuOpen"
+          ref="helpMenuRef"
+          role="menu"
+          aria-label="帮助"
+          data-side="top"
+          data-testid="help-menu-popover"
+          class="meso-popover-menu"
+          :style="helpMenuStyle"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="help-quickstart-btn"
+            class="meso-popover-item"
+            @click="openQuickstartModal"
+          >
+            <span>快速上手</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="help-permissions-btn"
+            class="meso-popover-item"
+            @click="openHelpPermissionGuide"
+          >
+            <span>权限引导</span>
+            <span
+              v-if="state && !state.permissions.accessibility"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              style="background: var(--p-gold);"
+            />
+          </button>
+
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
+
+          <a
+            href="https://github.com/Bistutu/vibe-key-studio"
+            target="_blank"
+            rel="noopener noreferrer"
+            role="menuitem"
+            data-testid="help-github-link"
+            class="meso-popover-item"
+            @click="closeHelpMenu(false)"
+          >
+            <span>GitHub 仓库</span>
+            <svg width="11" height="11" viewBox="0 0 14 14" fill="none" class="shrink-0 opacity-60" aria-hidden="true">
+              <path
+                d="M5 3h6v6M11 3L4 10"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </a>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="help-about-btn"
+            class="meso-popover-item"
+            @click="openHelpAbout"
+          >
+            <span>关于 Vibe Key Studio</span>
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- Minimalist 380px Quickstart Gestures Modal -->
+    <Teleport to="body">
+      <Transition name="modal-fade">
+        <div
+          v-if="quickstartOpen"
+          class="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style="background: var(--p-scrim);"
+          data-testid="quickstart-modal"
+          @click.self="quickstartOpen = false"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quickstart-modal-title"
+            class="modal-panel w-full max-w-[380px] rounded-[14px] bg-[var(--p-elevated)] p-5"
+            style="box-shadow: var(--p-dialog-shadow);"
+          >
+            <div class="mb-4">
+              <h3
+                id="quickstart-modal-title"
+                class="text-[16px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
+              >
+                快速上手
+              </h3>
+              <p class="mt-1 text-[12.5px] text-[var(--p-text-2)]">
+                AU05 默认核心手势
+              </p>
+            </div>
+
+            <div class="meso-group">
+              <div
+                v-for="row in quickstartRows"
+                :key="row.gesture"
+                class="meso-row-compact"
+              >
+                <span class="meso-row-title">{{ row.gesture }}</span>
+                <span class="text-[13px] text-[var(--p-text-2)]">{{ row.desc }}</span>
+              </div>
+            </div>
+
+            <div class="mt-4 flex justify-end">
+              <button
+                type="button"
+                data-testid="quickstart-close-btn"
+                class="ui-btn-primary"
+                @click="quickstartOpen = false"
+              >
+                知道了
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- Bottom-Right Quiet Native Toast (Clickable when action is attached) -->
     <Transition name="toast-pop">

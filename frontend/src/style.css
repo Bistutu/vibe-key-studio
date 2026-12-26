@@ -794,6 +794,49 @@ body {
 .status-dot-blocked { background: var(--p-red); }
 .status-dot-todo { background: var(--p-text-3); }
 
+/* Concentric Floating Popover Menu (10px outer = 6px inner + 4px padding) */
+.meso-popover-menu {
+  z-index: 80;
+  background: var(--p-elevated);
+  border-radius: 10px;
+  box-shadow: var(--p-menu-shadow);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform-origin: bottom left;
+}
+
+.meso-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--p-text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.meso-popover-item:hover {
+  background: var(--p-hover);
+}
+
+.meso-popover-item:active {
+  transform: scale(0.985);
+}
+
 /* macOS Range Slider (Apple Blue Filled Track) */
 .ui-range {
   -webkit-appearance: none;
