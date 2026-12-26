@@ -902,6 +902,7 @@ function openQuickSelfCheck() {
             :state="state"
             :active-target="activeTarget"
             @open-device="navigateTo({ kind: 'device' })"
+            @open-apps="navigateTo({ kind: 'apps' })"
             @open-stats="navigateTo({ kind: 'stats' })"
             @select-auto-mode="runMutation(() => bridge.setRoutingMode('auto_follow'))"
             @select-locked-target="runMutation(() => bridge.setLockedTarget($event))"
