@@ -34,7 +34,6 @@ const humanActivities = computed(() =>
           <div class="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums">
             {{ usageStats.todayTaps }}
           </div>
-          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">今天到目前为止</div>
         </div>
 
         <div class="meso-bento px-4 py-3.5">
@@ -45,7 +44,7 @@ const humanActivities = computed(() =>
           >
             {{ usageStats.todayVoice }}
           </div>
-          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">豆包按住说话与听写</div>
+          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">按住说话</div>
         </div>
 
         <div class="meso-bento px-4 py-3.5">
@@ -56,7 +55,7 @@ const humanActivities = computed(() =>
           >
             {{ usageStats.totalActions }}
           </div>
-          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">持久累计统计（不受活动条数上限影响）</div>
+          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">持久累计</div>
         </div>
       </div>
 
@@ -164,9 +163,6 @@ const humanActivities = computed(() =>
           class="meso-group flex flex-col items-center justify-center px-4 py-10 text-center"
         >
           <div class="text-[12.5px] font-medium text-[var(--p-text-2)]">暂无触发记录</div>
-          <div class="mt-1 text-[11.5px] text-[var(--p-text-3)]">
-            按下 AU05 实体按键或通过“实机测试”触发后，将自动记录于此
-          </div>
         </div>
       </section>
     </div>

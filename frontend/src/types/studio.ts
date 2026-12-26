@@ -325,40 +325,46 @@ export const ACTION_BY_ID: Record<ActionID, ActionCatalogItem> = Object.fromEntr
 
 export const STATUS_META: Record<
   AgentStatus,
-  { label: string; dotClass: string; badgeClass: string; glowColor: string }
+  { label: string; shortLabel: string; dotClass: string; badgeClass: string; glowColor: string }
 > = {
   running: {
     label: "运行中",
+    shortLabel: "运行中",
     dotClass: "status-dot-doing",
     badgeClass: "status-pill status-pill-doing",
     glowColor: "#1a7cff",
   },
   waiting_approval: {
     label: "等待审批",
+    shortLabel: "等待确认",
     dotClass: "status-dot-waiting",
     badgeClass: "status-pill status-pill-waiting",
     glowColor: "#d99a1e",
   },
   done: {
     label: "已完成",
+    shortLabel: "已完成",
     dotClass: "status-dot-done",
     badgeClass: "status-pill status-pill-done",
     glowColor: "#1f9d46",
   },
   idle: {
     label: "空闲待命",
+    shortLabel: "空闲",
     dotClass: "status-dot-todo",
     badgeClass: "status-pill status-pill-todo",
     glowColor: "#9e9e9e",
   },
   error: {
     label: "运行异常",
+    shortLabel: "异常",
     dotClass: "status-dot-blocked",
     badgeClass: "status-pill status-pill-blocked",
     glowColor: "#e5484d",
   },
   offline: {
     label: "未运行",
+    shortLabel: "未运行",
     dotClass: "status-dot-todo opacity-60",
     badgeClass: "status-pill status-pill-todo",
     glowColor: "#9e9e9e",

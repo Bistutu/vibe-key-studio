@@ -291,9 +291,7 @@ function onToggleHook(enabled: boolean) {
           <div class="meso-row">
             <div class="min-w-0">
               <div class="meso-row-title">在 {{ target.name }} 中生效</div>
-              <div class="meso-row-sub">
-                开启后 AU05 可自动跟随并控制此应用；关闭后自动忽略此应用
-              </div>
+              <div class="meso-row-sub">允许 AU05 控制此应用</div>
             </div>
             <MacSwitch
               test-id="app-enabled-switch"
@@ -307,11 +305,7 @@ function onToggleHook(enabled: boolean) {
             <div class="min-w-0">
               <div class="meso-row-title">锁定 AU05 到 {{ target.name }}</div>
               <div class="meso-row-sub">
-                {{
-                  isEnabled
-                    ? "开启后硬件按键将始终发送到此应用，关闭则自动跟随当前最前方 AI 应用"
-                    : "请先开启上方「生效」开关后再锁定此应用"
-                }}
+                {{ isEnabled ? "始终发送到此应用" : "需先开启生效" }}
               </div>
             </div>
             <MacSwitch
@@ -352,7 +346,7 @@ function onToggleHook(enabled: boolean) {
         <div class="mb-2 flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <div class="meso-section-title mb-0">动作快捷键</div>
-            <span class="text-[11px] text-[var(--p-text-3)]">点击快捷键即可录制自定义组合键</span>
+            <span class="text-[11px] text-[var(--p-text-3)]">点击录制</span>
           </div>
           <button
             v-if="hasAnyOverride"
@@ -361,7 +355,7 @@ function onToggleHook(enabled: boolean) {
             class="ui-btn-ghost"
             @click="emit('resetShortcuts', target.id)"
           >
-            恢复默认键位
+            恢复默认
           </button>
         </div>
 

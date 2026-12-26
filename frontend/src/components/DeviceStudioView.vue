@@ -2,7 +2,6 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import {
   formatHumanActivity,
-  formatTriggerKeys,
   formatVirtualPreview,
   resolveLayerPreviews,
 } from "../lib/studioHelpers";
@@ -664,7 +663,7 @@ const activeSlotLegend = computed(() => {
                 <span class="truncate">{{ previewHint }}</span>
               </div>
               <span v-else key="idle" class="text-[10.5px] text-[var(--p-text-3)]">
-                点击或滚轮预览 · 不触发真实输入
+                仅预览
               </span>
             </Transition>
           </div>
@@ -741,10 +740,7 @@ const activeSlotLegend = computed(() => {
           <div v-if="selectedKeySlot && selectedKeyIndex !== null" :key="`key-${selectedKeyIndex}`" class="space-y-3.5">
             <div class="meso-group">
               <div class="meso-row-compact flex-wrap">
-                <div class="min-w-0">
-                  <div class="meso-row-title">触发方式</div>
-                  <div class="meso-row-sub">标准短按/长按或按住说话</div>
-                </div>
+                <div class="meso-row-title">触发方式</div>
                 <div
                   class="seg-track h-[28px] w-[156px] shrink-0"
                   style="--seg-count: 2;"
@@ -775,10 +771,7 @@ const activeSlotLegend = computed(() => {
               <!-- PTT Mode Rows -->
               <template v-if="isSelectedPTT">
                 <div class="meso-row-compact" data-testid="ptt-config-card">
-                  <div>
-                    <div class="meso-row-title">豆包语音热键</div>
-                    <div class="meso-row-sub">当前按键：{{ formatTriggerKeys(state.ptt.triggerKeys) }}</div>
-                  </div>
+                  <div class="meso-row-title">豆包语音热键</div>
                   <MacSelect
                     test-id="ptt-trigger-select"
                     aria-label="豆包语音热键"
@@ -810,10 +803,7 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">说话前自动聚焦输入框</div>
-                    <div class="meso-row-sub">自动唤醒目标 AI 对话输入区</div>
-                  </div>
+                  <div class="meso-row-title">说话前自动聚焦输入框</div>
                   <MacSwitch
                     test-id="ptt-auto-focus-toggle"
                     aria-label="说话前自动聚焦输入框"
@@ -823,10 +813,7 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">松开自动回车发送</div>
-                    <div class="meso-row-sub">上屏完成后延时自动提交消息</div>
-                  </div>
+                  <div class="meso-row-title">松开自动回车发送</div>
                   <MacSwitch
                     test-id="ptt-auto-send-toggle"
                     aria-label="松开自动回车发送"
@@ -836,10 +823,7 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">自动切到豆包输入法</div>
-                    <div class="meso-row-sub">按住时临时切换系统输入源</div>
-                  </div>
+                  <div class="meso-row-title">自动切到豆包输入法</div>
                   <MacSwitch
                     test-id="ptt-switch-ime-toggle"
                     aria-label="自动切到豆包输入法"
@@ -903,7 +887,7 @@ const activeSlotLegend = computed(() => {
                 <div class="min-w-0">
                   <div class="meso-row-title">实机触发测试</div>
                   <div class="meso-row-sub">
-                    向 {{ activeTarget?.name ?? "当前目标" }} 发送真实指令
+                    目标 · {{ activeTarget?.name ?? "当前目标" }}
                   </div>
                 </div>
 
@@ -1020,7 +1004,7 @@ const activeSlotLegend = computed(() => {
               <div class="meso-row-compact flex-wrap">
                 <div class="min-w-0">
                   <div class="meso-row-title">实机触发测试</div>
-                  <div class="meso-row-sub">在 {{ activeTarget?.name ?? "当前目标" }} 验证旋钮动作</div>
+                  <div class="meso-row-sub">目标 · {{ activeTarget?.name ?? "当前目标" }}</div>
                 </div>
                 <div class="flex shrink-0 items-center gap-1.5">
                   <button

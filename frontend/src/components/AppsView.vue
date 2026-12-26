@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { formatCleanStatusDetail } from "../lib/studioHelpers";
-import { getStatusMeta, type StudioState, type TargetSummary } from "../types/studio";
+import { getStatusMeta, type StudioState } from "../types/studio";
 import MacSwitch from "./ui/MacSwitch.vue";
 
 const props = defineProps<{
@@ -55,28 +54,6 @@ const filteredTargets = computed(() => {
 const enabledCount = computed(
   () => props.state.targets.filter((t) => t.enabled !== false).length
 );
-
-// 生成应用列表中每行展示的简洁中文副标题（优先 Hook 同步与自定义快捷键计数）
-function subtitleFor(target: TargetSummary): string {
-  // Step 1: 收集 Hook 同步状态与自定义快捷键数量标签
-  const parts: string[] = [];
-  if (hookByTargetId.value.get(target.id)) {
-    parts.push("Hook 已同步");
-  }
-  const overrides = target.overriddenActions?.length ?? 0;
-  if (overrides > 0) {
-    parts.push(`已自定义 ${overrides} 项快捷键`);
-  }
-  if (parts.length > 0) {
-    return parts.join(" · ");
-  }
-
-  // Step 2: 无扩展标签时回退为清洗后的运行状态或 Bundle ID
-  return formatCleanStatusDetail(target, {
-    runningFallback: target.bundleIds[0] || "当前正在运行",
-    offlineFallback: target.bundleIds[0] || "未检测到运行实例",
-  });
-}
 
 // 重置应用搜索框与筛选标签为默认状态
 function resetFilters() {
@@ -150,12 +127,9 @@ function resetFilters() {
         </button>
       </div>
 
-      <!-- Summary Row -->
-      <div class="flex items-center justify-between px-0.5 text-[11.5px] text-[var(--p-text-2)]">
-        <span>点击任意应用查看或录制快捷键，不会意外拉起外部窗口</span>
-        <span class="tabular-nums text-[var(--p-text-3)]">
-          已生效 {{ enabledCount }} / {{ state.targets.length }}
-        </span>
+      <!-- Quiet Count Caption -->
+      <div class="flex items-center justify-end px-0.5 text-[11px] text-[var(--p-text-3)] tabular-nums">
+        已启用 {{ enabledCount }} / {{ state.targets.length }}
       </div>
 
       <!-- Borderless Meso Grouped App Rows -->
@@ -166,7 +140,7 @@ function resetFilters() {
           :data-testid="`app-row-${target.id}`"
           role="button"
           tabindex="0"
-          class="meso-row cursor-pointer hover:bg-[var(--p-hover)]"
+          class="meso-row-compact cursor-pointer hover:bg-[var(--p-hover)]"
           :class="target.enabled === false ? 'opacity-60' : ''"
           @click="emit('openApp', target.id)"
           @keydown.enter.prevent="emit('openApp', target.id)"
@@ -180,33 +154,35 @@ function resetFilters() {
               {{ target.name.slice(0, 1).toUpperCase() }}
             </span>
 
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="truncate text-[13px] font-medium text-[var(--p-text)]">
-                  {{ target.name }}
-                </span>
-                <span :class="getStatusMeta(target.status).badgeClass">
-                  <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(target.status).dotClass" />
-                  {{ getStatusMeta(target.status).label }}
-                </span>
-                <span
-                  v-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
-                  class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                  style="background: var(--p-accent-soft); color: var(--p-accent);"
-                >
-                  已锁定
-                </span>
-                <span
-                  v-if="target.kind === 'custom'"
-                  class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                  style="background: var(--p-field); color: var(--p-text-2);"
-                >
-                  自定义
-                </span>
-              </div>
-              <div class="mt-0.5 truncate text-[11.5px] text-[var(--p-text-2)]">
-                {{ subtitleFor(target) }}
-              </div>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="truncate text-[13px] font-medium text-[var(--p-text)]">
+                {{ target.name }}
+              </span>
+              <span class="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--p-text-2)]">
+                <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(target.status).dotClass" />
+                <span>{{ getStatusMeta(target.status).shortLabel }}</span>
+              </span>
+              <span
+                v-if="hookByTargetId.get(target.id)"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                style="background: var(--p-green-soft); color: var(--p-green);"
+              >
+                Hook
+              </span>
+              <span
+                v-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                style="background: var(--p-accent-soft); color: var(--p-accent);"
+              >
+                已锁定
+              </span>
+              <span
+                v-if="target.kind === 'custom'"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                style="background: var(--p-field); color: var(--p-text-2);"
+              >
+                自定义
+              </span>
             </div>
           </div>
 

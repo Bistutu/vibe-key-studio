@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import {
-  formatCleanStatusDetail,
   formatCompactDeviceBadge,
   getTimeGreeting,
   resolveUsageStats,
@@ -44,17 +43,17 @@ const batteryLabel = computed(() => {
   const d = props.state.device;
   if (!d.connected) return "未连接";
   if (d.transportMode === "virtual") return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "模拟";
-  if (!d.bodyOnline) return "休眠中";
+  if (!d.bodyOnline) return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "休眠";
   return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "在线";
 });
 
 const batterySubtitle = computed(() => {
   const d = props.state.device;
-  if (!d.connected) return "等待接收器连接";
-  if (d.transportMode === "virtual") return batteryVoltageText.value ? `模拟 · ${batteryVoltageText.value}` : "虚拟模拟模式";
-  if (!d.bodyOnline) return "按任意键唤醒";
-  const base = d.charging ? "充电中" : "无线在线";
-  return batteryVoltageText.value ? `${base} · ${batteryVoltageText.value}` : base;
+  if (!d.connected) return "";
+  if (d.transportMode === "virtual") return batteryVoltageText.value || "模拟";
+  if (!d.bodyOnline) return "休眠中";
+  if (d.charging) return "充电中";
+  return batteryVoltageText.value || "在线";
 });
 
 const ringCircumference = 2 * Math.PI * 22;
@@ -64,21 +63,7 @@ const ringOffset = computed(() => {
 });
 
 const activeStatusMeta = computed(() => getStatusMeta(props.activeTarget?.status));
-const activeStatusSubtitle = computed(() => formatCleanStatusDetail(props.activeTarget));
 const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
-const isGlobalForeground = computed(() => isAutoFollow.value && !props.state.autoJumpOnKey);
-const activeInlineStatusLabel = computed(() => {
-  if (!isAutoFollow.value) {
-    return `已锁定 · ${activeStatusMeta.value.label}`;
-  }
-  if (
-    isGlobalForeground.value &&
-    (props.activeTarget?.status === "idle" || props.activeTarget?.status === "offline")
-  ) {
-    return "全局前景";
-  }
-  return activeStatusMeta.value.label;
-});
 const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device));
 </script>
 
@@ -178,7 +163,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           class="home-cta-pill ui-pressable mt-1.5 inline-flex h-[26px] items-center gap-1 rounded-full px-3 text-[11.5px] font-medium text-[var(--p-text)] cursor-pointer"
           @click="emit('openDevice')"
         >
-          <span>配置按键与旋钮</span>
+          <span>按键配置</span>
           <svg
             class="home-cta-chevron text-[var(--p-text-2)]"
             width="11"
@@ -212,25 +197,19 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
               {{ activeTarget.name.slice(0, 1).toUpperCase() }}
             </span>
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span
-                  data-testid="active-target-name"
-                  class="truncate text-[13px] font-semibold text-[var(--p-text)]"
-                >
-                  {{ activeTarget.name }}
-                </span>
-                <span data-testid="active-status-pill" :class="activeStatusMeta.badgeClass">
-                  <span class="h-1.5 w-1.5 rounded-full" :class="activeStatusMeta.dotClass" />
-                  {{ activeInlineStatusLabel }}
-                </span>
+              <div
+                data-testid="active-target-name"
+                class="truncate text-[13px] font-semibold leading-snug text-[var(--p-text)]"
+              >
+                {{ activeTarget.name }}
               </div>
-              <p class="mt-0.5 truncate text-[11.5px] text-[var(--p-text-2)]">
-                {{
-                  isGlobalForeground
-                    ? "按键在当前前台生效 · 旋钮切到 AI 应用"
-                    : activeStatusSubtitle
-                }}
-              </p>
+              <div
+                data-testid="active-status-pill"
+                class="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--p-text-2)]"
+              >
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="activeStatusMeta.dotClass" />
+                <span>{{ activeStatusMeta.shortLabel }}</span>
+              </div>
             </div>
           </button>
 
@@ -262,7 +241,6 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
                 >
                   {{ usageStats.todayTaps }}
                 </span>
-                <span class="text-[11px] text-[var(--p-text-3)]">今天到目前为止</span>
               </div>
             </div>
             <span
@@ -365,7 +343,12 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
             >
               {{ batteryLabel }}
             </div>
-            <div class="text-[10px] text-[var(--p-text-3)] tabular-nums">{{ batterySubtitle }}</div>
+            <div
+              v-if="batterySubtitle"
+              class="text-[10px] text-[var(--p-text-3)] tabular-nums"
+            >
+              {{ batterySubtitle }}
+            </div>
           </div>
         </button>
       </div>

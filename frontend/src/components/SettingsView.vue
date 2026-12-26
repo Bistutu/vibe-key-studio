@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import { formatDeviceStatusPill, formatTriggerKeys } from "../lib/studioHelpers";
+import { formatDeviceStatusPill } from "../lib/studioHelpers";
 import {
   getStatusMeta,
   type AgentStatus,
@@ -134,9 +134,9 @@ function saveCustomPttKey() {
 
 /* ---- Device Hardware Settings ---- */
 const transportOptions: { id: TransportMode; label: string; desc: string }[] = [
-  { id: "auto", label: "自动识别", desc: "优先连接实体 AU05 接收器，未插入时保持安全待机" },
-  { id: "hardware", label: "仅实体硬件", desc: "严格使用 2.4GHz USB 接收器通信" },
-  { id: "virtual", label: "虚拟模拟器", desc: "无硬件时用于调试键位映射与 Hook 状态流" },
+  { id: "auto", label: "自动识别", desc: "优先连接实体接收器" },
+  { id: "hardware", label: "仅实体硬件", desc: "仅使用 USB 接收器" },
+  { id: "virtual", label: "虚拟模拟器", desc: "无硬件模拟调试" },
 ];
 
 const standbyOptions: MacSelectOption[] = [
@@ -350,7 +350,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">关闭时隐藏程序坞图标</div>
-                <div class="meso-row-sub">关闭窗口后仅保留顶部菜单栏常驻，保持桌面清爽</div>
+                <div class="meso-row-sub">仅保留菜单栏常驻</div>
               </div>
               <MacSwitch
                 test-id="settings-hide-dock-switch"
@@ -363,7 +363,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">切层浮层提示</div>
-                <div class="meso-row-sub">切换按键层或锁定目标应用时在系统通知栏轻提示</div>
+                <div class="meso-row-sub">切层或锁定时轻提示</div>
               </div>
               <MacSwitch
                 test-id="settings-hud-switch"
@@ -376,7 +376,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">自动跟随前景 AI 应用</div>
-                <div class="meso-row-sub">根据当前最前方的 AI 应用自动切换 AU05 按键路由</div>
+                <div class="meso-row-sub">按当前前台自动切换</div>
               </div>
               <MacSwitch
                 test-id="settings-autofollow-switch"
@@ -389,9 +389,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">按键时自动跳转到目标 AI 应用</div>
-                <div class="meso-row-sub">
-                  关闭时为「全局前景模式」：语音与滚动直接在当前窗口生效，仅旋钮短按显式切到 AI 应用
-                </div>
+                <div class="meso-row-sub">关闭时在当前前台生效</div>
               </div>
               <MacSwitch
                 test-id="settings-auto-jump-switch"
@@ -407,10 +405,7 @@ onUnmounted(() => {
           <div class="meso-section-title">外观</div>
           <div class="meso-group">
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">模式</div>
-                <div class="meso-row-sub">选择浅色、深色或跟随系统外观</div>
-              </div>
+              <div class="meso-row-title">模式</div>
               <div
                 class="seg-track h-[28px] w-[168px] shrink-0"
                 style="--seg-count: 3;"
@@ -434,10 +429,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">窗口样式</div>
-                <div class="meso-row-sub">选择窗口背景的原生材质通透效果</div>
-              </div>
+              <div class="meso-row-title">窗口样式</div>
               <div
                 class="seg-track h-[28px] w-[168px] shrink-0"
                 style="--seg-count: 3;"
@@ -463,7 +455,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">减少动效</div>
-                <div class="meso-row-sub">停用过渡与脉冲动画，同步尊重系统“减弱动态效果”</div>
+                <div class="meso-row-sub">停用过渡与脉冲动画</div>
               </div>
               <MacSwitch
                 test-id="settings-reduced-motion-switch"
@@ -484,7 +476,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">启用按住说话</div>
-                <div class="meso-row-sub">按住 AU05 语音键持续录音，松开即自动结束并上屏</div>
+                <div class="meso-row-sub">按住录音，松开上屏</div>
               </div>
               <MacSwitch
                 test-id="settings-ptt-enabled"
@@ -495,10 +487,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">豆包语音触发热键</div>
-                <div class="meso-row-sub">当前热键：{{ formatTriggerKeys(state.ptt.triggerKeys) }}</div>
-              </div>
+              <div class="meso-row-title">豆包语音热键</div>
               <MacSelect
                 test-id="settings-ptt-trigger"
                 aria-label="豆包语音触发热键"
@@ -511,7 +500,7 @@ onUnmounted(() => {
             <div v-if="pttPreset === 'custom'" class="meso-row">
               <div>
                 <div class="meso-row-title">自定义热键</div>
-                <div class="meso-row-sub">多个键用 + 分隔，例如 right_opt</div>
+                <div class="meso-row-sub">如 right_opt</div>
               </div>
               <div class="flex items-center gap-1.5">
                 <input
@@ -524,10 +513,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">说话前自动聚焦输入框</div>
-                <div class="meso-row-sub">通过 3 层渐进焦点探测自动定位 AI 对话输入框</div>
-              </div>
+              <div class="meso-row-title">说话前自动聚焦输入框</div>
               <MacSwitch
                 test-id="settings-ptt-focus"
                 aria-label="说话前自动聚焦输入框"
@@ -537,10 +523,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">松开自动回车发送</div>
-                <div class="meso-row-sub">语音文字上屏后延迟自动提交到当前对话</div>
-              </div>
+              <div class="meso-row-title">松开自动回车发送</div>
               <MacSwitch
                 test-id="settings-ptt-autosend"
                 aria-label="松开自动回车发送"
@@ -552,7 +535,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">自动切换到豆包输入法</div>
-                <div class="meso-row-sub">输入源 ID：{{ state.ptt.inputSourceId || "自动匹配豆包" }}</div>
+                <div class="meso-row-sub">{{ state.ptt.inputSourceId || "自动匹配" }}</div>
               </div>
               <MacSwitch
                 test-id="settings-ptt-ime"
@@ -563,10 +546,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">单次最长录音保护</div>
-                <div class="meso-row-sub">防止意外卡键导致无限持续按住热键</div>
-              </div>
+              <div class="meso-row-title">单次最长录音保护</div>
               <MacSelect
                 aria-label="单次最长录音保护"
                 :model-value="state.ptt.maxHoldSec"
@@ -612,12 +592,12 @@ onUnmounted(() => {
 
             <div class="meso-row-compact">
               <div>
-                <div class="meso-row-title">WorkBuddy 离线按键防弹窗</div>
+                <div class="meso-row-title">防 WorkBuddy 弹窗</div>
                 <div class="meso-row-sub">
                   {{
                     state.device.interface2Seized
-                      ? "已接管 AU05 标准 HID 接口，唤醒时不再弹出 WorkBuddy"
-                      : "授予「输入监控」权限后可自动拦截离线快捷键弹窗"
+                      ? "已接管标准 HID 接口"
+                      : "需开启「输入监控」"
                   }}
                 </div>
               </div>
@@ -663,10 +643,7 @@ onUnmounted(() => {
           <div class="meso-section-title">手势与滚轮手感</div>
           <div class="meso-group" data-testid="settings-gesture-feel-card">
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">长按判定时长</div>
-                <div class="meso-row-sub">实时生效，调节按键与旋钮触发长按的按住时间</div>
-              </div>
+              <div class="meso-row-title">长按判定时长</div>
               <MacSelect
                 test-id="hw-long-press-select"
                 aria-label="长按判定时长"
@@ -679,7 +656,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">双击判定窗口</div>
-                <div class="meso-row-sub">仅对配置了双击动作的按键/旋钮生效，其余按键保持零延迟</div>
+                <div class="meso-row-sub">未设双击时单按零延迟</div>
               </div>
               <MacSelect
                 test-id="hw-double-press-select"
@@ -691,10 +668,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">旋钮滚动步长</div>
-                <div class="meso-row-sub">每次顺/逆时针旋转一格滚动的行数</div>
-              </div>
+              <div class="meso-row-title">旋钮滚动步长</div>
               <MacSelect
                 test-id="hw-scroll-step-select"
                 aria-label="旋钮滚动步长"
@@ -705,10 +679,7 @@ onUnmounted(() => {
             </div>
 
             <div class="meso-row">
-              <div>
-                <div class="meso-row-title">反向滚动方向</div>
-                <div class="meso-row-sub">反转旋钮顺时针 / 逆时针的上下滚动方向</div>
-              </div>
+              <div class="meso-row-title">反向滚动方向</div>
               <MacSwitch
                 test-id="hw-natural-scroll-switch"
                 aria-label="反向滚动方向"
@@ -885,7 +856,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div class="min-w-0">
                 <div class="meso-row-title font-mono text-[12px]">{{ state.hookServerUrl }}/v1/hook/&lt;target&gt;</div>
-                <div class="meso-row-sub">支持外部 CLI 或自定义脚本直接推送 Agent 状态</div>
+                <div class="meso-row-sub">本地 HTTP 状态上报</div>
               </div>
               <button
                 type="button"
@@ -960,7 +931,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div class="min-w-0">
                 <div class="meso-row-title">运行系统自检</div>
-                <div class="meso-row-sub">核验权限、语音热键、Hook 与 AU05 链路</div>
+                <div class="meso-row-sub">核验权限、语音与硬件链路</div>
               </div>
               <button
                 type="button"
@@ -1019,7 +990,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div>
                 <div class="meso-row-title">便携 JSON 备份</div>
-                <div class="meso-row-sub">包含全部 3 层按键映射、豆包 PTT 设置及自定义 AI 应用</div>
+                <div class="meso-row-sub">含按键层、语音与自定义应用</div>
               </div>
               <div class="flex shrink-0 items-center gap-1.5">
                 <button
@@ -1054,7 +1025,7 @@ onUnmounted(() => {
                 v-model="configJsonText"
                 data-testid="config-json-textarea"
                 rows="8"
-                placeholder="点击「导出 JSON」生成当前配置，或粘贴备份 JSON 后点击「导入并应用」..."
+                placeholder="粘贴备份 JSON 或点击导出…"
                 class="ui-textarea w-full font-mono"
               />
             </div>

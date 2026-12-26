@@ -23,9 +23,9 @@ const layerShortNames = ["助手层", "切换层", "工作区层"];
 const previewStatus = ref<AgentStatus>("waiting_approval");
 
 const previewStatuses: { id: AgentStatus; label: string }[] = [
-  { id: "waiting_approval", label: "等待审批" },
+  { id: "waiting_approval", label: "等待确认" },
   { id: "running", label: "运行中" },
-  { id: "idle", label: "空闲待命" },
+  { id: "idle", label: "空闲" },
 ];
 
 const smartFlowPreviews = computed(() => {
@@ -160,12 +160,12 @@ const smartFlowPreviews = computed(() => {
             <div>
               <div class="meso-row-title">当前预览场景</div>
               <div class="meso-row-sub">
-                当 {{ activeTarget?.name ?? "AI 应用" }} 处于该状态时，Layer 1 按键会自动切换为最顺手的语义
+                Layer 1 随 {{ activeTarget?.name ?? "AI 应用" }} 状态自动切换
               </div>
             </div>
             <span :class="getStatusMeta(previewStatus).badgeClass">
               <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(previewStatus).dotClass" />
-              {{ getStatusMeta(previewStatus).label }}
+              {{ getStatusMeta(previewStatus).shortLabel }}
             </span>
           </div>
 
