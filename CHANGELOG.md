@@ -4,6 +4,25 @@ All notable changes to **Vibe Key Studio** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-26
+
+### Changed & Added
+
+- **Dead-Center Home Hero & Horizontal Target Pill Bar (`frontend/src/components/HomeView.vue`, `App.vue`)**:
+  - Restored dead-center vertical symmetry on Home with a clean single-row horizontal target pill bar (`✦ 自动 | Antigravity | Codex | ... | ···`) right beneath the AU05 Hero CTA — zero scrollbars, zero external OS window launches, and zero redundant cards across `780×550`, `880×620`, and `1080×760`.
+  - Deduplicated sleeping battery subtitle in the Home battery card.
+- **Pure-Meso Simplified `RecipesView` (`frontend/src/components/RecipesView.vue`)**:
+  - Replaced 12 nested white boxes and the raw-enum preview simulator with two crisp 3-row Meso grouped cards (`按键模式` in physical `旋钮 · K1 · K2 · K3` order with dynamic mode-switch hint + `智能场景` for `等待确认` / `运行中` / `空闲`).
+- **Rate-Limited Hardware Failure HUD, Clickable In-App Toast & Amber GPU Breathing Beacon (`internal/app/`, `internal/engine/`, `frontend/src/`)**:
+  - Added immediate rate-limited (`30s` cooldown) macOS HUD notifications on missing Accessibility hardware failures (and 2-in-10s alert for repeated non-Accessibility failures), plus a clickable in-app toast opening `PermissionGuideModal` directly.
+  - Updated stale Accessibility guidance copy to `设置 › 权限` and added a pure-GPU `.amber-beacon` breathing ring on `topbar-accessibility-pill` and the Settings footer indicator (automatically halted under reduced motion).
+
+### Fixed
+
+- **CI & Release Test Determinism (`scripts/e2e-regression.mjs`, `internal/app/service_test.go`)**:
+  - Switched Playwright navigation in `scripts/e2e-regression.mjs` from `waitUntil: "networkidle"` to `"domcontentloaded"` so persistent SSE `/api/events` streams never trigger a 30-second CI timeout.
+  - Added bounded telemetry readiness polling in `TestStudioService_AutoJumpOnKeyAndHiddenWindowZeroBroadcast` and host-TCC-independent `InputMonitoring` assertions in `TestStudioService_RefreshPermissionsSyncsState` for deterministic runs on `macos-15-intel` GitHub runners.
+
 ## [0.5.0] - 2026-12-26
 
 ### Fixed

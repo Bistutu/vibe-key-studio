@@ -406,7 +406,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
   return {
     name: "playwright",
     async goto(url) {
-      await page.goto(url, { waitUntil: "networkidle" });
+      await page.goto(url, { waitUntil: "domcontentloaded" });
     },
     async setViewport(width, height) {
       await page.setViewportSize({ width, height });
@@ -1312,7 +1312,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.0 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.1 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {

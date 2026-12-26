@@ -878,6 +878,11 @@ func TestStudioService_AutoJumpOnKeyAndHiddenWindowZeroBroadcast(t *testing.T) {
 	if snap.AutoJumpOnKey {
 		t.Fatalf("expected default AutoJumpOnKey=false")
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for snap.Device.BatteryVoltageMV <= 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+		snap = svc.GetSnapshot()
+	}
 	if snap.Device.BatteryVoltageMV <= 0 {
 		t.Fatalf("expected BatteryVoltageMV > 0 on virtual AU05, got %d", snap.Device.BatteryVoltageMV)
 	}
@@ -1077,8 +1082,9 @@ func TestStudioService_RefreshPermissionsSyncsState(t *testing.T) {
 	if RefreshPermissions(svc) {
 		t.Fatalf("expected RefreshPermissions to report no change when unchanged")
 	}
-	if p := svc.GetSnapshot().Permissions; p.Accessibility || p.InputMonitoring {
-		t.Fatalf("expected both permissions false, got %+v", p)
+	wantIMWhenFalse := svc.au05Mgr.State().InputMonitoringGranted
+	if p := svc.GetSnapshot().Permissions; p.Accessibility || p.InputMonitoring != wantIMWhenFalse {
+		t.Fatalf("expected permissions {Accessibility:false InputMonitoring:%v}, got %+v", wantIMWhenFalse, p)
 	}
 
 	// Grant permissions externally -> RefreshPermissions must detect & bump stateRev.
