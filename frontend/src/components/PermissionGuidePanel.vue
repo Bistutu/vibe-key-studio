@@ -440,15 +440,15 @@ onUnmounted(() => {
 }
 
 @keyframes tcc-stale-row-anim {
-  0%, 32% { opacity: 1; transform: translate3d(0, 0, 0); }
-  44%, 92% { opacity: 0; transform: translate3d(-10px, 0, 0); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  0% { opacity: 0; transform: translate3d(0, 0, 0); }
+  4%, 38% { opacity: 1; transform: translate3d(0, 0, 0); }
+  44%, 100% { opacity: 0; transform: translate3d(-10px, 0, 0); }
 }
 
 @keyframes tcc-fresh-row-anim {
-  0%, 56% { opacity: 0; transform: translate3d(8px, 0, 0); }
-  66%, 92% { opacity: 1; transform: translate3d(0, 0, 0); }
-  100% { opacity: 0; transform: translate3d(8px, 0, 0); }
+  0%, 52% { opacity: 0; transform: translate3d(8px, 0, 0); }
+  58%, 92% { opacity: 1; transform: translate3d(0, 0, 0); }
+  96%, 100% { opacity: 0; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes tcc-minus-pulse-anim {
@@ -459,27 +459,34 @@ onUnmounted(() => {
 
 @keyframes tcc-plus-pulse-anim {
   0%, 44% { transform: scale(1); opacity: 0.7; }
-  52%, 62% { transform: scale(1.22); opacity: 1; }
-  72%, 100% { transform: scale(1); opacity: 0.7; }
+  50%, 58% { transform: scale(1.22); opacity: 1; }
+  66%, 100% { transform: scale(1); opacity: 0.7; }
 }
 
+/* Clean static end-state defaults (used automatically under prefers-reduced-motion: reduce) */
 .tcc-first-fill {
+  opacity: 1;
   animation: tcc-first-fill-anim 3.2s var(--ease-meso) infinite;
 }
 .tcc-first-knob {
+  transform: translate3d(12px, 0, 0);
   animation: tcc-first-knob-anim 3.2s var(--ease-meso) infinite;
 }
 .tcc-first-cursor {
+  opacity: 0;
   animation: tcc-first-cursor-anim 3.2s var(--ease-meso) infinite;
 }
 .tcc-first-ready {
+  opacity: 1;
   animation: tcc-first-ready-anim 3.2s var(--ease-meso) infinite;
 }
 
 .tcc-stale-row {
+  opacity: 0;
   animation: tcc-stale-row-anim 4.8s var(--ease-meso) infinite;
 }
 .tcc-fresh-row {
+  opacity: 1;
   animation: tcc-fresh-row-anim 4.8s var(--ease-meso) infinite;
 }
 .tcc-minus-btn {
