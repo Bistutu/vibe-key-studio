@@ -51,6 +51,7 @@ const (
 var reservedBuiltinIDs = map[string]struct{}{
 	"antigravity":    {},
 	"codex":          {},
+	"workbuddy":      {},
 	"claude-desktop": {},
 	"t3-code":        {},
 	"claude-code":    {},

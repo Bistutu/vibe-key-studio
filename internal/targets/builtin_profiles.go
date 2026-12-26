@@ -17,10 +17,11 @@ var commonTerminalBundleIDs = []string{
 	"net.kovidgoyal.kitty",
 }
 
-// BuiltinProfileSpecs 返回已核验的 7 个声明式内置 AI 应用预设（Antigravity 与 Codex 由引擎层单独注册）。
+// BuiltinProfileSpecs 返回已核验的 8 个声明式内置 AI 应用预设（Antigravity 与 Codex 由引擎层单独注册）。
 func BuiltinProfileSpecs() []config.ProfileSpec {
-	// Step 1: 按推荐顺序组装所有内置声明式 AI 应用预设。
+	// Step 1: 按推荐顺序组装所有内置声明式 AI 应用预设（Slot #3 为 AU05 联名版 WorkBuddy）。
 	return []config.ProfileSpec{
+		workBuddyProfileSpec(),
 		claudeDesktopProfileSpec(),
 		t3CodeProfileSpec(),
 		claudeCodeProfileSpec(),
@@ -28,6 +29,46 @@ func BuiltinProfileSpecs() []config.ProfileSpec {
 		windsurfProfileSpec(),
 		zedProfileSpec(),
 		openCodeProfileSpec(),
+	}
+}
+
+// workBuddyProfileSpec 构建腾讯 WorkBuddy 桌面端（AU05 联名版原生支持）的内置声明式配置。
+func workBuddyProfileSpec() config.ProfileSpec {
+	// Step 1: 填充 WorkBuddy 5.13.2 经实机核验的 BundleID、进程名与默认快捷键（均可在应用页自定义录制）。
+	return config.ProfileSpec{
+		Version:     config.CurrentProfileVersion,
+		ID:          "workbuddy",
+		Name:        "WorkBuddy",
+		Description: "腾讯 WorkBuddy 桌面端（AU05 联名版原生支持，内置 ⌘D 语音输入；快捷键可在应用页自定义录制）",
+		Icon:        "sparkles",
+		AccentColor: "#2563EB",
+		Match: config.MatchRule{
+			BundleIDs:    []string{"com.tencent.workbuddy.mac"},
+			ProcessNames: []string{"WorkBuddy"},
+		},
+		Activation: config.ActivationConfig{ActivateBeforeAction: true, DelayMs: 60},
+		Actions: map[string]config.ActionSpec{
+			"focus":          {Type: "activate"},
+			"voice_toggle":   {Type: "shortcut", Keys: []string{"cmd", "d"}},
+			"dictation":      {Type: "dictation"},
+			"send":           {Type: "shortcut", Keys: []string{"return"}},
+			"approve":        {Type: "shortcut", Keys: []string{"return"}},
+			"reject":         {Type: "shortcut", Keys: []string{"escape"}},
+			"stop":           {Type: "shortcut", Keys: []string{"escape"}},
+			"new_chat":       {Type: "shortcut", Keys: []string{"cmd", "n"}},
+			"prev_session":   {Type: "shortcut", Keys: []string{"cmd", "["}},
+			"next_session":   {Type: "shortcut", Keys: []string{"cmd", "]"}},
+			"quick_switcher": {Type: "shortcut", Keys: []string{"cmd", "k"}},
+			"toggle_sidebar": {Type: "shortcut", Keys: []string{"cmd", "b"}},
+			"toggle_diff":    {Type: "shortcut", Keys: []string{"cmd", "shift", "b"}},
+			"scroll_up":      {Type: "scroll", DeltaY: 4},
+			"scroll_down":    {Type: "scroll", DeltaY: -4},
+		},
+		Status: config.StatusConfig{
+			Source:         "process",
+			HookEndpoint:   "/v1/hook/workbuddy",
+			IdleTimeoutSec: 300,
+		},
 	}
 }
 
@@ -356,7 +397,7 @@ func builtinAdapterCaps(spec config.ProfileSpec) AdapterCaps {
 		caps.Hooks = true
 	case "cursor", "windsurf":
 		caps.NativeApprove = true
-	case "claude-desktop":
+	case "claude-desktop", "workbuddy":
 		caps.BuiltinDictation = true
 	}
 	return caps

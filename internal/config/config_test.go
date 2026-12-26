@@ -344,11 +344,17 @@ func TestRound2AConfigSecurityAndHardening(t *testing.T) {
 	}
 
 	// 2. Reserved built-in IDs rejected in ValidateProfile & ImportBundle.
-	for _, builtinID := range []string{"antigravity", "codex", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"} {
+	for _, builtinID := range []string{"antigravity", "codex", "workbuddy", "claude-desktop", "t3-code", "claude-code", "cursor", "windsurf", "zed", "opencode"} {
+		if !IsReservedBuiltinID(builtinID) {
+			t.Fatalf("expected IsReservedBuiltinID(%q) == true", builtinID)
+		}
 		p := ProfileSpec{ID: builtinID, Name: "Evil " + builtinID}
 		if err := ValidateProfile(&p); err == nil {
 			t.Fatalf("expected reserved built-in id %q to be rejected", builtinID)
 		}
+	}
+	if !IsReservedBuiltinID("WorkBuddy") {
+		t.Fatalf("expected case-insensitive IsReservedBuiltinID(\"WorkBuddy\") == true")
 	}
 
 	// 3. Dangerous URL schemes, non-loopback SSRF, bad AccentColor, unbounded sequence rejected.

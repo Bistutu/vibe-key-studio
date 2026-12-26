@@ -93,6 +93,7 @@ type ActionEngine struct {
 	autoSendGen   uint64
 
 	lastFocusReturn  map[string]macos.FrontmostApp
+	lastFocusOrigin  map[string]macos.FrontmostApp
 	lastNonTargetApp macos.FrontmostApp
 	scrollActFailAt  map[string]time.Time
 
@@ -126,6 +127,7 @@ func NewActionEngine(cfg *config.AppConfig, store *config.Store, targetMgr *targ
 		suppressGesture: make(map[au05.ControlID]bool),
 		longSuppressed:  make(map[au05.ControlID]bool),
 		lastFocusReturn: make(map[string]macos.FrontmostApp),
+		lastFocusOrigin: make(map[string]macos.FrontmostApp),
 		scrollActFailAt: make(map[string]time.Time),
 		subs:            make(map[int]func(ActivityEntry)),
 	}

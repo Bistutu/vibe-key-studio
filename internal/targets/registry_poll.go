@@ -236,6 +236,7 @@ func (m *TargetManager) commitPollResults(st pollSnapshotState, results []target
 	if m.frontEpoch == st.startFrontEpoch {
 		if hasFront {
 			if front != m.frontmost {
+				m.recordPreviousFrontmostLocked(front)
 				m.frontmost = front
 				changed = true
 			}
@@ -307,8 +308,9 @@ func (m *TargetManager) mergePushStatusLocked(cur StatusSnapshot, running bool, 
 
 // HandleFrontmostApp 立即更新前景应用记录并在自动跟随模式下刷新激活目标。
 func (m *TargetManager) HandleFrontmostApp(front macos.FrontmostApp) string {
-	// Step 1: 更新前景缓存、递增版本号并计算路由变化。
+	// Step 1: 记录上一有效非 Keymote 应用、更新前景缓存并计算路由变化。
 	m.mu.Lock()
+	m.recordPreviousFrontmostLocked(front)
 	m.frontmost = front
 	m.frontEpoch++
 	changed := m.applyFrontmostLocked(front)
@@ -319,6 +321,39 @@ func (m *TargetManager) HandleFrontmostApp(front macos.FrontmostApp) string {
 		m.notify()
 	}
 	return active
+}
+
+// isValidFrontmostApp 判断前景应用记录是否包含有效的 BundleID 或名称。
+func isValidFrontmostApp(front macos.FrontmostApp) bool {
+	return strings.TrimSpace(front.BundleID) != "" || strings.TrimSpace(front.Name) != ""
+}
+
+// sameFrontmostApp 忽略大小写比较两个前景应用记录是否指向同一 macOS 应用。
+func sameFrontmostApp(a, b macos.FrontmostApp) bool {
+	// Step 1: 优先比对 BundleID，缺失时退回应用名称比对。
+	ab, bb := strings.TrimSpace(a.BundleID), strings.TrimSpace(b.BundleID)
+	if ab != "" && bb != "" {
+		return strings.EqualFold(ab, bb)
+	}
+	an, bn := strings.TrimSpace(a.Name), strings.TrimSpace(b.Name)
+	if an != "" && bn != "" {
+		return strings.EqualFold(an, bn)
+	}
+	return false
+}
+
+// recordPreviousFrontmostLocked 在前景应用切换前维护最近非 Keymote 上一应用记录（包含其他 AI 应用）。
+func (m *TargetManager) recordPreviousFrontmostLocked(next macos.FrontmostApp) {
+	// Step 1: 若切换前的前景为有效非 Keymote 应用且不同于新前景，则记为上一应用。
+	prev := m.frontmost
+	if isValidFrontmostApp(prev) && !isStudioFrontmost(prev) && !sameFrontmostApp(prev, next) {
+		m.lastPreviousApp = prev
+		return
+	}
+	// Step 2: 尚无历史记录且首次观察到有效非 Keymote 前景时预填充候选（同应用会被调用方过滤）。
+	if !isValidFrontmostApp(m.lastPreviousApp) && isValidFrontmostApp(next) && !isStudioFrontmost(next) {
+		m.lastPreviousApp = next
+	}
 }
 
 // isStudioFrontmost 判断给定前景应用是否为 Keymote 自身。

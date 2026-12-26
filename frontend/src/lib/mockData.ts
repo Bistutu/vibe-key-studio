@@ -306,10 +306,46 @@ function buildLightweightMockTargets(nowIso: string): TargetSummary[] {
   ];
 }
 
-// 创建内置 9 个 AI 应用的完整默认目标列表
+// 构建腾讯 WorkBuddy（AU05 联名版原生支持）的模拟配置
+function buildWorkBuddyMockTarget(nowIso: string): TargetSummary {
+  // Step 1: 组装 WorkBuddy 实机核验的匹配规则与默认快捷键
+  return {
+    id: "workbuddy",
+    name: "WorkBuddy",
+    kind: "builtin",
+    accentColor: "#2563EB",
+    bundleIds: ["com.tencent.workbuddy.mac"],
+    processNames: ["WorkBuddy"],
+    enabled: true,
+    running: true,
+    status: "idle",
+    statusDetail: "WorkBuddy 待命",
+    statusSource: "process",
+    updatedAt: nowIso,
+    capabilities: { hooks: false, localApi: false, builtinDictation: true, nativeApprove: false },
+    actions: {
+      focus: { type: "activate" },
+      voice_toggle: { type: "shortcut", keys: ["cmd", "d"] },
+      dictation: { type: "dictation" },
+      send: { type: "shortcut", keys: ["return"] },
+      approve: { type: "shortcut", keys: ["return"] },
+      reject: { type: "shortcut", keys: ["escape"] },
+      stop: { type: "shortcut", keys: ["escape"] },
+      new_chat: { type: "shortcut", keys: ["cmd", "n"] },
+      prev_session: { type: "shortcut", keys: ["cmd", "["] },
+      next_session: { type: "shortcut", keys: ["cmd", "]"] },
+      quick_switcher: { type: "shortcut", keys: ["cmd", "k"] },
+      toggle_sidebar: { type: "shortcut", keys: ["cmd", "b"] },
+      toggle_diff: { type: "shortcut", keys: ["cmd", "shift", "b"] },
+    },
+  };
+}
+
+// 创建内置 10 个 AI 应用的完整默认目标列表
 export function createDefaultTargets(nowIso: string): TargetSummary[] {
   return [
     ...buildCoreAgentMockTargets(nowIso),
+    buildWorkBuddyMockTarget(nowIso),
     ...buildDesktopAndCLIMockTargets(nowIso),
     ...buildIDEAgentMockTargets(nowIso),
     ...buildLightweightMockTargets(nowIso),

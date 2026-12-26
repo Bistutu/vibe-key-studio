@@ -63,8 +63,8 @@ function resetFilters() {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-6 py-5" data-testid="apps-view">
-    <div class="meso-content-container space-y-4">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-4" data-testid="apps-view">
+    <div class="meso-content-container space-y-2.5">
       <!-- Top Meso Search + Filter + Add Custom Bar -->
       <div class="flex flex-wrap items-center justify-between gap-2.5">
         <div class="flex min-w-0 flex-1 items-center gap-2">

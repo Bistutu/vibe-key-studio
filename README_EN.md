@@ -58,8 +58,8 @@ Airy **5-item sidebar + floating rounded sheet** architecture with **aspect-lock
 - **Default Global Foreground Mode + Doubao Push-to-Talk (PTT)**
   - Default `autoJumpOnKey: false`: **Key 1 (Doubao Right Option PTT)** and **Knob Scroll** act directly on whichever app is currently frontmost (Chrome, WeChat, Notes, Codex, Antigravity) without stealing focus; **Keys 2 & 3** dispatch app-specific shortcuts in enabled AI apps or clean `Return`/`Escape` fallbacks in regular apps; **Knob Short Press (`ActionFocus`)** is the dedicated explicit Show / Toggle-Back AI App button.
   - 3-tier chat input auto-focus (`0ms` pass-through → native shortcut → cached `AXUIElement` composer discovery), optional Doubao IME switch, optional auto-send, and safety modifier watchdog.
-- **9 Built-in AI Assistants + Click-to-Record Shortcuts + Per-App Enable**
-  - Verified built-in shortcuts for **Antigravity** (`⌥↑`/`⌥↓` session cycling), **Codex** (`com.openai.codex`/`com.openai.chat`, `⌘⌥[`/`]`, `⌘⌥B`), **T3 Code** (`⌃Tab`/`⌘⇧A`), **Cursor** (`⌘[`/`]`, `⌘.`, `⌘⇧L`), **Claude Desktop**, **Claude Code (CLI)**, **Windsurf**, **Zed**, and **OpenCode**.
+- **10 Built-in AI Assistants + Click-to-Record Shortcuts + Per-App Enable**
+  - Verified built-in shortcuts for **Antigravity** (`⌥↑`/`⌥↓` session cycling), **Codex** (`com.openai.codex`/`com.openai.chat`, `⌘⌥[`/`]`, `⌘⌥B`), **WorkBuddy** (AU05 WorkBuddy-edition native support, `com.tencent.workbuddy.mac`, `⌘D` voice, `⌘N`/`⌘[`/`⌘]`/`⌘K`/`⌘B`/`⌘⇧B`), **T3 Code** (`⌃Tab`/`⌘⇧A`), **Cursor** (`⌘[`/`]`, `⌘.`, `⌘⇧L`), **Claude Desktop**, **Claude Code (CLI)**, **Windsurf**, **Zed**, and **OpenCode**.
   - Toggle per-app active scope individually, click any shortcut pill to record a custom combo (with 1-click reset), add zero-code custom profiles, and export/import atomic config snapshots.
 - **Meso Native macOS UI, Animated TCC Permission Guide & 100×–18,000× Performance**
   - Airy 5-item sidebar (`Home`, `Keys & Knob`, `AI Apps`, `Recipes`, `Stats`), native **Solid / Glass / Translucent** vibrancy, aspect-locked resize, Vue `shallowRef` reactivity, and an interactive **macOS Accessibility Permission Guide** (animated micro-diagram demonstrating stale-signature `−` removal & `+` re-add with zero-waste 1s auto-detection).
@@ -123,6 +123,7 @@ xattr -cr "/Applications/Keymote.app"
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | `com.google.antigravity` | `~/.gemini/config/hooks.json` + Transcript JSONL | Native voice `⌃M`, approve `⌥↩`, stop `⌘.`/`Esc`, AX auto-focus |
 | **Codex** | `com.openai.codex` (`ChatGPT.app`) | `~/.codex/hooks.json` + Rollout JSONL + optional Bridge | Bundled `codex-cli` support, approve/send/stop, AX auto-focus |
+| **WorkBuddy** | `com.tencent.workbuddy.mac` | Process detection / Manual Webhook `/v1/hook/workbuddy` | AU05 WorkBuddy-edition native support (offline popup suppressed), built-in voice `⌘D`, `⌘N`/`⌘[`/`⌘]`/`⌘K`/`⌘B`/`⌘⇧B` |
 | **Claude Desktop** | `com.anthropic.claudefordesktop` | Shared `~/.claude/settings.json` hooks (Code tab) | Chat / Code Tab / Cowork support |
 | **T3 Code** | `com.t3tools.t3code` | Read-only SQLite (`~/.t3/userdata/statev2.sqlite`) + `:3773` | Built-in dictation `⌘⇧D`, thread switching `⌘⇧[`/`⌘⇧]`, Diff `⌘D` |
 | **Claude Code (CLI)** | `claude` process + terminal hosts | Native async HTTP hooks (`~/.claude/settings.json`) | Requires active `claude` process — never hijacks idle iTerm2 |
