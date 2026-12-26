@@ -34,6 +34,8 @@ const state = shallowRef<StudioState | null>(null);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 const toast = ref<string | null>(null);
+const toastAction = ref<(() => void) | null>(null);
+const toastTone = ref<"neutral" | "warn">("neutral");
 const sidebarCollapsed = ref(false);
 const settingsSearch = ref("");
 
@@ -56,6 +58,9 @@ const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
 let mediaQuery: MediaQueryList | null = null;
+let activityTrackerReady = false;
+let lastSeenActivityId: string | null = null;
+let lastHardwareFailureToastAt = 0;
 
 // Diff guards avoid redundant synchronous localStorage & dataset mutations on every broadcast
 let lastAppliedThemeMode: ThemeMode | null = null;
@@ -107,13 +112,68 @@ function exitSettings() {
   navigateTo(lastMainRoute.value.kind === "settings" ? { kind: "home" } : lastMainRoute.value);
 }
 
-// 在右下角显示短暂轻提示并在 2.4 秒后自动收起
-function showToast(msg: string) {
+// 在右下角显示短暂轻提示，支持可选点击动作与告警色调
+function showToast(
+  msg: string,
+  opts?: { action?: () => void; tone?: "neutral" | "warn"; durationMs?: number }
+) {
+  // Step 1: 写入提示文本、告警色调与可选点击回调
   toast.value = msg;
+  toastAction.value = opts?.action ?? null;
+  toastTone.value = opts?.tone ?? "neutral";
+
+  // Step 2: 重置定时关闭器并在超时后清空状态
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toast.value = null;
-  }, 2400);
+    toastAction.value = null;
+    toastTone.value = "neutral";
+  }, opts?.durationMs ?? 2400);
+}
+
+// 响应可点击 Toast 的交互动作并立即收起提示条
+function onToastClick() {
+  const action = toastAction.value;
+  toast.value = null;
+  toastAction.value = null;
+  toastTone.value = "neutral";
+  if (toastTimer) clearTimeout(toastTimer);
+  action?.();
+}
+
+// 监听最新物理硬件失败事件，在应用可见时按 8 秒冷却弹出醒目可点击提示
+function notifyHardwareFailureIfNeeded(next: StudioState) {
+  // Step 1: 首次加载仅记录当前最新活动 ID，避免历史失败事件误触发提示
+  const latest = next.activities[0];
+  if (!activityTrackerReady) {
+    activityTrackerReady = true;
+    lastSeenActivityId = latest?.id ?? null;
+    return;
+  }
+  if (!latest || latest.id === lastSeenActivityId) return;
+  lastSeenActivityId = latest.id;
+
+  // Step 2: 仅针对前台可见状态下的实体硬件失败记录执行 8 秒限频提示
+  if (latest.source !== "hardware" || latest.ok) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  const now = Date.now();
+  if (now - lastHardwareFailureToastAt < 8000) return;
+  lastHardwareFailureToastAt = now;
+
+  // Step 3: 缺失辅助功能权限时提供一键打开权限引导弹窗的快捷入口
+  if (!next.permissions.accessibility) {
+    showToast("未授予辅助功能权限，按键暂无法生效 · 前往开启 ›", {
+      tone: "warn",
+      durationMs: 4800,
+      action: () => {
+        permissionGuideOpen.value = true;
+      },
+    });
+    return;
+  }
+
+  const concise = latest.message?.trim() || `${latest.targetName || "按键"}暂未生效`;
+  showToast(concise, { tone: "warn", durationMs: 3600 });
 }
 
 // 差量同步浅色/深色/跟随系统主题到根节点与 localStorage
@@ -165,15 +225,19 @@ function applyReducedMotion(enabled: boolean) {
   }
 }
 
-// 按修订号单调提交新状态快照并差量刷新视觉属性
+// 按修订号单调提交新状态快照并差量刷新视觉属性与硬件失败提示
 function commitState(next: StudioState) {
+  // Step 1: 过滤乱序或陈旧修订号，写入最新浅层快照
   if (state.value && !shouldApplyRevision(state.value.revision, next.revision)) {
     return;
   }
   state.value = next;
+
+  // Step 2: 差量同步视觉属性并检查最新物理硬件失败提醒
   applyTheme(next.theme);
   applyWindowStyle(next.windowStyle);
   applyReducedMotion(next.reducedMotion);
+  notifyHardwareFailureIfNeeded(next);
 }
 
 // 执行后端状态变更调用并统一处理成功提示与异常文案
@@ -685,9 +749,10 @@ function openQuickSelfCheck() {
               </svg>
               <span
                 v-if="state && !state.permissions.accessibility"
-                class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
-                style="background: var(--p-gold);"
-              />
+                class="pointer-events-none absolute top-1 right-1 flex"
+              >
+                <span class="amber-beacon" aria-hidden="true" />
+              </span>
             </button>
             <button
               type="button"
@@ -802,9 +867,10 @@ function openQuickSelfCheck() {
             type="button"
             data-testid="topbar-accessibility-pill"
             class="ui-pressable status-pill status-pill-waiting cursor-pointer"
+            style="box-shadow: 0 0 0 0.5px rgba(217, 154, 30, 0.28);"
             @click="permissionGuideOpen = true"
           >
-            <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
+            <span class="amber-beacon" aria-hidden="true" />
             <span>辅助功能未授权</span>
             <svg width="10" height="10" viewBox="0 0 14 14" fill="none" class="opacity-70" aria-hidden="true">
               <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
@@ -836,11 +902,10 @@ function openQuickSelfCheck() {
             :state="state"
             :active-target="activeTarget"
             @open-device="navigateTo({ kind: 'device' })"
-            @open-app="navigateTo({ kind: 'app', appId: $event })"
+            @open-apps="navigateTo({ kind: 'apps' })"
             @open-stats="navigateTo({ kind: 'stats' })"
-            @toggle-auto-follow="
-              runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
-            "
+            @select-auto-mode="runMutation(() => bridge.setRoutingMode('auto_follow'))"
+            @select-locked-target="runMutation(() => bridge.setLockedTarget($event))"
           />
 
           <DeviceStudioView
@@ -988,14 +1053,36 @@ function openQuickSelfCheck() {
       @save="onSaveCustomProfile"
     />
 
-    <!-- Bottom-Right Quiet Native Toast -->
+    <!-- Bottom-Right Quiet Native Toast (Clickable when action is attached) -->
     <Transition name="toast-pop">
-      <div
-        v-if="toast"
+      <button
+        v-if="toast && toastAction"
+        type="button"
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="pointer-events-none fixed right-5 bottom-5 z-50 rounded-[10px] px-3.5 py-2 text-[12px] font-medium"
+        class="ui-pressable pointer-events-auto fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[12px] font-medium cursor-pointer"
+        style="
+          transform-origin: bottom right;
+          background: var(--p-elevated);
+          color: var(--p-text);
+          box-shadow: var(--p-menu-shadow);
+        "
+        @click="onToastClick"
+      >
+        <span
+          v-if="toastTone === 'warn'"
+          class="h-1.5 w-1.5 shrink-0 rounded-full"
+          style="background: var(--p-gold);"
+        />
+        <span>{{ toast }}</span>
+      </button>
+      <div
+        v-else-if="toast"
+        role="status"
+        aria-live="polite"
+        data-testid="studio-toast"
+        class="pointer-events-none fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[12px] font-medium"
         style="
           transform-origin: bottom right;
           background: var(--p-elevated);
@@ -1003,7 +1090,12 @@ function openQuickSelfCheck() {
           box-shadow: var(--p-menu-shadow);
         "
       >
-        {{ toast }}
+        <span
+          v-if="toastTone === 'warn'"
+          class="h-1.5 w-1.5 shrink-0 rounded-full"
+          style="background: var(--p-gold);"
+        />
+        <span>{{ toast }}</span>
       </div>
     </Transition>
   </div>

@@ -7,7 +7,6 @@ import {
 } from "../lib/studioHelpers";
 import { getStatusMeta, type StudioState, type TargetSummary } from "../types/studio";
 import Au05Hardware from "./Au05Hardware.vue";
-import MacSwitch from "./ui/MacSwitch.vue";
 
 const props = defineProps<{
   state: StudioState;
@@ -16,9 +15,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openDevice: [];
-  openApp: [targetId: string];
+  openApps: [];
   openStats: [];
-  toggleAutoFollow: [enabled: boolean];
+  selectAutoMode: [];
+  selectLockedTarget: [targetId: string];
 }>();
 
 const greeting = computed(() => getTimeGreeting());
@@ -26,6 +26,33 @@ const greeting = computed(() => getTimeGreeting());
 const usageStats = computed(() => resolveUsageStats(props.state.usageStats));
 
 const maxHourCount = computed(() => Math.max(...usageStats.value.hourlyActivity, 1));
+
+const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
+
+const enabledTargets = computed(() => {
+  const enabled = props.state.targets.filter((t) => t.enabled !== false);
+  return enabled.length > 0 ? enabled : props.state.targets;
+});
+
+// 按锁定优先、运行中优先、配置顺序挑选首页居中胶囊栏最多 3 个常用 AI 应用
+function pickFeaturedTargets(targets: TargetSummary[]): TargetSummary[] {
+  // Step 1: 将目标按锁定态、运行中与其余已启用分为三组（保持组内原有顺序）
+  const lockedId = !isAutoFollow.value ? props.state.activeTargetId : "";
+  const locked: TargetSummary[] = [];
+  const running: TargetSummary[] = [];
+  const others: TargetSummary[] = [];
+  for (const t of targets) {
+    if (lockedId && t.id === lockedId) locked.push(t);
+    else if (t.running) running.push(t);
+    else others.push(t);
+  }
+
+  // Step 2: 拼接优先级列表并截取前 3 个以保证单行无换行
+  return [...locked, ...running, ...others].slice(0, 3);
+}
+
+const featuredTargets = computed(() => pickFeaturedTargets(enabledTargets.value));
+const hasMoreTargets = computed(() => enabledTargets.value.length > featuredTargets.value.length);
 
 const batteryPercent = computed(() => {
   if (!props.state.device.connected) return 0;
@@ -43,17 +70,19 @@ const batteryLabel = computed(() => {
   const d = props.state.device;
   if (!d.connected) return "未连接";
   if (d.transportMode === "virtual") return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "模拟";
-  if (!d.bodyOnline) return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "休眠";
+  if (!d.bodyOnline) return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "休眠中";
   return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "在线";
 });
 
 const batterySubtitle = computed(() => {
   const d = props.state.device;
   if (!d.connected) return "";
-  if (d.transportMode === "virtual") return batteryVoltageText.value || "模拟";
-  if (!d.bodyOnline) return "休眠中";
+  if (d.transportMode === "virtual") {
+    return d.batteryLevel >= 0 ? batteryVoltageText.value || "模拟" : batteryVoltageText.value;
+  }
+  if (!d.bodyOnline) return d.batteryLevel >= 0 ? "休眠中" : "";
   if (d.charging) return "充电中";
-  return batteryVoltageText.value || "在线";
+  return batteryVoltageText.value || (d.batteryLevel >= 0 ? "在线" : "");
 });
 
 const ringCircumference = 2 * Math.PI * 22;
@@ -62,15 +91,18 @@ const ringOffset = computed(() => {
   return ringCircumference * (1 - pct);
 });
 
-const activeStatusMeta = computed(() => getStatusMeta(props.activeTarget?.status));
-const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
 const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device));
+
+// 判断指定目标应用在首页水平胶囊栏中是否处于锁定激活态
+function isTargetLocked(targetId: string): boolean {
+  return !isAutoFollow.value && props.state.activeTargetId === targetId;
+}
 </script>
 
 <template>
   <div class="h-full overflow-y-auto overscroll-contain px-6 py-2.5" data-testid="home-view">
     <div class="meso-home-container flex min-h-full flex-col items-center justify-center">
-      <!-- Time-Aware Greeting (Proportional Scale) -->
+      <!-- Time-Aware Greeting (Dead-Center Proportional Scale) -->
       <div
         class="flex items-center gap-2 font-semibold tracking-[-0.02em] text-[var(--p-text)]"
         style="font-size: clamp(16px, 3.0cqh, 21px);"
@@ -124,7 +156,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         <span data-testid="home-greeting">{{ greeting.label }}</span>
       </div>
 
-      <!-- Centered Hero Vertical CNC AU05 Hardware + Unmistakable Meso CTA Pill -->
+      <!-- Dead-Center Vertical CNC AU05 Hero + Concise Status + CTA Pill -->
       <div class="flex flex-col items-center" style="margin-top: clamp(6px, 1.4cqh, 14px);">
         <Au05Hardware
           mode="overview"
@@ -177,57 +209,71 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         </button>
       </div>
 
-      <!-- Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760) -->
-      <div
-        class="grid w-full grid-cols-12"
-        style="margin-top: clamp(9px, 2.0cqh, 18px); gap: clamp(8px, 1.6cqh, 13px);"
+      <!-- Centered Horizontal Target Pill Bar (Zero Grey Box, Zero Scrollbar) -->
+      <nav
+        aria-label="目标应用"
+        data-testid="home-target-rail"
+        class="flex max-w-full items-center justify-center gap-1.5"
+        style="margin-top: clamp(10px, 2.0cqh, 18px);"
       >
-        <!-- Bento Row 1: Calm Active AI App Card + Single Auto-Follow Switch -->
-        <div class="meso-bento col-span-12 flex items-center justify-between gap-4 px-4 py-3">
-          <button
-            v-if="activeTarget"
-            type="button"
-            class="ui-pressable flex min-w-0 items-center gap-3 rounded-[8px] py-0.5 pr-1 text-left hover:opacity-85 cursor-pointer"
-            @click="emit('openApp', activeTarget.id)"
-          >
-            <span
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[13px] font-semibold text-white"
-              :style="{ backgroundColor: activeTarget.accentColor }"
-            >
-              {{ activeTarget.name.slice(0, 1).toUpperCase() }}
-            </span>
-            <div class="min-w-0">
-              <div
-                data-testid="active-target-name"
-                class="truncate text-[13px] font-semibold leading-snug text-[var(--p-text)]"
-              >
-                {{ activeTarget.name }}
-              </div>
-              <div
-                data-testid="active-status-pill"
-                class="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--p-text-2)]"
-              >
-                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="activeStatusMeta.dotClass" />
-                <span>{{ activeStatusMeta.shortLabel }}</span>
-              </div>
-            </div>
-          </button>
-
-          <div class="flex shrink-0 items-center gap-2.5">
-            <span class="text-[12px] font-medium text-[var(--p-text-2)]">自动跟随</span>
-            <MacSwitch
-              test-id="routing-mode-toggle"
-              aria-label="自动跟随前景 AI 应用"
-              :model-value="isAutoFollow"
-              @update:model-value="emit('toggleAutoFollow', $event)"
-            />
-          </div>
-        </div>
-
-        <!-- Bento Row 2 Left: Today's Taps & Voice + 24h Histogram -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-2.5 text-left sm:col-span-8"
+          data-testid="home-target-auto"
+          :aria-pressed="isAutoFollow"
+          class="home-target-pill ui-pressable inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium cursor-pointer"
+          :class="isAutoFollow ? 'is-active' : ''"
+          @click="emit('selectAutoMode')"
+        >
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" class="shrink-0" aria-hidden="true">
+            <path
+              d="M8 2.2l1.2 3.3 3.3 1.2-3.3 1.2L8 11.2 6.8 7.9 3.5 6.7l3.3-1.2L8 2.2z"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <span>自动</span>
+        </button>
+
+        <button
+          v-for="target in featuredTargets"
+          :key="target.id"
+          type="button"
+          :data-testid="`home-target-${target.id}`"
+          :aria-pressed="isTargetLocked(target.id)"
+          class="home-target-pill ui-pressable inline-flex h-[28px] min-w-0 max-w-[132px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium cursor-pointer"
+          :class="isTargetLocked(target.id) ? 'is-active' : ''"
+          @click="emit('selectLockedTarget', target.id)"
+        >
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full"
+            :class="getStatusMeta(target.status).dotClass"
+          />
+          <span class="truncate">{{ target.name }}</span>
+        </button>
+
+        <button
+          v-if="hasMoreTargets"
+          type="button"
+          data-testid="home-target-more"
+          title="全部 AI 应用"
+          aria-label="查看全部 AI 应用"
+          class="home-target-pill ui-pressable inline-flex h-[28px] shrink-0 items-center justify-center rounded-full px-2.5 text-[12px] font-medium cursor-pointer"
+          @click="emit('openApps')"
+        >
+          ···
+        </button>
+      </nav>
+
+      <!-- Bottom Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760) -->
+      <div
+        class="grid w-full grid-cols-12"
+        style="margin-top: clamp(12px, 2.2cqh, 20px); gap: clamp(8px, 1.6cqh, 13px);"
+      >
+        <!-- Bento Left: Today's Taps & Voice + 24h Histogram -->
+        <button
+          type="button"
+          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-3 text-left sm:col-span-8"
           data-testid="home-stats-card"
           @click="emit('openStats')"
         >
@@ -252,8 +298,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
 
           <!-- 24-Slot Hourly Activity Bar Chart -->
-          <div class="mt-2">
-            <div class="flex items-end gap-[3px]" style="height: clamp(32px, 7.0cqh, 58px);">
+          <div class="mt-2.5">
+            <div class="flex items-end gap-[3px]" style="height: clamp(34px, 7.2cqh, 60px);">
               <div
                 v-for="(val, hour) in usageStats.hourlyActivity"
                 :key="hour"
@@ -283,10 +329,10 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
         </button>
 
-        <!-- Bento Row 2 Right: Circular Battery Ring -->
+        <!-- Bento Right: Circular Battery Ring -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-2.5 text-center sm:col-span-4"
+          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-3 text-center sm:col-span-4"
           data-testid="home-battery-card"
           :title="batteryVoltageText ? `实测电池电压 ${batteryVoltageText}` : undefined"
           @click="emit('openDevice')"
@@ -296,8 +342,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
 
           <div
-            class="relative my-0.5 flex items-center justify-center"
-            style="width: clamp(46px, 9.0cqh, 64px); height: clamp(46px, 9.0cqh, 64px);"
+            class="relative my-1 flex items-center justify-center"
+            style="width: clamp(46px, 9.2cqh, 66px); height: clamp(46px, 9.2cqh, 66px);"
           >
             <svg width="100%" height="100%" viewBox="0 0 54 54" class="-rotate-90" aria-hidden="true">
               <circle
@@ -372,5 +418,21 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
 
 .home-cta-pill:hover .home-cta-chevron {
   transform: translate3d(2px, 0, 0);
+}
+
+.home-target-pill {
+  background: var(--p-field);
+  color: var(--p-text-2);
+}
+
+.home-target-pill:hover {
+  background: var(--p-field-hover);
+  color: var(--p-text);
+}
+
+.home-target-pill.is-active {
+  background: var(--p-accent-soft);
+  color: var(--p-accent);
+  box-shadow: 0 0 0 0.5px rgba(26, 124, 255, 0.24);
 }
 </style>

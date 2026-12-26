@@ -648,7 +648,7 @@ func (e *ActionEngine) executeShortcutOverride(ctx context.Context, adapter targ
 // formatExecError 将底层 macOS 执行错误映射为用户可读的中文提示文案。
 func formatExecError(err error) string {
 	if errors.Is(err, macos.ErrAccessibilityRequired) {
-		return "需要授予 macOS 辅助功能 (Accessibility) 权限以发送快捷键/滚动，请前往「状态与权限」开启"
+		return "需要授予 macOS 辅助功能权限以发送快捷键/滚动，请在「设置 › 权限」重新授予辅助功能权限"
 	}
 	return err.Error()
 }

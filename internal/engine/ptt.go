@@ -74,7 +74,7 @@ func (e *ActionEngine) startPTT(ctx context.Context, source string, control au05
 		e.clearPendingPTTSession(sess, true)
 		entry.OK = false
 		if errors.Is(err, macos.ErrAccessibilityRequired) {
-			entry.Message = "按住说话需要 macOS 辅助功能 (Accessibility) 权限，请前往「状态与权限」开启"
+			entry.Message = "按住说话需要 macOS 辅助功能权限，请在「设置 › 权限」重新授予辅助功能权限"
 		} else {
 			entry.Message = fmt.Sprintf("按住说话触发失败: %v", err)
 		}

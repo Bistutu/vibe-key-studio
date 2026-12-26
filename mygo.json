@@ -2,7 +2,7 @@
   "name": "Vibe Key Studio",
   "slug": "vibe-key-studio",
   "identifier": "dev.vibekey.studio",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "icon": "assets/icon.png",
   "devUrl": "http://localhost:5173",
   "devCommand": "npm --prefix frontend run dev",

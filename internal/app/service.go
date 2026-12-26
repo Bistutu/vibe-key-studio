@@ -44,6 +44,10 @@ type StudioService struct {
 	closed            bool
 	lastHookEventAt   map[string]time.Time
 	activitiesCleared time.Time
+	lastHWFailHUDAt   time.Time
+	lastHWFailAt      time.Time
+	hwFailStreak      int
+	hwFailNowFn       func() time.Time
 
 	cachedHooks   []targets.HookTargetStatus
 	cachedHooksAt time.Time

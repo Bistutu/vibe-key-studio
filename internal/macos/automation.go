@@ -672,6 +672,13 @@ func (m *MockExecutor) ResetCalls() {
 	m.Calls = nil
 }
 
+// SetPermissions 在互斥锁下更新模拟权限状态，供并发与 -race 测试安全调用。
+func (m *MockExecutor) SetPermissions(p PermissionStatus) {
+	m.mu.Lock()
+	m.Permissions = p
+	m.mu.Unlock()
+}
+
 // CheckPermissions 返回模拟的权限状态并记录本次调用。
 func (m *MockExecutor) CheckPermissions() PermissionStatus {
 	_ = m.record("CheckPermissions")

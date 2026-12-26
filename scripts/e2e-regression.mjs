@@ -406,7 +406,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
   return {
     name: "playwright",
     async goto(url) {
-      await page.goto(url, { waitUntil: "networkidle" });
+      await page.goto(url, { waitUntil: "domcontentloaded" });
     },
     async setViewport(width, height) {
       await page.setViewportSize({ width, height });
@@ -710,16 +710,34 @@ async function main() {
     await driver.click("nav-home");
     await driver.waitVisible("home-view");
     assert.equal(await driver.count("home-target-select"), 0, "duplicate home-target-select dropdown must be removed");
-    await driver.setChecked("routing-mode-toggle", true);
+    assert.equal(await driver.count("routing-mode-toggle"), 0, "old horizontal routing-mode-toggle card must be removed");
+    await driver.waitVisible("home-target-rail");
+    await driver.waitVisible("home-target-auto");
+    await driver.waitVisible("home-target-codex");
+    const beforeRailActivities = ((await getBackendState()).activities || []).length;
+    await driver.click("home-target-auto");
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="routing-mode-toggle"]\')?.checked === true'
+      'document.querySelector(\'[data-testid="home-target-auto"]\')?.getAttribute("aria-pressed") === "true"'
     );
-    assert.equal((await getBackendState()).routingMode, "auto_follow", "routing-mode-toggle must switch to auto_follow");
-    await driver.setChecked("routing-mode-toggle", false);
+    assert.equal((await getBackendState()).routingMode, "auto_follow", "home-target-auto must switch to auto_follow");
+    await driver.click("home-target-codex");
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="routing-mode-toggle"]\')?.checked === false'
+      'document.querySelector(\'[data-testid="home-target-codex"]\')?.getAttribute("aria-pressed") === "true"'
     );
-    assert.equal((await getBackendState()).routingMode, "locked", "routing-mode-toggle must switch back to locked");
+    const codexLocked = await getBackendState();
+    assert.equal(codexLocked.routingMode, "locked", "clicking home-target-codex must switch to locked");
+    assert.equal(codexLocked.activeTargetId, "codex", "clicking home-target-codex must lock activeTargetId to codex");
+    await driver.click("home-target-antigravity");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="home-target-antigravity"]\')?.getAttribute("aria-pressed") === "true"'
+    );
+    const agLocked = await getBackendState();
+    assert.equal(agLocked.activeTargetId, "antigravity", "clicking home-target-antigravity must restore antigravity lock");
+    assert.equal(
+      (agLocked.activities || []).length,
+      beforeRailActivities,
+      "clicking items in home-target-rail must NOT launch external OS windows"
+    );
     await driver.click("sidebar-toggle-btn");
     await driver.waitVisible("sidebar-expand-btn");
     await driver.click("sidebar-expand-btn");
@@ -959,9 +977,17 @@ async function main() {
       'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
 
-    // 7. Recipes & Stats views (verify UsageStats survives ClearActivities and resets via stats-reset-btn).
+    // 7. Recipes & Stats views (verify simplified RecipesView + UsageStats survival & reset).
     await driver.click("nav-recipes");
     await driver.waitVisible("recipes-view");
+    await driver.waitVisible("recipes-switch-hint");
+    await driver.waitVisible("recipe-layer-0");
+    await driver.waitVisible("recipes-smart-scenarios");
+    const recipesText = await driver.innerText("recipes-view");
+    assert.ok(
+      !recipesText.includes("push_to_talk") && !recipesText.includes("approve") && !recipesText.includes("reject"),
+      `RecipesView must not leak raw enum strings, got: ${recipesText}`
+    );
     await driver.click("nav-stats");
     await driver.waitVisible("stats-view");
     await driver.waitVisible("activity-feed");
@@ -1237,6 +1263,10 @@ async function main() {
       await driver.waitVisible("knob-double-press-select");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "studio-knob-light.png"));
+      await driver.click("nav-recipes");
+      await driver.waitVisible("recipes-view");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "recipes-light.png"));
     }
 
     // Min viewport (780x550)
@@ -1282,7 +1312,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.0 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.1 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {
