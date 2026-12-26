@@ -749,9 +749,10 @@ function openQuickSelfCheck() {
               </svg>
               <span
                 v-if="state && !state.permissions.accessibility"
-                class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
-                style="background: var(--p-gold);"
-              />
+                class="pointer-events-none absolute top-1 right-1 flex"
+              >
+                <span class="amber-beacon" aria-hidden="true" />
+              </span>
             </button>
             <button
               type="button"
@@ -866,9 +867,10 @@ function openQuickSelfCheck() {
             type="button"
             data-testid="topbar-accessibility-pill"
             class="ui-pressable status-pill status-pill-waiting cursor-pointer"
+            style="box-shadow: 0 0 0 0.5px rgba(217, 154, 30, 0.28);"
             @click="permissionGuideOpen = true"
           >
-            <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
+            <span class="amber-beacon" aria-hidden="true" />
             <span>辅助功能未授权</span>
             <svg width="10" height="10" viewBox="0 0 14 14" fill="none" class="opacity-70" aria-hidden="true">
               <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
