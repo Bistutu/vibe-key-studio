@@ -627,7 +627,8 @@ async function main() {
     //    and clicking `app-row-codex` -> opens `AI 应用 › Codex` (AppProfileView) with ZERO external OS launches!
     await driver.waitVisible("nav-apps");
     await driver.waitVisible("sidebar-apps-count");
-    await driver.waitVisible("sidebar-active-context");
+    assert.equal(await driver.count("sidebar-active-context"), 0, "redundant sidebar-active-context pill must be removed");
+    assert.equal(await driver.count("home-permission-banner"), 0, "redundant home-permission-banner must be removed");
     await driver.click("home-open-device-btn");
     await driver.waitVisible("device-studio-view");
     await driver.click("nav-home");
@@ -703,20 +704,22 @@ async function main() {
       "re-enabling Codex via app-enabled-switch must persist enabled=true"
     );
 
-    // Back / forward breadcrumb history + sidebar collapse/expand + Home quick target select.
+    // Back / forward breadcrumb history + Home routing-mode switch + sidebar collapse/expand.
     await driver.click("nav-back");
     await driver.waitVisible("apps-view");
     await driver.click("nav-home");
     await driver.waitVisible("home-view");
-    await driver.selectMacOption("home-target-select", "codex");
+    assert.equal(await driver.count("home-target-select"), 0, "duplicate home-target-select dropdown must be removed");
+    await driver.setChecked("routing-mode-toggle", true);
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="home-target-select"]\')?.getAttribute("data-value") === "codex"'
+      'document.querySelector(\'[data-testid="routing-mode-toggle"]\')?.checked === true'
     );
-    assert.equal((await getBackendState()).activeTargetId, "codex", "home-target-select must switch activeTargetId to codex");
-    await driver.selectMacOption("home-target-select", "antigravity");
+    assert.equal((await getBackendState()).routingMode, "auto_follow", "routing-mode-toggle must switch to auto_follow");
+    await driver.setChecked("routing-mode-toggle", false);
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="home-target-select"]\')?.getAttribute("data-value") === "antigravity"'
+      'document.querySelector(\'[data-testid="routing-mode-toggle"]\')?.checked === false'
     );
+    assert.equal((await getBackendState()).routingMode, "locked", "routing-mode-toggle must switch back to locked");
     await driver.click("sidebar-toggle-btn");
     await driver.waitVisible("sidebar-expand-btn");
     await driver.click("sidebar-expand-btn");
@@ -1021,8 +1024,11 @@ async function main() {
 
     await driver.click("settings-tab-permissions");
     await driver.waitVisible("permission-guide-panel");
-    await driver.click("guide-tab-first");
-    await driver.click("guide-tab-reinstall");
+    assert.equal(await driver.count("guide-reinstall-stepper"), 0, "guide-reinstall-stepper must be collapsed by default");
+    await driver.click("guide-reinstall-toggle");
+    await driver.waitVisible("guide-reinstall-stepper");
+    await driver.click("guide-reinstall-toggle");
+    await driver.waitHiddenOrDetached("guide-reinstall-stepper");
     await driver.click("run-selfcheck-btn");
     await driver.waitVisible("selfcheck-report");
 
@@ -1149,7 +1155,10 @@ async function main() {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.click("settings-tab-permissions");
       await driver.waitVisible("permission-guide-panel");
-      await driver.click("guide-tab-reinstall");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "settings-permissions-light.png"));
+      await driver.click("guide-reinstall-toggle");
+      await driver.waitVisible("guide-reinstall-stepper");
       await driver.sleep(220);
       await driver.screenshot(path.join(screenshotDir, "permission-guide-light.png"));
     }

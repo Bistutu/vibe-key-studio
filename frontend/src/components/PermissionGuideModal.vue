@@ -1,18 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from "vue";
+import { computed, onMounted, onUnmounted } from "vue";
 import type { StudioState } from "../types/studio";
-import PermissionGuidePanel, { type GuideTab } from "./PermissionGuidePanel.vue";
+import PermissionGuidePanel from "./PermissionGuidePanel.vue";
 
-const props = withDefaults(
-  defineProps<{
-    open: boolean;
-    state: StudioState;
-    defaultTab?: GuideTab;
-  }>(),
-  {
-    defaultTab: "reinstall",
-  }
-);
+const props = defineProps<{
+  open: boolean;
+  state: StudioState;
+}>();
 
 const emit = defineEmits<{
   close: [];
@@ -21,7 +15,9 @@ const emit = defineEmits<{
   refreshState: [];
 }>();
 
-// 监听全局 Escape 键以关闭权限引导弹窗
+const isAuthorized = computed(() => props.state.permissions.accessibility);
+
+// 监听全局 Escape 键以关闭极简系统权限弹窗
 function onKeydown(ev: KeyboardEvent) {
   if (!props.open) return;
   if (ev.key === "Escape") {
@@ -53,35 +49,71 @@ onUnmounted(() => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="permission-guide-title"
-          class="modal-panel max-h-[calc(100vh-32px)] w-full max-w-[492px] overflow-y-auto overscroll-contain rounded-[14px] bg-[var(--p-elevated)] p-4"
+          class="modal-panel max-h-[calc(100vh-32px)] w-full max-w-[420px] overflow-y-auto overscroll-contain rounded-[14px] bg-[var(--p-elevated)] p-5"
           style="box-shadow: var(--p-dialog-shadow);"
         >
-          <div class="mb-3 flex items-start justify-between gap-3 border-b border-[var(--p-line-subtle)] pb-2.5">
-            <div class="min-w-0">
-              <h3 id="permission-guide-title" class="text-[14px] font-semibold text-[var(--p-text)]">
-                macOS 辅助功能权限引导
-              </h3>
-              <p class="mt-0.5 text-[11.5px] text-[var(--p-text-2)]">
-                首次授权与重装应用后签名失效排查
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="permission-guide-close"
-              class="ui-btn-ghost shrink-0"
-              @click="emit('close')"
+          <!-- Centered Apple-Grade Sheet Header -->
+          <div class="mb-4 flex flex-col items-center text-center">
+            <Transition name="icon-morph" mode="out-in">
+              <div
+                v-if="isAuthorized"
+                key="ready"
+                class="flex h-11 w-11 items-center justify-center rounded-[12px]"
+                style="background: var(--p-green-soft); color: var(--p-green);"
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M5.5 12.5L10 17L18.5 7.5"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </div>
+              <div
+                v-else
+                key="pending"
+                class="flex h-11 w-11 items-center justify-center rounded-[12px]"
+                style="background: var(--p-accent-soft); color: var(--p-accent);"
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M12 3L19 5.6V11.1C19 15.6 16 19 12 20.6C8 19 5 15.6 5 11.1V5.6L12 3Z"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    d="M9.5 12L11.2 13.7L14.8 10.1"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </div>
+            </Transition>
+
+            <h3
+              id="permission-guide-title"
+              class="mt-3 text-[15px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
             >
-              关闭
-            </button>
+              {{ isAuthorized ? "系统权限已就绪" : "授予系统权限" }}
+            </h3>
+            <p class="mt-1 text-[12px] text-[var(--p-text-2)]">
+              允许发送快捷键与拦截离线热键
+            </p>
           </div>
 
           <PermissionGuidePanel
             :state="state"
             :active="open"
-            :default-tab="defaultTab"
+            variant="modal"
             @request-accessibility="emit('requestAccessibility')"
             @open-system-settings="emit('openSystemSettings', $event)"
             @refresh-state="emit('refreshState')"
+            @close="emit('close')"
           />
         </div>
       </div>

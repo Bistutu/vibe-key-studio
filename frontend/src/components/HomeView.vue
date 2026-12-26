@@ -8,7 +8,6 @@ import {
 } from "../lib/studioHelpers";
 import { getStatusMeta, type StudioState, type TargetSummary } from "../types/studio";
 import Au05Hardware from "./Au05Hardware.vue";
-import MacSelect, { type MacSelectOption } from "./ui/MacSelect.vue";
 import MacSwitch from "./ui/MacSwitch.vue";
 
 const props = defineProps<{
@@ -20,17 +19,8 @@ const emit = defineEmits<{
   openDevice: [];
   openApp: [targetId: string];
   openStats: [];
-  selectTarget: [targetId: string];
   toggleAutoFollow: [enabled: boolean];
-  openPermissionGuide: [];
-  requestAccessibility: [];
 }>();
-
-const enabledTargetOptions = computed<MacSelectOption[]>(() => {
-  const list = props.state.targets.filter((t) => t.enabled !== false);
-  const pool = list.length > 0 ? list : props.state.targets;
-  return pool.map((t) => ({ value: t.id, label: t.name }));
-});
 
 const greeting = computed(() => getTimeGreeting());
 
@@ -77,52 +67,24 @@ const activeStatusMeta = computed(() => getStatusMeta(props.activeTarget?.status
 const activeStatusSubtitle = computed(() => formatCleanStatusDetail(props.activeTarget));
 const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
 const isGlobalForeground = computed(() => isAutoFollow.value && !props.state.autoJumpOnKey);
+const activeInlineStatusLabel = computed(() => {
+  if (!isAutoFollow.value) {
+    return `已锁定 · ${activeStatusMeta.value.label}`;
+  }
+  if (
+    isGlobalForeground.value &&
+    (props.activeTarget?.status === "idle" || props.activeTarget?.status === "offline")
+  ) {
+    return "全局前景";
+  }
+  return activeStatusMeta.value.label;
+});
 const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device));
 </script>
 
 <template>
   <div class="h-full overflow-y-auto overscroll-contain px-6 py-2.5" data-testid="home-view">
     <div class="meso-home-container flex min-h-full flex-col items-center justify-center">
-      <!-- Calm Accessibility Permission Banner (Visible ONLY when unauthorized) -->
-      <Transition name="preview-pill">
-        <div
-          v-if="!state.permissions.accessibility"
-          data-testid="home-permission-banner"
-          class="mb-2.5 flex w-full items-center justify-between gap-3 rounded-[12px] px-3.5 py-2.5"
-          style="background: var(--p-gold-soft); box-shadow: 0 0 0 0.5px rgba(217, 154, 30, 0.28);"
-        >
-          <div class="flex min-w-0 items-center gap-2.5">
-            <span class="h-2 w-2 shrink-0 rounded-full animate-led-breathe" style="background: var(--p-gold);" />
-            <div class="min-w-0">
-              <div class="text-[12px] font-semibold text-[var(--p-text)]">
-                需要「辅助功能」权限以发送快捷键与豆包语音
-              </div>
-              <div class="truncate text-[11px] text-[var(--p-text-2)]">
-                重装后若系统已勾选仍无效，需先点「−」移除旧记录再重新添加
-              </div>
-            </div>
-          </div>
-          <div class="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="open-permission-guide-btn"
-              class="ui-btn-primary h-[24px] px-2.5 text-[11.5px]"
-              @click="emit('openPermissionGuide')"
-            >
-              查看引导并授权
-            </button>
-            <button
-              type="button"
-              data-testid="home-request-ax-btn"
-              class="ui-btn-compact"
-              @click="emit('requestAccessibility')"
-            >
-              立即请求
-            </button>
-          </div>
-        </div>
-      </Transition>
-
       <!-- Time-Aware Greeting (Proportional Scale) -->
       <div
         class="flex items-center gap-2 font-semibold tracking-[-0.02em] text-[var(--p-text)]"
@@ -230,17 +192,17 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         </button>
       </div>
 
-      <!-- Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760 when authorized) -->
+      <!-- Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760) -->
       <div
         class="grid w-full grid-cols-12"
         style="margin-top: clamp(9px, 2.0cqh, 18px); gap: clamp(8px, 1.6cqh, 13px);"
       >
-        <!-- Bento Row 1: Active AI App + Global Foreground Indicator + Target Select + Auto-Follow -->
-        <div class="meso-bento col-span-12 flex items-center justify-between gap-3 px-3.5 py-2.5">
+        <!-- Bento Row 1: Calm Active AI App Card + Single Auto-Follow Switch -->
+        <div class="meso-bento col-span-12 flex items-center justify-between gap-4 px-4 py-3">
           <button
             v-if="activeTarget"
             type="button"
-            class="ui-pressable flex min-w-0 items-center gap-2.5 rounded-[8px] py-0.5 pr-1 text-left hover:opacity-85"
+            class="ui-pressable flex min-w-0 items-center gap-3 rounded-[8px] py-0.5 pr-1 text-left hover:opacity-85 cursor-pointer"
             @click="emit('openApp', activeTarget.id)"
           >
             <span
@@ -250,7 +212,7 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
               {{ activeTarget.name.slice(0, 1).toUpperCase() }}
             </span>
             <div class="min-w-0">
-              <div class="flex items-center gap-1.5">
+              <div class="flex items-center gap-2">
                 <span
                   data-testid="active-target-name"
                   class="truncate text-[13px] font-semibold text-[var(--p-text)]"
@@ -259,53 +221,27 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
                 </span>
                 <span data-testid="active-status-pill" :class="activeStatusMeta.badgeClass">
                   <span class="h-1.5 w-1.5 rounded-full" :class="activeStatusMeta.dotClass" />
-                  {{ activeStatusMeta.label }}
-                </span>
-                <span
-                  v-if="isGlobalForeground"
-                  data-testid="home-global-foreground-pill"
-                  class="hidden rounded-full px-1.5 py-0.5 text-[10px] font-medium min-[840px]:inline-flex"
-                  style="background: var(--p-accent-soft); color: var(--p-accent);"
-                >
-                  全局前景
+                  {{ activeInlineStatusLabel }}
                 </span>
               </div>
-              <p class="mt-0.5 truncate text-[11px] text-[var(--p-text-2)]">
+              <p class="mt-0.5 truncate text-[11.5px] text-[var(--p-text-2)]">
                 {{
                   isGlobalForeground
-                    ? "按键直接在当前前台窗口生效 · 旋钮短按显式切到 AI 应用"
+                    ? "按键在当前前台生效 · 旋钮切到 AI 应用"
                     : activeStatusSubtitle
                 }}
               </p>
             </div>
           </button>
 
-          <div class="flex shrink-0 items-center gap-2">
-            <MacSelect
-              v-if="enabledTargetOptions.length > 0"
-              size="xs"
-              test-id="home-target-select"
-              aria-label="选择旋钮跳转的默认 AI 应用"
-              :model-value="activeTarget?.id ?? state.activeTargetId"
-              :options="enabledTargetOptions"
-              class="max-w-[120px]"
-              @update:model-value="emit('selectTarget', String($event))"
+          <div class="flex shrink-0 items-center gap-2.5">
+            <span class="text-[12px] font-medium text-[var(--p-text-2)]">自动跟随</span>
+            <MacSwitch
+              test-id="routing-mode-toggle"
+              aria-label="自动跟随前景 AI 应用"
+              :model-value="isAutoFollow"
+              @update:model-value="emit('toggleAutoFollow', $event)"
             />
-
-            <div class="flex shrink-0 items-center gap-2">
-              <div class="text-right">
-                <div class="text-[11.5px] font-medium text-[var(--p-text)] leading-tight">自动跟随</div>
-                <div class="text-[10px] text-[var(--p-text-2)] leading-tight">
-                  {{ isGlobalForeground ? "全局前景" : isAutoFollow ? "跟随前景" : "已锁定" }}
-                </div>
-              </div>
-              <MacSwitch
-                test-id="routing-mode-toggle"
-                aria-label="自动跟随前景 AI 应用"
-                :model-value="isAutoFollow"
-                @update:model-value="emit('toggleAutoFollow', $event)"
-              />
-            </div>
           </div>
         </div>
 

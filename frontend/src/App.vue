@@ -12,7 +12,6 @@ import StatsView from "./components/StatsView.vue";
 import { studioBridge as bridge } from "./lib/bridge";
 import { formatSidebarBattery, shouldApplyRevision } from "./lib/studioHelpers";
 import {
-  getStatusMeta,
   type CustomProfileInput,
   type SelfCheckReport,
   type StudioState,
@@ -259,17 +258,6 @@ const enabledAppsCountText = computed(() => {
   if (!state.value) return "";
   const enabled = state.value.targets.filter((t) => t.enabled !== false).length;
   return `${enabled}/${state.value.targets.length}`;
-});
-
-const sidebarActiveContextLabel = computed(() => {
-  if (!state.value || !activeTarget.value) return "";
-  if (state.value.routingMode === "locked") {
-    return `已锁定 · ${activeTarget.value.name}`;
-  }
-  if (!state.value.autoJumpOnKey) {
-    return `全局前景 · ${activeTarget.value.name}`;
-  }
-  return `自动跟随 · ${activeTarget.value.name}`;
 });
 
 interface SettingsNavItem {
@@ -650,30 +638,6 @@ function openQuickSelfCheck() {
               <span>使用统计</span>
             </button>
           </nav>
-
-          <!-- Quiet Single-Item Active Context Pill Above Footer -->
-          <div v-if="state && activeTarget" class="mt-auto pt-4">
-            <button
-              type="button"
-              data-testid="sidebar-active-context"
-              class="ui-pressable flex w-full items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-left cursor-pointer hover:bg-[var(--p-hover)]"
-              style="background: var(--p-field);"
-              @click="navigateTo({ kind: 'app', appId: activeTarget.id })"
-            >
-              <span class="flex min-w-0 items-center gap-2">
-                <span
-                  class="h-[7px] w-[7px] shrink-0 rounded-full"
-                  :class="getStatusMeta(activeTarget.status).dotClass"
-                />
-                <span class="truncate text-[11.5px] font-medium text-[var(--p-text)]">
-                  {{ sidebarActiveContextLabel }}
-                </span>
-              </span>
-              <svg width="11" height="11" viewBox="0 0 14 14" fill="none" class="shrink-0 text-[var(--p-text-3)]" aria-hidden="true">
-                <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
-          </div>
         </div>
 
         <!-- Pinned Meso Brand Footer -->
@@ -700,7 +664,7 @@ function openQuickSelfCheck() {
                 data-testid="sidebar-version"
                 class="font-mono text-[10px] text-[var(--p-text-3)] tabular-nums"
               >
-                v{{ state?.appVersion ?? "0.4.0" }}
+                v{{ state?.appVersion ?? "0.5.0" }}
               </div>
             </div>
           </div>
@@ -841,7 +805,10 @@ function openQuickSelfCheck() {
             @click="permissionGuideOpen = true"
           >
             <span class="h-1.5 w-1.5 rounded-full status-dot-waiting" />
-            辅助功能未授权
+            <span>辅助功能未授权</span>
+            <svg width="10" height="10" viewBox="0 0 14 14" fill="none" class="opacity-70" aria-hidden="true">
+              <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
           </button>
         </div>
       </header>
@@ -871,12 +838,9 @@ function openQuickSelfCheck() {
             @open-device="navigateTo({ kind: 'device' })"
             @open-app="navigateTo({ kind: 'app', appId: $event })"
             @open-stats="navigateTo({ kind: 'stats' })"
-            @select-target="runMutation(() => bridge.setLockedTarget($event))"
             @toggle-auto-follow="
               runMutation(() => bridge.setRoutingMode($event ? 'auto_follow' : 'locked'))
             "
-            @open-permission-guide="permissionGuideOpen = true"
-            @request-accessibility="runMutation(() => bridge.requestAccessibility())"
           />
 
           <DeviceStudioView

@@ -852,10 +852,7 @@ const activeSlotLegend = computed(() => {
               <!-- Tap / Hold Mode Rows -->
               <template v-else>
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">短按动作</div>
-                    <div class="meso-row-sub">轻按一次立即执行的语义动作</div>
-                  </div>
+                  <div class="meso-row-title">短按动作</div>
                   <MacSelect
                     test-id="keymap-short-select"
                     aria-label="短按动作"
@@ -866,10 +863,7 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">双击动作</div>
-                    <div class="meso-row-sub">连续快速按两下触发（选“无”则单按零延迟）</div>
-                  </div>
+                  <div class="meso-row-title">双击动作</div>
                   <MacSelect
                     test-id="key-double-select"
                     aria-label="双击动作"
@@ -880,10 +874,7 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">长按动作</div>
-                    <div class="meso-row-sub">长按达到判定时长后触发的扩展动作</div>
-                  </div>
+                  <div class="meso-row-title">长按动作</div>
                   <MacSelect
                     test-id="keymap-long-select"
                     aria-label="长按动作"
@@ -894,13 +885,10 @@ const activeSlotLegend = computed(() => {
                 </div>
 
                 <div class="meso-row-compact">
-                  <div>
-                    <div class="meso-row-title">目标应用覆盖</div>
-                    <div class="meso-row-sub">可选将此按键始终发送到指定应用</div>
-                  </div>
+                  <div class="meso-row-title">目标应用</div>
                   <MacSelect
                     test-id="keymap-target-override-select"
-                    aria-label="目标应用覆盖"
+                    aria-label="目标应用"
                     :model-value="selectedKeySlot.targetOverride ?? ''"
                     :options="targetOverrideOptions"
                     @update:model-value="updateKeyField('targetOverride', String($event))"
@@ -973,10 +961,7 @@ const activeSlotLegend = computed(() => {
           <div v-else key="knob-panel" class="space-y-3.5">
             <div class="meso-group">
               <div class="meso-row-compact">
-                <div>
-                  <div class="meso-row-title">顺时针旋转</div>
-                  <div class="meso-row-sub">旋钮向右转动一格触发</div>
-                </div>
+                <div class="meso-row-title">顺时针旋转</div>
                 <MacSelect
                   test-id="knob-cw-select"
                   aria-label="顺时针旋转动作"
@@ -987,10 +972,7 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div>
-                  <div class="meso-row-title">逆时针旋转</div>
-                  <div class="meso-row-sub">旋钮向左转动一格触发</div>
-                </div>
+                <div class="meso-row-title">逆时针旋转</div>
                 <MacSelect
                   test-id="knob-ccw-select"
                   aria-label="逆时针旋转动作"
@@ -1001,10 +983,7 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div>
-                  <div class="meso-row-title">短按旋钮</div>
-                  <div class="meso-row-sub">垂直轻按一次旋钮顶部</div>
-                </div>
+                <div class="meso-row-title">短按旋钮</div>
                 <MacSelect
                   test-id="knob-press-select"
                   aria-label="短按旋钮动作"
@@ -1015,10 +994,7 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div>
-                  <div class="meso-row-title">旋钮双击</div>
-                  <div class="meso-row-sub">连续快速按两下旋钮触发（选“无”则单按零延迟）</div>
-                </div>
+                <div class="meso-row-title">旋钮双击</div>
                 <MacSelect
                   test-id="knob-double-press-select"
                   aria-label="旋钮双击动作"
@@ -1029,10 +1005,7 @@ const activeSlotLegend = computed(() => {
               </div>
 
               <div class="meso-row-compact">
-                <div>
-                  <div class="meso-row-title">长按旋钮</div>
-                  <div class="meso-row-sub">默认用于循环切换功能层</div>
-                </div>
+                <div class="meso-row-title">长按旋钮</div>
                 <MacSelect
                   test-id="knob-long-select"
                   aria-label="长按旋钮动作"

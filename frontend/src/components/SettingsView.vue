@@ -943,10 +943,11 @@ onUnmounted(() => {
       <!-- 5. 权限与自检 -->
       <template v-else-if="section === 'permissions'">
         <section>
-          <div class="meso-section-title">交互式权限引导</div>
+          <div class="meso-section-title">系统权限</div>
           <PermissionGuidePanel
             :state="state"
             :active="section === 'permissions'"
+            variant="inline"
             @request-accessibility="emit('requestAccessibility')"
             @open-system-settings="emit('openSystemSettings', $event)"
             @refresh-state="emit('refreshState')"
@@ -954,114 +955,58 @@ onUnmounted(() => {
         </section>
 
         <section>
-          <div class="meso-section-title">macOS 系统权限状态</div>
+          <div class="meso-section-title">系统自检</div>
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <span class="meso-row-title">辅助功能</span>
-                  <span
-                    class="status-pill"
-                    :class="state.permissions.accessibility ? 'status-pill-done' : 'status-pill-waiting'"
-                  >
-                    {{ state.permissions.accessibility ? "已授权" : "需要授权" }}
-                  </span>
-                </div>
-                <div class="meso-row-sub">用于发送快捷键、豆包右 Option 语音触发与输入框聚焦</div>
-              </div>
-              <div class="flex shrink-0 items-center gap-1.5">
-                <button
-                  v-if="!state.permissions.accessibility"
-                  type="button"
-                  data-testid="request-accessibility-btn"
-                  class="ui-btn-primary"
-                  @click="emit('requestAccessibility')"
-                >
-                  请求授权
-                </button>
-                <button
-                  type="button"
-                  data-testid="open-accessibility-settings-btn"
-                  class="ui-btn-secondary"
-                  @click="emit('openSystemSettings', 'accessibility')"
-                >
-                  打开系统设置
-                </button>
-              </div>
-            </div>
-
-            <div class="meso-row">
-              <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <span class="meso-row-title">输入监控</span>
-                  <span
-                    class="status-pill"
-                    :class="state.permissions.inputMonitoring ? 'status-pill-done' : 'status-pill-todo'"
-                  >
-                    {{ state.permissions.inputMonitoring ? "已授权" : "按需授权" }}
-                  </span>
-                </div>
-                <div class="meso-row-sub">直连实体 AU05 USB 接收器时用于读取原生 HID 按键事件</div>
+                <div class="meso-row-title">运行系统自检</div>
+                <div class="meso-row-sub">核验权限、语音热键、Hook 与 AU05 链路</div>
               </div>
               <button
                 type="button"
-                data-testid="open-input-monitoring-settings-btn"
+                data-testid="run-selfcheck-btn"
+                :disabled="runningSelfCheck"
                 class="ui-btn-secondary shrink-0"
-                @click="emit('openSystemSettings', 'input_monitoring')"
+                @click="emit('runSelfCheck')"
               >
-                打开系统设置
+                {{ runningSelfCheck ? "检测中..." : "立即自检" }}
               </button>
             </div>
-          </div>
-        </section>
 
-        <section>
-          <div class="mb-2 flex items-center justify-between">
-            <div class="meso-section-title mb-0">系统一键自检</div>
-            <button
-              type="button"
-              data-testid="run-selfcheck-btn"
-              :disabled="runningSelfCheck"
-              class="ui-btn-primary"
-              @click="emit('runSelfCheck')"
-            >
-              {{ runningSelfCheck ? "检测中..." : "立即自检" }}
-            </button>
-          </div>
-
-          <div v-if="selfCheckReport" data-testid="selfcheck-report" class="meso-group">
-            <div class="meso-row-compact">
-              <div class="text-[12px] text-[var(--p-text-2)]">前景 / 进程探测延迟</div>
-              <div class="font-mono text-[11.5px] text-[var(--p-text)] tabular-nums">
-                {{ selfCheckReport.frontmostLatencyUs }} µs / {{ selfCheckReport.runningLatencyUs }} µs
-              </div>
-            </div>
             <div
-              v-for="item in selfCheckReport.items"
-              :key="item.id"
-              class="meso-row-compact"
+              v-if="selfCheckReport"
+              data-testid="selfcheck-report"
+              style="border-top: 1px solid var(--p-line-subtle);"
             >
-              <div class="min-w-0">
-                <div class="text-[12.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
-                <div class="text-[11px] text-[var(--p-text-2)]">{{ item.detail }}</div>
+              <div class="meso-row-compact">
+                <div class="text-[12px] text-[var(--p-text-2)]">前景 / 进程探测延迟</div>
+                <div class="font-mono text-[11.5px] text-[var(--p-text)] tabular-nums">
+                  {{ selfCheckReport.frontmostLatencyUs }} µs / {{ selfCheckReport.runningLatencyUs }} µs
+                </div>
               </div>
-              <span
-                class="status-pill shrink-0"
-                :class="
-                  item.status === 'pass'
-                    ? 'status-pill-done'
-                    : item.status === 'warn'
-                      ? 'status-pill-waiting'
-                      : 'status-pill-blocked'
-                "
+              <div
+                v-for="item in selfCheckReport.items"
+                :key="item.id"
+                class="meso-row-compact"
               >
-                {{ item.status === "pass" ? "正常" : item.status === "warn" ? "提醒" : "异常" }}
-              </span>
+                <div class="min-w-0">
+                  <div class="text-[12.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
+                  <div class="text-[11px] text-[var(--p-text-2)]">{{ item.detail }}</div>
+                </div>
+                <span
+                  class="status-pill shrink-0"
+                  :class="
+                    item.status === 'pass'
+                      ? 'status-pill-done'
+                      : item.status === 'warn'
+                        ? 'status-pill-waiting'
+                        : 'status-pill-blocked'
+                  "
+                >
+                  {{ item.status === "pass" ? "正常" : item.status === "warn" ? "提醒" : "异常" }}
+                </span>
+              </div>
             </div>
-          </div>
-
-          <div v-else class="meso-group px-4 py-6 text-center text-[12px] text-[var(--p-text-2)]">
-            点击“立即自检”核验辅助功能、豆包输入法、本地 Hook 与 AU05 硬件链路
           </div>
         </section>
       </template>
