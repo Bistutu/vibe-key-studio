@@ -8,6 +8,7 @@ import (
 
 	"keymote/internal/au05"
 	"keymote/internal/config"
+	"keymote/internal/engine"
 	"keymote/internal/targets"
 )
 
@@ -106,23 +107,37 @@ func (s *StudioService) SetLayer(layerIndex int) (StudioState, error) {
 	return s.GetSnapshot(), nil
 }
 
-// notifyLayerSwitchHUD 在硬件切层或界面切层后发送清晰的模式切换 HUD 通知（如“模式已切换：切换 (2/3)”）。
+// notifyLayerSwitchHUD 在硬件切层或界面切层后发送含旋钮模式说明的轻提示（如“已切换：会话切换（旋转旋钮切上下会话 · 2/3）”）。
 func (s *StudioService) notifyLayerSwitchHUD(layerIndex int) {
-	// Step 1: 校验索引并解析简洁的模式展示名称后触发 HUD 回调。
+	// Step 1: 校验索引并解析简洁模式名称与旋钮模式说明后触发 HUD 回调。
 	layers := s.actionEngine.Layers()
 	if layerIndex < 0 || layerIndex >= len(layers) {
 		return
 	}
-	name := shortLayerDisplayName(layers[layerIndex], layerIndex)
-	s.notifyHUD("Keymote", fmt.Sprintf("模式已切换：%s (%d/%d)", name, layerIndex+1, len(layers)))
+	layer := layers[layerIndex]
+	name := shortLayerDisplayName(layer, layerIndex)
+	rotary := engine.RotaryModeSummary(layer)
+	s.notifyHUD("Keymote", fmt.Sprintf("已切换：%s（%s · %d/%d）", name, rotary, layerIndex+1, len(layers)))
 }
 
-// shortLayerDisplayName 将默认模式层映射为与界面一致的简短中文名，保留用户自定义名称。
+// shortLayerDisplayName 将内置模式层映射为与界面一致的简短中文名，保留用户自定义名称。
 func shortLayerDisplayName(layer config.LayerConfig, idx int) string {
 	// Step 1: 去除旧版 Layer 前缀并匹配内置模式简名。
 	raw := strings.TrimSpace(layer.Name)
 	raw = strings.TrimPrefix(raw, fmt.Sprintf("Layer %d: ", idx+1))
 	switch strings.ToLower(strings.TrimSpace(layer.ID)) {
+	case "scroll-mode":
+		if raw == "" || raw == "对话滚动" {
+			return "对话滚动"
+		}
+	case "session-mode":
+		if raw == "" || raw == "会话切换" {
+			return "会话切换"
+		}
+	case "app-mode":
+		if raw == "" || raw == "应用切换" {
+			return "应用切换"
+		}
 	case "active-agent":
 		if raw == "" || raw == "活跃 Agent" || raw == "助手" {
 			return "助手"

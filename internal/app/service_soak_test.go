@@ -79,7 +79,7 @@ func TestStudioService_Phase7FeaturesAndDirtyCheck(t *testing.T) {
 	}
 	afterHook := svc.GetSnapshot()
 	if afterHook.KeyPreviews[1].ActionID != targets.ActionApprove || afterHook.KeyPreviews[2].ActionID != targets.ActionReject {
-		t.Fatalf("expected Key2=approve & Key3=reject on waiting_approval, got %+v", afterHook.KeyPreviews)
+		t.Fatalf("expected classic default Key2=approve & Key3=reject on waiting_approval, got %+v", afterHook.KeyPreviews)
 	}
 
 	// 3. ResetLayer restores mutated keymap back to defaults.

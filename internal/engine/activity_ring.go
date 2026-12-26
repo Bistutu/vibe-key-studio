@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"keymote/internal/au05"
+	"keymote/internal/config"
 	"keymote/internal/targets"
 )
 
@@ -190,7 +191,7 @@ func ResolveSmartAction(action targets.ActionID, status targets.AgentStatus) tar
 		case targets.StatusRunning:
 			return targets.ActionStop
 		default:
-			return targets.ActionNewChat
+			return targets.ActionStop
 		}
 	default:
 		return action
@@ -233,7 +234,7 @@ func shortActionLabel(id targets.ActionID) string {
 	case targets.ActionSmartConfirm:
 		return "确认/发送"
 	case targets.ActionSmartCancel:
-		return "停止/新建"
+		return "取消 / 停止"
 	case targets.ActionSend:
 		return "发送"
 	case targets.ActionApprove:
@@ -250,6 +251,18 @@ func shortActionLabel(id targets.ActionID) string {
 		return "输入框"
 	case targets.ActionQuickSwitcher:
 		return "会话切换"
+	case targets.ActionNextSession:
+		return "下会话"
+	case targets.ActionPrevSession:
+		return "上会话"
+	case targets.ActionCycleTarget:
+		return "切应用"
+	case targets.ActionPrevTarget:
+		return "上应用"
+	case targets.ActionNextLayer:
+		return "切换模式"
+	case targets.ActionPrevLayer:
+		return "上一模式"
 	case targets.ActionToggleFollowMode:
 		return "跟随/锁定"
 	case targets.ActionLockTarget:
@@ -275,14 +288,49 @@ func (e *ActionEngine) nextID() string {
 	return fmt.Sprintf("act-%d-%d", e.nowFn().UnixMilli(), n)
 }
 
-// layerName 返回指定索引图层的显示名称。
-func (e *ActionEngine) layerName(idx int) string {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if idx >= 0 && idx < len(e.cfg.Layers) {
-		return e.cfg.Layers[idx].Name
+// RotaryModeSummary 根据图层旋钮正反转绑定生成简洁中文功能说明（供活动流与 HUD 共用）。
+func RotaryModeSummary(layer config.LayerConfig) string {
+	// Step 1: 优先识别滚屏、会话切换与应用切换三种标准旋钮模式。
+	cw := targets.ActionID(strings.TrimSpace(layer.Knob.CW))
+	ccw := targets.ActionID(strings.TrimSpace(layer.Knob.CCW))
+	switch {
+	case (cw == targets.ActionScrollDown && ccw == targets.ActionScrollUp) ||
+		(cw == targets.ActionScrollUp && ccw == targets.ActionScrollDown):
+		return "旋转旋钮滚屏"
+	case (cw == targets.ActionNextSession && ccw == targets.ActionPrevSession) ||
+		(cw == targets.ActionPrevSession && ccw == targets.ActionNextSession):
+		return "旋转旋钮切上下会话"
+	case (cw == targets.ActionCycleTarget && ccw == targets.ActionPrevTarget) ||
+		(cw == targets.ActionPrevTarget && ccw == targets.ActionCycleTarget):
+		return "旋转旋钮切应用"
+	default:
+		return fmt.Sprintf("旋转旋钮 %s / %s", shortActionLabel(cw), shortActionLabel(ccw))
 	}
-	return fmt.Sprintf("Layer %d", idx+1)
+}
+
+// layerSwitchMessage 为指定索引图层构造含旋钮模式说明的中文切换提示文案。
+func (e *ActionEngine) layerSwitchMessage(idx int) string {
+	// Step 1: 读锁读取目标图层名称与旋钮模式摘要。
+	e.mu.RLock()
+	var (
+		name   string
+		rotary string
+	)
+	if idx >= 0 && idx < len(e.cfg.Layers) {
+		layer := e.cfg.Layers[idx]
+		name = strings.TrimSpace(strings.TrimPrefix(layer.Name, fmt.Sprintf("Layer %d: ", idx+1)))
+		rotary = RotaryModeSummary(layer)
+	}
+	e.mu.RUnlock()
+
+	// Step 2: 拼接人类可读的切换反馈文案。
+	if name == "" {
+		name = fmt.Sprintf("模式 %d", idx+1)
+	}
+	if rotary == "" {
+		return fmt.Sprintf("已切换：%s", name)
+	}
+	return fmt.Sprintf("已切换：%s（%s）", name, rotary)
 }
 
 // targetName 返回指定目标 ID 对应的可读应用名称。

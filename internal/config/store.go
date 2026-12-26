@@ -141,8 +141,9 @@ func (s *Store) Load() (*AppConfig, error) {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
 
-	// Step 2: 在默认值基底上反序列化并执行配置规范化。
+	// Step 2: 在默认值基底上反序列化（清空预置 Layers 防止 json.Unmarshal 复用旧元素泄漏默认字段），再执行规范化。
 	cfg := DefaultConfig()
+	cfg.Layers = nil
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", s.ConfigPath(), err)
 	}
@@ -365,6 +366,7 @@ func parseAndValidateBundle(data []byte, opts ImportBundleOptions) (ConfigBundle
 		return ConfigBundle{}, nil, nil, errors.New("import bundle is empty")
 	}
 	bundle := ConfigBundle{Config: *DefaultConfig()}
+	bundle.Config.Layers = nil
 	if err := json.Unmarshal([]byte(trimmed), &bundle); err != nil {
 		return ConfigBundle{}, nil, nil, fmt.Errorf("parse config bundle: %w", err)
 	}

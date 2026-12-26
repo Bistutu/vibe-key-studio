@@ -53,10 +53,10 @@ func TestResolveSmartActionAllStatuses(t *testing.T) {
 	}{
 		{targets.StatusWaitingApproval, targets.ActionApprove, targets.ActionReject},
 		{targets.StatusRunning, targets.ActionSend, targets.ActionStop},
-		{targets.StatusIdle, targets.ActionSend, targets.ActionNewChat},
-		{targets.StatusDone, targets.ActionSend, targets.ActionNewChat},
-		{targets.StatusError, targets.ActionSend, targets.ActionNewChat},
-		{targets.StatusOffline, targets.ActionSend, targets.ActionNewChat},
+		{targets.StatusIdle, targets.ActionSend, targets.ActionStop},
+		{targets.StatusDone, targets.ActionSend, targets.ActionStop},
+		{targets.StatusError, targets.ActionSend, targets.ActionStop},
+		{targets.StatusOffline, targets.ActionSend, targets.ActionStop},
 	}
 
 	for _, tc := range statuses {
@@ -117,11 +117,18 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 	}
 	assertLastShortcut(t, mock, []string{"escape"})
 
-	// Layer 0 Key 3 short press while idle -> NewChat (cmd+n).
+	// Layer 0 Key 3 short press while idle -> Stop (escape, NOT new_chat!).
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusIdle, Source: "hook"})
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureShortPress})
+	if entry == nil || !entry.OK || entry.ActionID != targets.ActionStop {
+		t.Fatalf("expected stop while idle on smart_cancel, got %+v", entry)
+	}
+	assertLastShortcut(t, mock, []string{"escape"})
+
+	// Layer 0 Key 3 long press -> NewChat (cmd+n).
+	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey3, Gesture: au05.GestureLongPress})
 	if entry == nil || !entry.OK || entry.ActionID != targets.ActionNewChat {
-		t.Fatalf("expected new_chat while idle, got %+v", entry)
+		t.Fatalf("expected new_chat on K3 long press, got %+v", entry)
 	}
 	assertLastShortcut(t, mock, []string{"cmd", "n"})
 
@@ -131,10 +138,10 @@ func TestActionEngineAllLayersAndContextSmartDispatch(t *testing.T) {
 		t.Fatalf("expected scroll_down, got %+v", entry)
 	}
 
-	// Layer 0 Knob LongPress -> Switch to Layer 1 (App Switcher).
+	// Layer 0 Knob LongPress -> Switch to Layer 1 (App Switcher) with rotary mode summary.
 	entry = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKnobPress, Gesture: au05.GestureLongPress})
-	if entry == nil || !entry.OK || eng.ActiveLayer() != 1 {
-		t.Fatalf("expected layer 1, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
+	if entry == nil || !entry.OK || eng.ActiveLayer() != 1 || !strings.Contains(entry.Message, "旋转旋钮切应用") {
+		t.Fatalf("expected layer 1 app switcher with rotary summary, got layer=%d entry=%+v", eng.ActiveLayer(), entry)
 	}
 
 	// Layer 1 Key 2 LongPress -> Lock target = Codex.
@@ -947,7 +954,7 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 		syncState[ctrl] = enabled
 	})
 	if !syncState[au05.ControlKnobPress] || syncState[au05.ControlKey1] || syncState[au05.ControlKey2] || syncState[au05.ControlKey3] {
-		t.Fatalf("expected only knob double-press enabled by default, got %+v", syncState)
+		t.Fatalf("expected only knob double-press enabled by default (classic preset), got %+v", syncState)
 	}
 
 	// Layer 0 Knob DoublePress -> next_session (opt+down on Antigravity).
@@ -976,7 +983,7 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 	}
 	assertLastShortcut(t, mock, []string{"cmd", "n"})
 
-	// Layer 1 Knob DoublePress -> toggle_follow_mode.
+	// Layer 1 (app-switcher) Knob DoublePress -> toggle_follow_mode.
 	if err := eng.SetActiveLayer(1); err != nil {
 		t.Fatalf("SetActiveLayer(1): %v", err)
 	}
@@ -985,7 +992,7 @@ func TestKnobDoublePressRoutingAndSyncCallback(t *testing.T) {
 		t.Fatalf("Layer 1 double_press failed: %+v", entry)
 	}
 
-	// Layer 2 Knob DoublePress -> quick_switcher (cmd+k).
+	// Layer 2 (workspace) Knob DoublePress -> quick_switcher (cmd+k).
 	if err := eng.SetActiveLayer(2); err != nil {
 		t.Fatalf("SetActiveLayer(2): %v", err)
 	}

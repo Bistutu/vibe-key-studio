@@ -52,6 +52,10 @@ const wheelCooldown = ref(false);
 let wheelTimer: ReturnType<typeof setTimeout> | null = null;
 
 const statusMeta = computed(() => getStatusMeta(props.activeStatus));
+const isK3ModeSwitch = computed(() => {
+  const k3Short = props.layer?.keys?.[2]?.short;
+  return k3Short === "next_layer" || k3Short === "prev_layer";
+});
 const ledShouldBreathe = computed(
   () =>
     props.pttActive ||
@@ -191,7 +195,7 @@ onUnmounted(() => {
             v-if="mode === 'studio'"
             type="button"
             :data-testid="`deck-key-${idx + 1}`"
-            :aria-label="`预览 Key ${idx + 1}: ${previews?.[idx]?.label ?? ''}`"
+            :aria-label="`预览 Key ${idx + 1}: ${previews?.[idx]?.label ?? ''}${previews?.[idx]?.sublabel ? ' · ' + previews[idx].sublabel : ''}`"
             class="au05-keycap"
             :class="{
               'is-selected': selectedSlot === `key${idx}`,
@@ -223,6 +227,9 @@ onUnmounted(() => {
               <svg v-else-if="idx === 1" class="au05-key-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path d="M5 10.6l3.3 3.3 6.7-7.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
+              <svg v-else-if="isK3ModeSwitch" class="au05-key-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M4.2 7.2L10 4.2l5.8 3L10 10.2l-5.8-3zM4.2 10.7L10 13.7l5.8-3M4.2 13.8L10 16.8l5.8-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
               <svg v-else class="au05-key-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
               </svg>
@@ -237,6 +244,9 @@ onUnmounted(() => {
               </svg>
               <svg v-else-if="idx === 1" class="au05-key-icon" viewBox="0 0 20 20" fill="none">
                 <path d="M5 10.6l3.3 3.3 6.7-7.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <svg v-else-if="isK3ModeSwitch" class="au05-key-icon" viewBox="0 0 20 20" fill="none">
+                <path d="M4.2 7.2L10 4.2l5.8 3L10 10.2l-5.8-3zM4.2 10.7L10 13.7l5.8-3M4.2 13.8L10 16.8l5.8-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
               <svg v-else class="au05-key-icon" viewBox="0 0 20 20" fill="none">
                 <path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />

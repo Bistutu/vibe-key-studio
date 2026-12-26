@@ -49,8 +49,10 @@ type StudioService struct {
 	hwFailStreak      int
 	hwFailNowFn       func() time.Time
 
-	cachedHooks   []targets.HookTargetStatus
-	cachedHooksAt time.Time
+	cachedHooks         []targets.HookTargetStatus
+	cachedHooksAt       time.Time
+	cachedCustomPresets []config.KeymapPreset
+	customPresetsLoaded bool
 
 	unsubs            []func()
 	nextSubID         int

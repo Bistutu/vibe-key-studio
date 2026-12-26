@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
+import { BUILTIN_KEYMAP_PRESETS } from "../lib/mockData";
 import {
+  describeKnobRotaryMode,
   describeLayerSwitchHint,
   formatHumanActivity,
+  formatLayerShortName,
   formatVirtualPreview,
   resolveLayerPreviews,
 } from "../lib/studioHelpers";
@@ -30,6 +33,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   selectLayer: [layerIndex: number];
+  applyPreset: [presetId: string];
+  openSavePreset: [];
   resetLayer: [layerIndex: number];
   updateLayer: [layer: LayerConfig];
   updatePtt: [ptt: PTTConfig];
@@ -84,7 +89,38 @@ const currentLayer = computed<LayerConfig>(
   () => props.state.layers[props.state.activeLayer] ?? props.state.layers[0]
 );
 
-const layerNames = ["助手", "切换", "工作区"];
+const activePresetId = computed(() => props.state.keymapPreset || "classic_three_layer");
+
+const presetSelectOptions = computed<MacSelectOption[]>(() => {
+  const catalog =
+    props.state.keymapPresets && props.state.keymapPresets.length > 0
+      ? props.state.keymapPresets
+      : BUILTIN_KEYMAP_PRESETS;
+  const opts: MacSelectOption[] = [];
+  for (const p of catalog) {
+    if (p.builtin !== false) {
+      opts.push({ value: p.id, label: p.name, group: "内置方案" });
+    }
+  }
+  for (const p of catalog) {
+    if (p.builtin === false) {
+      opts.push({ value: p.id, label: p.name, group: "我的方案" });
+    }
+  }
+  if (activePresetId.value === "custom") {
+    opts.push({ value: "custom", label: "自定义（未保存）", disabled: true });
+  }
+  return opts;
+});
+
+const currentRotaryMode = computed(() => describeKnobRotaryMode(currentLayer.value));
+
+// 响应顶部预设选择器切换并通知外层应用对应内置方案
+function onPresetSelectChange(val: string | number) {
+  const id = String(val);
+  if (!id || id === "custom" || id === activePresetId.value) return;
+  emit("applyPreset", id);
+}
 
 const previews = computed<KeyPreview[]>(() => {
   if (props.state.keyPreviews && props.state.keyPreviews.length === 3) {
@@ -166,6 +202,21 @@ function keyDoubleShortLabel(idx: 0 | 1 | 2): string {
   if (!slot || slot.mode === "push_to_talk") return "";
   if (!slot.double || slot.double === "none") return "";
   return ACTION_BY_ID[slot.double]?.shortLabel ?? slot.double;
+}
+
+// 格式化左侧键帽标注卡上简洁的双击手势提示（如“双击取消”“双击拒绝”“双击上一模式”）
+function keyDoubleChipLabel(idx: 0 | 1 | 2): string {
+  // Step 1: 针对智能取消与上一模式输出最直观的短语，其余动作拼接标准短标
+  const slot = currentLayer.value.keys[idx];
+  if (!slot || slot.mode === "push_to_talk") return "";
+  if (!slot.double || slot.double === "none") return "";
+  if (slot.double === "smart_cancel") {
+    return props.activeTarget?.status === "waiting_approval" ? "双击拒绝" : "双击取消";
+  }
+  if (slot.double === "prev_layer") {
+    return "双击上一模式";
+  }
+  return `双击 ${keyDoubleShortLabel(idx)}`;
 }
 
 const normalizedKnobDoublePress = computed<string>(() => {
@@ -496,61 +547,83 @@ const activeSlotLegend = computed(() => {
       class="meso-studio-container flex min-h-0 flex-1 flex-col overflow-hidden"
       style="max-height: clamp(460px, 96cqh, 610px);"
     >
-      <!-- Top Layer Switcher Sub-bar -->
-      <div class="flex shrink-0 items-center justify-between gap-2.5 px-5 pt-2 pb-2.5">
-      <div
-        class="seg-track h-[30px] w-[228px] min-[840px]:w-[252px]"
-        style="--seg-count: 3;"
-        :style="{ '--seg-index': state.activeLayer }"
-        role="tablist"
-        aria-label="按键功能层"
-        data-testid="layer-switcher"
-      >
-        <span class="seg-thumb" aria-hidden="true" />
-        <button
-          v-for="(layer, idx) in state.layers"
-          :key="layer.index"
-          type="button"
-          role="tab"
-          :aria-selected="state.activeLayer === idx"
-          :data-testid="`layer-tab-${idx}`"
-          class="seg-btn"
-          :class="state.activeLayer === idx ? 'is-active' : ''"
-          @click="emit('selectLayer', idx)"
+      <!-- Top Layer Switcher Sub-bar (Dynamic 2/3-Mode Segmented Control + Preset Selector) -->
+      <div class="flex shrink-0 items-center justify-between gap-2 px-5 pt-2 pb-2.5">
+        <div
+          class="seg-track h-[30px] shrink-0"
+          :class="state.layers.length <= 2 ? 'w-[148px] min-[840px]:w-[178px]' : 'w-[192px] min-[840px]:w-[238px]'"
+          :style="{
+            '--seg-count': Math.max(1, state.layers.length),
+            '--seg-index': Math.min(state.activeLayer, Math.max(0, state.layers.length - 1)),
+          }"
+          role="tablist"
+          aria-label="按键功能层"
+          data-testid="layer-switcher"
         >
-          {{ layerNames[idx] ?? `层 ${idx + 1}` }}
-        </button>
-      </div>
+          <span class="seg-thumb" aria-hidden="true" />
+          <button
+            v-for="(layer, idx) in state.layers"
+            :key="layer.id ?? layer.index"
+            type="button"
+            role="tab"
+            :aria-selected="state.activeLayer === idx"
+            :data-testid="`layer-tab-${idx}`"
+            class="seg-btn"
+            :class="state.activeLayer === idx ? 'is-active' : ''"
+            @click="emit('selectLayer', idx)"
+          >
+            {{ formatLayerShortName(layer, idx) }}
+          </button>
+        </div>
 
-      <div class="flex items-center gap-2">
-        <span
-          v-if="state.pttActive"
-          data-testid="ptt-active-badge"
-          class="status-pill status-pill-done tabular-nums"
-        >
-          <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
-          正在录音
-        </span>
-        <button
-          v-else
-          type="button"
-          data-testid="layer-switch-hint"
-          class="ui-pressable status-pill status-pill-todo"
-          :class="layerSwitchHint.slot ? 'cursor-pointer hover:opacity-85' : 'cursor-default'"
-          @click="focusLayerSwitchSlot"
-        >
-          {{ layerSwitchHint.label }}
-        </button>
-        <button
-          type="button"
-          data-testid="reset-layer-btn"
-          class="ui-btn-ghost"
-          @click="emit('resetLayer', state.activeLayer)"
-        >
-          恢复默认
-        </button>
+        <div class="flex min-w-0 items-center gap-1">
+          <div class="max-w-[132px] min-[840px]:max-w-[152px]">
+            <MacSelect
+              test-id="studio-preset-select"
+              size="xs"
+              full-width
+              aria-label="键位预设方案"
+              :model-value="activePresetId"
+              :options="presetSelectOptions"
+              @update:model-value="onPresetSelectChange"
+            />
+          </div>
+          <span
+            v-if="state.pttActive"
+            data-testid="ptt-active-badge"
+            class="status-pill status-pill-done tabular-nums"
+          >
+            <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
+            正在录音
+          </span>
+          <button
+            v-else
+            type="button"
+            data-testid="layer-switch-hint"
+            class="ui-pressable status-pill status-pill-todo"
+            :class="layerSwitchHint.slot ? 'cursor-pointer hover:opacity-85' : 'cursor-default'"
+            @click="focusLayerSwitchSlot"
+          >
+            {{ layerSwitchHint.label }}
+          </button>
+          <button
+            type="button"
+            data-testid="studio-save-preset-btn"
+            class="ui-btn-ghost"
+            @click="emit('openSavePreset')"
+          >
+            保存方案
+          </button>
+          <button
+            type="button"
+            data-testid="reset-layer-btn"
+            class="ui-btn-ghost"
+            @click="emit('resetLayer', state.activeLayer)"
+          >
+            恢复默认
+          </button>
+        </div>
       </div>
-    </div>
 
     <!-- Main 2-Column Studio Body -->
     <div
@@ -631,8 +704,11 @@ const activeSlotLegend = computed(() => {
                   </button>
                 </div>
               </div>
-              <span class="truncate whitespace-nowrap text-[12.5px] font-medium text-[var(--p-text)]">
-                {{ ACTION_BY_ID[currentLayer.knob.press]?.shortLabel ?? currentLayer.knob.press }}
+              <span
+                data-testid="deck-knob-mode-label"
+                class="truncate whitespace-nowrap text-[12.5px] font-medium text-[var(--p-text)]"
+              >
+                旋转 · {{ currentRotaryMode }}
               </span>
               <button
                 v-if="hasKnobDoublePress"
@@ -687,13 +763,13 @@ const activeSlotLegend = computed(() => {
                   {{ previews[idx]?.label }}
                 </span>
                 <button
-                  v-if="keyDoubleShortLabel(idx)"
+                  v-if="keyDoubleChipLabel(idx)"
                   type="button"
                   :data-testid="`deck-key-${idx + 1}-double`"
                   class="ui-pressable truncate text-left text-[11px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
                   @click.stop="previewKeyDouble(idx)"
                 >
-                  按两次 · {{ keyDoubleShortLabel(idx) }}
+                  {{ keyDoubleChipLabel(idx) }}
                 </button>
               </div>
             </div>

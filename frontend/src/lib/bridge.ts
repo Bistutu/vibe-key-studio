@@ -4,6 +4,7 @@ import {
   events,
   type CustomProfileInput as GeneratedCustomProfileInput,
   type LayerView as GeneratedLayerView,
+  type SaveKeymapPresetRequest as GeneratedSaveKeymapPresetRequest,
 } from "../mygo";
 import type {
   ActionID,
@@ -15,6 +16,7 @@ import type {
   LayerConfig,
   PTTConfig,
   RoutingMode,
+  SaveKeymapPresetRequest,
   SelfCheckReport,
   StudioState,
   ThemeMode,
@@ -132,6 +134,33 @@ class MyGoBridge implements StudioBridge {
     return (await StudioService.setLayer(layerIndex)) as unknown as StudioState;
   }
 
+  // 一键切换并应用内置或自定义键位预设方案
+  async applyKeymapPreset(presetId: string): Promise<StudioState> {
+    return (await StudioService.applyKeymapPreset(presetId)) as unknown as StudioState;
+  }
+
+  // 创建或更新用户自定义键位预设方案
+  async saveCustomKeymapPreset(req: SaveKeymapPresetRequest): Promise<StudioState> {
+    return (await StudioService.saveCustomKeymapPreset(
+      req as unknown as GeneratedSaveKeymapPresetRequest
+    )) as unknown as StudioState;
+  }
+
+  // 删除用户自定义键位预设方案
+  async deleteCustomKeymapPreset(presetId: string): Promise<StudioState> {
+    return (await StudioService.deleteCustomKeymapPreset(presetId)) as unknown as StudioState;
+  }
+
+  // 导出内置、自定义或当前实时键位预设 JSON
+  async exportKeymapPreset(presetId: string): Promise<string> {
+    return await StudioService.exportKeymapPresetJSON(presetId);
+  }
+
+  // 导入外部键位预设 JSON 并可选立即应用
+  async importKeymapPreset(rawJson: string, applyNow: boolean): Promise<StudioState> {
+    return (await StudioService.importKeymapPresetJSON(rawJson, applyNow)) as unknown as StudioState;
+  }
+
   // 保存单层按键与旋钮配置
   async updateLayer(layer: LayerConfig): Promise<StudioState> {
     return (await StudioService.updateLayerKeymap(
@@ -246,15 +275,16 @@ class HttpBridge implements StudioBridge {
     this.token = token;
   }
 
-  // 发送统一的 JSON 请求并解析错误详情
-  private async request<T>(path: string, body?: unknown): Promise<T> {
-    // Step 1: 组装请求头与 Bearer 令牌并发起 fetch 请求
+  // 发送统一的 JSON 请求并解析错误详情（支持 GET / POST / DELETE）
+  private async request<T>(path: string, body?: unknown, methodOverride?: string): Promise<T> {
+    // Step 1: 组装请求方法、请求头与 Bearer 令牌并发起 fetch 请求
     const headers: Record<string, string> = {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+    const method = methodOverride ?? (body === undefined ? "GET" : "POST");
 
     const res = await fetch(`${this.baseUrl}${path}`, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -359,6 +389,27 @@ class HttpBridge implements StudioBridge {
   // 切换当前功能层
   setActiveLayer(layerIndex: number): Promise<StudioState> {
     return this.request<StudioState>("/api/active-layer", { layerIndex });
+  }
+  // 一键应用内置或自定义键位预设方案
+  applyKeymapPreset(presetId: string): Promise<StudioState> {
+    return this.request<StudioState>("/api/presets/apply", { presetId });
+  }
+  // 保存或更新用户自定义键位预设方案
+  saveCustomKeymapPreset(req: SaveKeymapPresetRequest): Promise<StudioState> {
+    return this.request<StudioState>("/api/presets/save", req);
+  }
+  // 删除用户自定义键位预设方案
+  deleteCustomKeymapPreset(presetId: string): Promise<StudioState> {
+    return this.request<StudioState>(`/api/presets/${encodeURIComponent(presetId)}`, undefined, "DELETE");
+  }
+  // 导出内置、自定义或当前实时键位预设 JSON
+  async exportKeymapPreset(presetId: string): Promise<string> {
+    const res = await this.request<{ json: string }>(`/api/presets/${encodeURIComponent(presetId)}/export`);
+    return res.json;
+  }
+  // 导入外部键位预设 JSON 并可选立即启用
+  importKeymapPreset(rawJson: string, applyNow: boolean): Promise<StudioState> {
+    return this.request<StudioState>("/api/presets/import", { json: rawJson, applyNow });
   }
   // 保存单层键位配置
   updateLayer(layer: LayerConfig): Promise<StudioState> {

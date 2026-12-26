@@ -462,14 +462,17 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 	}
 	e.releaseActivePTTPreserveHeld(context.Background())
 
-	// Step 2: 原子更新图层与越界索引修正，同步双击检测后落盘。
+	// Step 2: 原子更新图层与越界索引钳位，同步双击检测后落盘。
 	e.mu.Lock()
 	e.cfg.Layers = layers
-	e.cfg.Normalize()
 	if e.activeLayer >= len(e.cfg.Layers) {
-		e.activeLayer = 0
-		e.cfg.ActiveLayer = 0
+		e.activeLayer = len(e.cfg.Layers) - 1
 	}
+	if e.activeLayer < 0 {
+		e.activeLayer = 0
+	}
+	e.cfg.ActiveLayer = e.activeLayer
+	e.cfg.Normalize()
 	e.pruneStaleSuppressLocked()
 	layersCopy := e.cfg.Clone().Layers
 	activeLayer := e.activeLayer
@@ -480,6 +483,74 @@ func (e *ActionEngine) UpdateLayers(layers []config.LayerConfig) error {
 		c.Layers = layersCopy
 		c.ActiveLayer = activeLayer
 	})
+}
+
+// ApplyKeymapPreset 应用指定内置键位预设方案，钳位越界活动层索引、同步双击检测并持久化。
+func (e *ActionEngine) ApplyKeymapPreset(presetID string) error {
+	// Step 1: 查找并校验内置预设。
+	preset, ok := config.LookupKeymapPreset(presetID)
+	if !ok {
+		return fmt.Errorf("unknown keymap preset %q", presetID)
+	}
+	return e.ApplyLayerSet(preset.Layers, preset.ID)
+}
+
+// ApplyLayerSet 应用任意合法图层集合（内置或自定义预设），钳位越界活动层索引、同步双击检测并持久化。
+func (e *ActionEngine) ApplyLayerSet(layers []config.LayerConfig, presetID string) error {
+	// Step 1: 校验图层非空并在切换前安全释放活跃 PTT 会话。
+	if len(layers) == 0 {
+		return errors.New("at least one layer is required")
+	}
+	e.releaseActivePTTPreserveHeld(context.Background())
+
+	// Step 2: 原子替换图层并钳位活动层索引（如 3 层切 2 层时将索引 2 钳位至 1）。
+	e.mu.Lock()
+	e.cfg.Layers = layers
+	if e.activeLayer >= len(e.cfg.Layers) {
+		e.activeLayer = len(e.cfg.Layers) - 1
+	}
+	if e.activeLayer < 0 {
+		e.activeLayer = 0
+	}
+	e.cfg.ActiveLayer = e.activeLayer
+	e.cfg.Normalize()
+	if trimmed := strings.TrimSpace(presetID); trimmed != "" && e.cfg.KeymapPreset == config.PresetCustom {
+		e.cfg.KeymapPreset = trimmed
+	}
+	e.cancelAutoSendLocked()
+	e.pruneStaleSuppressLocked()
+	layersCopy := e.cfg.Clone().Layers
+	activeLayer := e.activeLayer
+	resolvedPreset := e.cfg.KeymapPreset
+	e.mu.Unlock()
+	e.notifyDoublePressSync()
+
+	// Step 3: 持久化预设图层、活动层索引与预设标识。
+	return e.persistConfig(func(c *config.AppConfig) {
+		c.Layers = layersCopy
+		c.ActiveLayer = activeLayer
+		c.KeymapPreset = resolvedPreset
+	})
+}
+
+// IsScrollRotaryEvent 判断旋钮旋转事件在当前活动层是否绑定为连续滚屏动作（仅滚屏允许合流多格）。
+func (e *ActionEngine) IsScrollRotaryEvent(ev au05.InputEvent) bool {
+	// Step 1: 过滤非旋转手势，读锁提取当前活动层对应的旋钮动作。
+	if ev.Gesture != au05.GestureRotateCW && ev.Gesture != au05.GestureRotateCCW {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if len(e.cfg.Layers) == 0 {
+		return false
+	}
+	idx := e.activeLayer
+	if idx < 0 || idx >= len(e.cfg.Layers) {
+		idx = 0
+	}
+	actionStr, _ := resolveLayerBinding(e.cfg.Layers[idx], ev.Control, ev.Gesture)
+	act := targets.ActionID(actionStr)
+	return act == targets.ActionScrollUp || act == targets.ActionScrollDown
 }
 
 // ResetLayer 将指定图层（0..2）恢复为出厂默认映射并持久化。
@@ -568,14 +639,28 @@ func (e *ActionEngine) ResolveKeyPreview(layerIdx, keyIdx int) KeyPreview {
 	// Step 3: 解析关联目标实时状态，优先匹配智能确认/取消预览，否则回退静态动作预览。
 	liveStatus := resolvePreviewTargetStatus(targetMgr, slot.ShortTarget)
 	shortAct := targets.ActionID(strings.TrimSpace(slot.Short))
-	longHint := ""
-	if longAct := targets.ActionID(strings.TrimSpace(slot.Long)); longAct != "" {
-		longHint = "长按 " + shortActionLabel(longAct)
-	}
-	if smart, ok := buildSmartKeyPreview(shortAct, liveStatus, longHint); ok {
+	dblAct := targets.ActionID(slot.EffectiveDouble())
+	subHint := buildKeyPreviewSublabel(slot)
+	if smart, ok := buildSmartKeyPreview(shortAct, dblAct, liveStatus, subHint); ok {
 		return smart
 	}
-	return buildStaticKeyPreview(slot.Label, shortAct, longHint)
+	return buildStaticKeyPreview(slot.Label, shortAct, subHint)
+}
+
+// buildKeyPreviewSublabel 按双击优先、长按其次的策略构造键帽副标题提示文案。
+func buildKeyPreviewSublabel(slot config.KeySlotConfig) string {
+	// Step 1: 优先突出双击取消或其它双击绑定提示。
+	if dbl := targets.ActionID(slot.EffectiveDouble()); dbl != "" {
+		if dbl == targets.ActionSmartCancel || dbl == targets.ActionStop || dbl == targets.ActionReject {
+			return "双击取消"
+		}
+		return "双击 " + shortActionLabel(dbl)
+	}
+	// Step 2: 未配置双击时回退显示长按提示。
+	if longAct := targets.ActionID(strings.TrimSpace(slot.Long)); longAct != "" {
+		return "长按 " + shortActionLabel(longAct)
+	}
+	return ""
 }
 
 // snapshotKeySlotForPreview 在读锁下安全提取键帽预览所需的键槽副本与 PTT 状态。
@@ -643,14 +728,18 @@ func resolvePreviewTargetStatus(targetMgr *targets.TargetManager, shortTarget st
 }
 
 // buildSmartKeyPreview 根据实时状态构造 smart_confirm 与 smart_cancel 的动态键帽预览。
-func buildSmartKeyPreview(shortAct targets.ActionID, liveStatus targets.AgentStatus, longHint string) (KeyPreview, bool) {
-	// Step 1: 分支匹配智能确认与智能取消动作。
+func buildSmartKeyPreview(shortAct, dblAct targets.ActionID, liveStatus targets.AgentStatus, subHint string) (KeyPreview, bool) {
+	// Step 1: 分支匹配智能确认与智能取消动作，结合双击取消提示生成动态文案。
 	switch shortAct {
 	case targets.ActionSmartConfirm:
 		if liveStatus == targets.StatusWaitingApproval {
-			return KeyPreview{Label: "批准操作", Sublabel: "等待审批", ActionID: targets.ActionApprove, Tone: "warning"}, true
+			sub := "等待审批"
+			if dblAct == targets.ActionSmartCancel || dblAct == targets.ActionReject {
+				sub = "等待审批 · 双击拒绝"
+			}
+			return KeyPreview{Label: "批准操作", Sublabel: sub, ActionID: targets.ActionApprove, Tone: "warning"}, true
 		}
-		return KeyPreview{Label: "发送消息", Sublabel: longHint, ActionID: targets.ActionSend, Tone: "accent"}, true
+		return KeyPreview{Label: "发送消息", Sublabel: subHint, ActionID: targets.ActionSend, Tone: "accent"}, true
 	case targets.ActionSmartCancel:
 		switch liveStatus {
 		case targets.StatusWaitingApproval:
@@ -658,7 +747,7 @@ func buildSmartKeyPreview(shortAct targets.ActionID, liveStatus targets.AgentSta
 		case targets.StatusRunning:
 			return KeyPreview{Label: "停止生成", Sublabel: "运行中", ActionID: targets.ActionStop, Tone: "warning"}, true
 		default:
-			return KeyPreview{Label: "新建会话", Sublabel: longHint, ActionID: targets.ActionNewChat, Tone: "neutral"}, true
+			return KeyPreview{Label: "取消 / 停止", Sublabel: subHint, ActionID: targets.ActionStop, Tone: "neutral"}, true
 		}
 	default:
 		return KeyPreview{}, false

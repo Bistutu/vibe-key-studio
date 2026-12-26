@@ -64,6 +64,42 @@ export function formatCompactDeviceBadge(device: DeviceInfo): string {
   return device.batteryLevel >= 0 ? `在线 ${device.batteryLevel}%` : "AU05 在线";
 }
 
+// 解析智能确认与智能取消按键在不同 Agent 状态下的动态预览文案
+function resolveSmartKeyPreview(slot: KeySlotConfig, status: AgentStatus): KeyPreview | null {
+  // Step 1: 处理智能确认（审批态 -> 批准，其余态 -> 发送，优先透出双击取消）
+  const longHint = `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`;
+  if (slot.short === "smart_confirm") {
+    const hasDoubleCancel = slot.double === "smart_cancel";
+    if (status === "waiting_approval") {
+      return {
+        label: "批准操作",
+        sublabel: hasDoubleCancel ? "双击拒绝" : longHint,
+        actionId: "approve",
+        tone: "warning",
+      };
+    }
+    return {
+      label: "发送消息",
+      sublabel: hasDoubleCancel ? "双击取消" : longHint,
+      actionId: "send",
+      tone: "accent",
+    };
+  }
+
+  // Step 2: 处理智能取消（审批态 -> 拒绝，运行态 -> 停止，空闲态 -> 取消/停止）
+  if (slot.short === "smart_cancel") {
+    if (status === "waiting_approval") {
+      return { label: "拒绝操作", sublabel: longHint, actionId: "reject", tone: "danger" };
+    }
+    if (status === "running") {
+      return { label: "停止生成", sublabel: longHint, actionId: "stop", tone: "warning" };
+    }
+    return { label: "取消 / 停止", sublabel: longHint, actionId: "stop", tone: "neutral" };
+  }
+
+  return null;
+}
+
 // 解析单颗按键在当前上下文与 Agent 状态下的前端预览信息
 export function resolveKeyPreviewClient(
   slot: KeySlotConfig,
@@ -89,51 +125,24 @@ export function resolveKeyPreviewClient(
     };
   }
 
-  // Step 2: 处理上下文智能确认（审批态 -> 批准，其它态 -> 发送）
-  if (slot.short === "smart_confirm") {
-    if (status === "waiting_approval") {
-      return {
-        label: "批准操作",
-        sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
-        actionId: "approve",
-        tone: "warning",
-      };
-    }
-    return {
-      label: "发送消息",
-      sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
-      actionId: "send",
-      tone: "accent",
-    };
-  }
+  // Step 2: 优先交由智能确认/取消解析器处理上下文动态语义
+  const smart = resolveSmartKeyPreview(slot, status);
+  if (smart) return smart;
 
-  // Step 3: 处理上下文智能取消（审批态 -> 拒绝，运行态 -> 停止，空闲态 -> 新建）
-  if (slot.short === "smart_cancel") {
-    if (status === "waiting_approval") {
-      return {
-        label: "拒绝操作",
-        sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
-        actionId: "reject",
-        tone: "danger",
-      };
-    }
-    if (status === "running") {
-      return {
-        label: "停止生成",
-        sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
-        actionId: "stop",
-        tone: "warning",
-      };
-    }
+  // Step 3: 切模式按键优先展示清晰模式切换语义，其余普通动作回显目录短标签
+  if (slot.short === "next_layer" || slot.short === "prev_layer") {
+    const dblLabel =
+      slot.double && slot.double !== "none"
+        ? `双击 ${ACTION_BY_ID[slot.double]?.shortLabel ?? slot.double}`
+        : `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`;
     return {
-      label: "新建会话",
-      sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
-      actionId: "new_chat",
+      label: slot.short === "next_layer" ? "切换模式" : "上一模式",
+      sublabel: dblLabel,
+      actionId: slot.short,
       tone: "neutral",
     };
   }
 
-  // Step 4: 其余普通动作直接回显目录短标签
   return {
     label: ACTION_BY_ID[slot.short]?.shortLabel ?? slot.short,
     sublabel: `长按 ${ACTION_BY_ID[slot.long]?.shortLabel ?? slot.long}`,
@@ -332,20 +341,28 @@ export interface LayerSwitchHint {
   slot: "knob" | "key0" | "key1" | "key2" | null;
 }
 
-// 扫描当前层的切层绑定，生成直观的物理触发方式提示（优先匹配 next_layer，其次 prev_layer）
+// 扫描当前层的切层绑定，生成直观的物理触发方式提示（优先匹配单按物理键，其次旋钮与长按/双击）
 export function describeLayerSwitchHint(layer?: LayerConfig | null): LayerSwitchHint {
   // Step 1: 若层配置缺失则回退为菜单栏切换提示
   if (!layer) {
     return { label: "菜单栏切模式", slot: null };
   }
 
-  // Step 2: 依次按 next_layer、prev_layer 检查旋钮与 K1~K3 的切层手势绑定
+  // Step 2: 依次按 next_layer、prev_layer 检查 K1~K3 单按与旋钮/长按/双击切层绑定
   const targets: readonly ("next_layer" | "prev_layer")[] = ["next_layer", "prev_layer"];
   for (const targetAction of targets) {
+    for (let idx = 0; idx < layer.keys.length; idx++) {
+      const key = layer.keys[idx];
+      if (!key || key.mode === "push_to_talk") continue;
+      if (key.short === targetAction) {
+        return { label: `按 K${idx + 1} 切模式`, slot: `key${idx}` as "key0" | "key1" | "key2" };
+      }
+    }
+
     const knob = layer.knob;
+    if (knob.press === targetAction) return { label: "按一次旋钮切模式", slot: "knob" };
     if (knob.longPress === targetAction) return { label: "长按旋钮切模式", slot: "knob" };
     if (knob.doublePress === targetAction) return { label: "按两次旋钮切模式", slot: "knob" };
-    if (knob.press === targetAction) return { label: "按一次旋钮切模式", slot: "knob" };
     if (knob.cw === targetAction || knob.ccw === targetAction) {
       return { label: "旋转旋钮切模式", slot: "knob" };
     }
@@ -355,13 +372,117 @@ export function describeLayerSwitchHint(layer?: LayerConfig | null): LayerSwitch
       if (!key || key.mode === "push_to_talk") continue;
       const slot = `key${idx}` as "key0" | "key1" | "key2";
       const keyName = `K${idx + 1}`;
-      if (key.long === targetAction) return { label: `长按 ${keyName} 切模式`, slot };
       if (key.double === targetAction) return { label: `按两次 ${keyName} 切模式`, slot };
-      if (key.short === targetAction) return { label: `按一次 ${keyName} 切模式`, slot };
+      if (key.long === targetAction) return { label: `长按 ${keyName} 切模式`, slot };
     }
   }
 
   return { label: "菜单栏切模式", slot: null };
+}
+
+const LEGACY_LAYER_SHORT_NAMES: Record<string, string> = {
+  "active-agent": "助手",
+  "app-switcher": "切换",
+  workspace: "工作区",
+};
+
+// 提取简洁可读的功能层短名称，兼容 2 档、3 档新预设与经典三层旧命名
+export function formatLayerShortName(layer?: LayerConfig | null, index = 0): string {
+  // Step 1: 优先映射经典三层标识，再清理历史 Layer N 前缀并回退为序号名
+  if (!layer) return `模式 ${index + 1}`;
+  if (layer.id && layer.id in LEGACY_LAYER_SHORT_NAMES) {
+    return LEGACY_LAYER_SHORT_NAMES[layer.id];
+  }
+  const cleaned = (layer.name || "").replace(/^Layer\s*\d+\s*[:：]\s*/i, "").trim();
+  if (cleaned === "活跃 Agent") return "助手";
+  if (cleaned === "应用与会话切换") return "切换";
+  if (cleaned === "工作区效率") return "工作区";
+  return cleaned || `模式 ${index + 1}`;
+}
+
+// 总结当前功能层旋钮左右旋转的核心用途短语（如“滚屏”“上下会话”“切应用”）
+export function describeKnobRotaryMode(layer?: LayerConfig | null): string {
+  // Step 1: 按旋钮正反转动作对匹配最直观的中文模式词
+  if (!layer) return "滚屏";
+  const { cw, ccw } = layer.knob;
+  if (
+    (cw === "scroll_down" && ccw === "scroll_up") ||
+    (cw === "scroll_up" && ccw === "scroll_down")
+  ) {
+    return "滚屏";
+  }
+  if (
+    (cw === "next_session" && ccw === "prev_session") ||
+    (cw === "prev_session" && ccw === "next_session")
+  ) {
+    return "上下会话";
+  }
+  if (
+    (cw === "cycle_target" && ccw === "prev_target") ||
+    (cw === "prev_target" && ccw === "cycle_target")
+  ) {
+    return "切应用";
+  }
+  return ACTION_BY_ID[cw]?.shortLabel ?? cw;
+}
+
+export interface SmartScenarioRow {
+  label: string;
+  dotClass: string;
+  mapping: string;
+}
+
+// 定位当前层中智能确认或智能取消动作所绑定的按键与手势类型
+function findSmartBinding(
+  layer: LayerConfig | null | undefined,
+  actionId: "smart_confirm" | "smart_cancel"
+): { keyIdx: number; gesture: "short" | "double" | "long" } | null {
+  // Step 1: 逐枚扫描非 PTT 按键的短按、双击与长按槽位
+  if (!layer) return null;
+  for (let i = 0; i < layer.keys.length; i++) {
+    const slot = layer.keys[i];
+    if (!slot || slot.mode === "push_to_talk") continue;
+    if (slot.short === actionId) return { keyIdx: i, gesture: "short" };
+    if (slot.double === actionId) return { keyIdx: i, gesture: "double" };
+    if (slot.long === actionId) return { keyIdx: i, gesture: "long" };
+  }
+  return null;
+}
+
+// 按当前活动层的真实 K2/K3 映射动态生成「智能场景」三行语义说明
+export function buildSmartScenarios(layer?: LayerConfig | null): SmartScenarioRow[] {
+  // Step 1: 解析智能确认与智能取消分别落在哪颗物理键与哪种手势
+  const confirmBind = findSmartBinding(layer, "smart_confirm");
+  const cancelBind = findSmartBinding(layer, "smart_cancel");
+  const sameKey =
+    confirmBind !== null && cancelBind !== null && confirmBind.keyIdx === cancelBind.keyIdx;
+
+  // Step 2: 格式化单行“确认 · 取消”自然中文对照文案
+  const gesturePrefix = (g: "short" | "double" | "long") =>
+    g === "double" ? "双击" : g === "long" ? "长按" : "单击";
+
+  const formatPair = (confirmVerb: string, cancelVerb: string): string => {
+    if (sameKey && confirmBind && cancelBind) {
+      const k = `K${confirmBind.keyIdx + 1}`;
+      return `${k} ${gesturePrefix(confirmBind.gesture)}${confirmVerb} · ${gesturePrefix(cancelBind.gesture)}${cancelVerb}`;
+    }
+    const parts: string[] = [];
+    if (confirmBind) {
+      const prefix = confirmBind.gesture === "short" ? "" : `${gesturePrefix(confirmBind.gesture)}`;
+      parts.push(`K${confirmBind.keyIdx + 1} ${prefix}${confirmVerb}`);
+    }
+    if (cancelBind) {
+      const prefix = cancelBind.gesture === "short" ? "" : `${gesturePrefix(cancelBind.gesture)}`;
+      parts.push(`K${cancelBind.keyIdx + 1} ${prefix}${cancelVerb}`);
+    }
+    return parts.length > 0 ? parts.join(" · ") : `K2 单击${confirmVerb} · 双击${cancelVerb}`;
+  };
+
+  return [
+    { label: "等待确认", dotClass: "status-dot-waiting", mapping: formatPair("批准", "拒绝") },
+    { label: "运行中", dotClass: "status-dot-doing", mapping: formatPair("发送", "停止") },
+    { label: "空闲", dotClass: "status-dot-todo", mapping: formatPair("发送", "取消") },
+  ];
 }
 
 export interface TimeGreeting {

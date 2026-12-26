@@ -712,7 +712,7 @@ func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 		}
 	}
 
-	// Legacy config.json (no doublePress field on default layers) must backfill defaults on Load().
+	// Legacy config.json (no doublePress field on classic layers) must backfill defaults on Load().
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -732,7 +732,8 @@ func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load legacy config: %v", err)
 	}
-	for i, want := range wantDefaults {
+	wantLegacyDefaults := []string{"next_session", "toggle_follow_mode", "quick_switcher"}
+	for i, want := range wantLegacyDefaults {
 		if got := upgraded.Layers[i].Knob.DoublePress; got != want {
 			t.Fatalf("upgraded layer %d DoublePress = %q, want %q", i, got, want)
 		}

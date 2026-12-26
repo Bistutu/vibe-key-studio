@@ -691,7 +691,7 @@ func TestStudioServiceSetTargetEnabledAndHTTPBridge(t *testing.T) {
 func TestStudioService_KnobDoublePressAndRotaryCoalescing(t *testing.T) {
 	svc, mockExec := newTestStudioService(t)
 
-	// 1. Snapshot exposes default Knob.DoublePress across all 3 layers.
+	// 1. Snapshot exposes default classic Knob.DoublePress across all 3 layers.
 	snap := svc.GetSnapshot()
 	if snap.Layers[0].Knob.DoublePress != "next_session" ||
 		snap.Layers[1].Knob.DoublePress != "toggle_follow_mode" ||
@@ -768,7 +768,7 @@ func TestStudioService_PersonalizationKeyDoubleGestureFeelAndShortcutOverrides(t
 	svc, mockExec := newTestStudioService(t)
 	handler := NewHTTPBridgeHandler(svc)
 
-	// 1. Key 2 double-press update via UpdateLayerKeymap + SimulateInput("double_press").
+	// 1. Key 2 double-press defaults to "none" in classic preset and can be customized via UpdateLayerKeymap + SimulateInput("double_press").
 	snap := svc.GetSnapshot()
 	if snap.Layers[0].Keys[1].Double != "none" {
 		t.Fatalf("expected default Key 2 Double=\"none\", got %q", snap.Layers[0].Keys[1].Double)
@@ -1282,8 +1282,8 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 		t.Fatalf("expected ActiveLayer=1 after hardware next_layer, got %d", st.ActiveLayer)
 	}
 	huds := popHUD()
-	if len(huds) != 1 || huds[0] != "模式已切换：切换 (2/3)" {
-		t.Fatalf("expected hardware next_layer HUD \"模式已切换：切换 (2/3)\", got %v", huds)
+	if len(huds) != 1 || huds[0] != "已切换：切换（旋转旋钮切应用 · 2/3）" {
+		t.Fatalf("expected hardware next_layer HUD \"已切换：切换（旋转旋钮切应用 · 2/3）\", got %v", huds)
 	}
 
 	// 2. Drive real physical double-taps (Down/Up x2 through VirtualTransport + GestureRecognizer) on ALL 4 controls!
@@ -1314,24 +1314,22 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 	doubleTap(au05.ControlKey3, targets.ActionCommandPalette)
 	doubleTap(au05.ControlKnobPress, targets.ActionToggleFollowMode)
 
-	// 3. UI SetLayer(2) emits HUD "模式已切换：工作区 (3/3)", and hardware prev_layer / SetLayer(0) restores Layer 0 (Key 1 PTT = 0ms, no DoublePress).
+	// 3. UI SetLayer(2) emits HUD with rotary mode summary, and SetLayer(0) restores Layer 0.
 	if _, err := svc.SetLayer(2); err != nil {
 		t.Fatalf("SetLayer(2): %v", err)
 	}
 	huds = popHUD()
-	if len(huds) != 1 || huds[0] != "模式已切换：工作区 (3/3)" {
-		t.Fatalf("expected UI SetLayer(2) HUD \"模式已切换：工作区 (3/3)\", got %v", huds)
+	if len(huds) != 1 || huds[0] != "已切换：工作区（旋转旋钮滚屏 · 3/3）" {
+		t.Fatalf("expected UI SetLayer(2) HUD \"已切换：工作区（旋转旋钮滚屏 · 3/3）\", got %v", huds)
 	}
 
 	if _, err := svc.SetLayer(0); err != nil {
 		t.Fatalf("SetLayer(0): %v", err)
 	}
 	huds = popHUD()
-	if len(huds) != 1 || huds[0] != "模式已切换：助手 (1/3)" {
-		t.Fatalf("expected UI SetLayer(0) HUD \"模式已切换：助手 (1/3)\", got %v", huds)
+	if len(huds) != 1 || huds[0] != "已切换：助手（旋转旋钮滚屏 · 1/3）" {
+		t.Fatalf("expected UI SetLayer(0) HUD \"已切换：助手（旋转旋钮滚屏 · 1/3）\", got %v", huds)
 	}
-
-	// Verify Layer 0 re-synced Key 2 DoublePress back to disabled (single tap fires immediately without double-press deferral).
 	svc.ClearActivities()
 	svc.au05Mgr.SimulateDown(au05.ControlKey2)
 	time.Sleep(25 * time.Millisecond)

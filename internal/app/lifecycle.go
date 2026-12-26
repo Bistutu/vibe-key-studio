@@ -504,14 +504,17 @@ func (s *StudioService) runInputWorker(workerCtx context.Context) {
 	}
 }
 
-// coalesceRotaryBurst 在不丢弃后续按键的前提下合流队列中连续的同向旋钮刻度。
+// coalesceRotaryBurst 仅对连续滚屏绑定合流队列中的同向旋钮刻度；离散导航（切会话/切应用）保持逐格精确触发。
 func (s *StudioService) coalesceRotaryBurst(ev au05.InputEvent) (int, *au05.InputEvent) {
-	// Step 1: 非旋钮旋转事件直接返回步长 1。
+	// Step 1: 非旋钮旋转或当前层旋转绑定为离散导航时，直接返回步长 1 确保一格一动。
 	if ev.Gesture != au05.GestureRotateCW && ev.Gesture != au05.GestureRotateCCW {
 		return 1, nil
 	}
+	if !s.actionEngine.IsScrollRotaryEvent(ev) {
+		return 1, nil
+	}
 
-	// Step 2: 非阻塞预读后续事件，同向累加步数，遇不同事件则暂存为 pending。
+	// Step 2: 滚屏模式下非阻塞预读后续事件，同向累加步数，遇不同事件则暂存为 pending。
 	steps := 1
 	for steps < maxCoalescedRotarySteps {
 		select {

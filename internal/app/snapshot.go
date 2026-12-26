@@ -26,9 +26,13 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 	front, _ := s.exec.FrontmostApp(ctx)
 	cfgCopy, hookRunning, clearedAt, lastHooks := s.snapshotMetaLocked()
 
-	// Step 2: 分模块组装目标、功能层、Hook、活动记录、设备与独立持久化统计视图。
+	// Step 2: 分模块组装目标、功能层、内置与自定义预设目录、Hook、活动记录、设备与统计视图。
 	targetViews := s.buildTargetViews(ctx, cfgCopy)
-	layerViews := buildLayerViews(s.actionEngine.Layers())
+	engineLayers := s.actionEngine.Layers()
+	customPresets := s.getCustomKeymapPresets()
+	layerViews := buildLayerViews(engineLayers)
+	keymapPreset := config.DetectKeymapPreset(engineLayers, customPresets)
+	keymapPresets := config.KeymapPresetCatalogWithCustom(customPresets)
 	hookViews := s.buildHookViews(lastHooks)
 	activities := buildActivityViews(s.actionEngine.Activities(), clearedAt)
 	deviceSnap := buildDeviceSnapshot(dev, cfgCopy)
@@ -53,6 +57,8 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 		FrontmostBundleID:   front.BundleID,
 		FrontmostAppName:    front.Name,
 		ActiveLayer:         s.actionEngine.ActiveLayer(),
+		KeymapPreset:        keymapPreset,
+		KeymapPresets:       keymapPresets,
 		HookServerURL:       s.hookSrv.BaseURL(),
 		HookServerRunning:   hookRunning,
 		PTT:                 s.actionEngine.PTTConfig(),
@@ -164,6 +170,7 @@ func buildLayerViews(engineLayers []config.LayerConfig) []LayerView {
 		}
 		layerViews = append(layerViews, LayerView{
 			Index:    idx,
+			ID:       l.ID,
 			Name:     fmt.Sprintf("Layer %d: %s", idx+1, strings.TrimPrefix(l.Name, fmt.Sprintf("Layer %d: ", idx+1))),
 			Subtitle: l.Description,
 			Keys:     keys,

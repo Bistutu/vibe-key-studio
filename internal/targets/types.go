@@ -148,7 +148,7 @@ func CanonicalActionCatalog() []ActionMeta {
 		{ID: ActionVoiceToggle, Label: "语音输入 (原生)", Category: "agent"},
 		{ID: ActionDictation, Label: "macOS 听写", Category: "agent"},
 		{ID: ActionSmartConfirm, Label: "智能确认 / 发送", Category: "agent"},
-		{ID: ActionSmartCancel, Label: "智能取消 / 新建", Category: "agent"},
+		{ID: ActionSmartCancel, Label: "智能取消 / 停止", Category: "agent"},
 		{ID: ActionSend, Label: "发送消息", Category: "agent"},
 		{ID: ActionApprove, Label: "批准操作", Category: "agent"},
 		{ID: ActionReject, Label: "拒绝操作", Category: "agent"},

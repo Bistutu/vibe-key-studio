@@ -212,6 +212,7 @@ type AppConfig struct {
 	DisabledTargets     []string                       `json:"disabledTargets,omitempty"`
 	ShortcutOverrides   map[string]map[string][]string `json:"shortcutOverrides,omitempty"`
 	ActiveLayer         int                            `json:"activeLayer"`
+	KeymapPreset        string                         `json:"keymapPreset,omitempty"`
 	HookPort            int                            `json:"hookPort"`
 	LaunchAtLogin       bool                           `json:"launchAtLogin"`
 	Device              DevicePrefs                    `json:"device"`

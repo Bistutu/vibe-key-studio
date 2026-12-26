@@ -14,6 +14,33 @@ export type RoutingMode = "auto_follow" | "locked";
 
 export type KeyMode = "tap_hold" | "push_to_talk";
 
+export type KeymapPresetID =
+  | "classic_three_layer"
+  | "k3_mode_switch"
+  | "k3_dual_mode"
+  | "vibe_coding_review"
+  | "voice_dictation_first"
+  | "multi_agent_commander"
+  | "custom";
+
+export interface KeymapPresetInfo {
+  id: string;
+  name: string;
+  description: string;
+  summary: string;
+  category: string;
+  builtin: boolean;
+  layerCount: number;
+  isDefault?: boolean;
+}
+
+export interface SaveKeymapPresetRequest {
+  id?: string;
+  name: string;
+  description?: string;
+  layers?: LayerConfig[];
+}
+
 export type ActionID =
   | "focus"
   | "focus_input"
@@ -109,6 +136,7 @@ export interface KnobConfig {
 
 export interface LayerConfig {
   index: number;
+  id?: string;
   name: string;
   subtitle: string;
   keys: [KeySlotConfig, KeySlotConfig, KeySlotConfig];
@@ -264,6 +292,8 @@ export interface StudioState {
   frontmostBundleId: string;
   frontmostAppName: string;
   activeLayer: number;
+  keymapPreset?: string;
+  keymapPresets?: KeymapPresetInfo[];
   hookServerUrl: string;
   hookServerRunning: boolean;
   ptt: PTTConfig;
@@ -293,7 +323,7 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
   { id: "voice_toggle", label: "语音输入开关", shortLabel: "语音输入", category: "对话", description: "切换目标应用原生语音听写或语音模式" },
   { id: "dictation", label: "系统听写 (macOS)", shortLabel: "系统听写", category: "对话", description: "触发 macOS 全局听写作为通用兜底" },
   { id: "smart_confirm", label: "智能确认 / 发送", shortLabel: "确认/发送", category: "智能", description: "等待审批时批准，否则发送当前输入" },
-  { id: "smart_cancel", label: "智能拒绝 / 停止 / 新建", shortLabel: "停止/新建", category: "智能", description: "审批中拒绝，运行中停止，空闲时新建会话" },
+  { id: "smart_cancel", label: "智能拒绝 / 停止 / 取消", shortLabel: "取消/停止", category: "智能", description: "审批中拒绝，运行中或空闲时停止/取消 (Esc)" },
   { id: "approve", label: "批准工具/权限", shortLabel: "批准", category: "对话", description: "批准当前 Agent 的待确认操作" },
   { id: "reject", label: "拒绝工具/权限", shortLabel: "拒绝", category: "对话", description: "拒绝当前待确认操作" },
   { id: "send", label: "发送消息", shortLabel: "发送", category: "对话", description: "提交当前提示词 (Return)" },
@@ -314,8 +344,8 @@ export const ACTION_CATALOG: ActionCatalogItem[] = [
   { id: "prev_target", label: "切换上一个 AI 目标", shortLabel: "上个目标", category: "设备", description: "在已启用的 AI 应用之间逆向轮换" },
   { id: "lock_target", label: "锁定指定目标应用", shortLabel: "锁定目标", category: "设备", description: "将 AU05 锁定到当前或指定 AI 应用" },
   { id: "toggle_follow_mode", label: "切换自动跟随/锁定", shortLabel: "跟随/锁定", category: "设备", description: "在自动跟随前景应用与锁定目标间切换" },
-  { id: "next_layer", label: "切换下一层", shortLabel: "下一层", category: "设备", description: "切换到 AU05 下一个按键功能层" },
-  { id: "prev_layer", label: "切换上一层", shortLabel: "上一层", category: "设备", description: "切换到 AU05 上一个按键功能层" },
+  { id: "next_layer", label: "切换下一模式 / 层", shortLabel: "切换模式", category: "设备", description: "切换到 AU05 下一个旋钮模式或功能层" },
+  { id: "prev_layer", label: "切换上一模式 / 层", shortLabel: "上一模式", category: "设备", description: "切换到 AU05 上一个旋钮模式或功能层" },
   { id: "custom", label: "自定义动作", shortLabel: "自定义", category: "设备", description: "执行目标配置中定义的 custom 扩展动作" },
 ];
 

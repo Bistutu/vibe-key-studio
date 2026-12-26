@@ -84,10 +84,19 @@ type KnobView struct {
 // LayerView 描述一个功能层在前端展示与保存时的结构。
 type LayerView struct {
 	Index    int           `json:"index"`
+	ID       string        `json:"id,omitempty"`
 	Name     string        `json:"name"`
 	Subtitle string        `json:"subtitle"`
 	Keys     []KeySlotView `json:"keys"`
 	Knob     KnobView      `json:"knob"`
+}
+
+// SaveKeymapPresetRequest 承载前端创建或更新自定义键位预设的提交参数（layers 为空时默认保存当前实时键位）。
+type SaveKeymapPresetRequest struct {
+	ID          string      `json:"id,omitempty"`
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Layers      []LayerView `json:"layers,omitempty"`
 }
 
 // TargetView 描述内置或自定义 AI 目标应用的运行状态、开关与快捷键快照。
@@ -173,8 +182,10 @@ type StudioState struct {
 	ActiveTargetID      string                 `json:"activeTargetId"`
 	FrontmostBundleID   string                 `json:"frontmostBundleId"`
 	FrontmostAppName    string                 `json:"frontmostAppName"`
-	ActiveLayer         int                    `json:"activeLayer"`
-	HookServerURL       string                 `json:"hookServerUrl"`
+	ActiveLayer         int                       `json:"activeLayer"`
+	KeymapPreset        string                    `json:"keymapPreset"`
+	KeymapPresets       []config.KeymapPresetInfo `json:"keymapPresets"`
+	HookServerURL       string                    `json:"hookServerUrl"`
 	HookServerRunning   bool                   `json:"hookServerRunning"`
 	PTT                 config.PTTConfig       `json:"ptt"`
 	PTTActive           bool                   `json:"pttActive"`

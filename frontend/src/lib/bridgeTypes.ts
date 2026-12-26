@@ -8,6 +8,7 @@ import type {
   LayerConfig,
   PTTConfig,
   RoutingMode,
+  SaveKeymapPresetRequest,
   SelfCheckReport,
   StudioState,
   ThemeMode,
@@ -34,6 +35,11 @@ export interface StudioBridge {
   setLockedTarget(targetId: string): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
+  applyKeymapPreset(presetId: string): Promise<StudioState>;
+  saveCustomKeymapPreset(req: SaveKeymapPresetRequest): Promise<StudioState>;
+  deleteCustomKeymapPreset(presetId: string): Promise<StudioState>;
+  exportKeymapPreset(presetId: string): Promise<string>;
+  importKeymapPreset(rawJson: string, applyNow: boolean): Promise<StudioState>;
   resetLayer(layerIndex: number): Promise<StudioState>;
   updateLayer(layer: LayerConfig): Promise<StudioState>;
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;
