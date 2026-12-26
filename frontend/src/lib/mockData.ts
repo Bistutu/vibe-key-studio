@@ -755,7 +755,7 @@ export function createInitialMockState(): StudioState {
   return {
     revision: 1,
     appName: "Keymote",
-    appVersion: "0.5.2",
+    appVersion: "0.5.3",
     goVersion: "go1.27.5 (standalone mock)",
     platform: "darwin",
     arch: "arm64",

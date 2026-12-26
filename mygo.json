@@ -2,7 +2,7 @@
   "name": "Keymote",
   "slug": "keymote",
   "identifier": "dev.keymote.app",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "icon": "assets/icon.png",
   "devUrl": "http://localhost:5173",
   "devCommand": "npm --prefix frontend run dev",

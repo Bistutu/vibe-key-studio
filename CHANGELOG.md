@@ -4,6 +4,27 @@ All notable changes to **Keymote** (formerly Vibe Key Studio) will be documented
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-12-27
+
+### Added & Changed
+
+- **多方案键位库与自定义导入导出 (PR #5)**：
+  - 保留「经典默认（`classic_three_layer`）」作为出厂默认布局，同时内置 6 套差异化键位方案（经典默认、K3 切模式三档、K3 双模极简、代码审查 · 审批流、语音优先 · 轻对话、多 AI 指挥台）。
+  - 支持用户自定义键位方案的原子持久化（`~/.config/keymote/keymap-presets/*.json`）、保存、重命名、删除以及 `keymote.keymap-preset/v1` JSON 双向导出导入（含 ID 碰撞自动去重与内置保护）。
+  - 重构「场景配方」为一屏零滚动条 Meso 2×3 Bento 卡片布局与紧凑 4-chip 键位条，并在「按键与旋钮」中提供分组方案选择器与动态 2/3 档切换。
+- **WorkBuddy 内置支持与旋钮二次切回修复 (PR #3)**：
+  - 将 WorkBuddy 纳入内置一级 AI 应用（Slot #3），支持自动识别、跟随与快捷键操控。
+  - 修复 macOS 上旋钮二次按压切回上一前景应用的边界问题，提升往返切窗稳定性。
+- **全新菜单栏表盘模板图标 (PR #4)**：
+  - macOS 顶部状态栏图标升级为与 Keymote 圆润触感表盘品牌一致的原生矢量模板图标，自适应浅色/深色菜单栏。
+
+### Fixed
+
+- **智能取消与离散旋钮手感优化 (PR #5)**：
+  - 修复 `smart_cancel` 在空闲/离线状态下误触发 `new_chat` 的问题，统一解析为干净的取消/停止（`Esc`），避免 K2 双击取消意外新建对话。
+  - 限制旋钮突发合流仅作用于连续滚屏绑定，会话切换与应用切换等离散导航保持严格 1:1 逐格步进；切层活动日志与 HUD 通知附带可读的旋钮模式摘要。
+  - 修复旧版或自定义配置反序列化时预置图层切片复用导致默认值泄漏的边界问题。
+
 ## [0.5.2] - 2026-12-26
 
 ### Changed & Added
