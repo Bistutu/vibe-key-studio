@@ -97,11 +97,11 @@ onUnmounted(() => {
 
             <h3
               id="permission-guide-title"
-              class="mt-3 text-[15px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
+              class="mt-3 text-[16px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
             >
               {{ isAuthorized ? "系统权限已就绪" : "授予系统权限" }}
             </h3>
-            <p class="mt-1 text-[12px] text-[var(--p-text-2)]">
+            <p class="mt-1 text-[13px] text-[var(--p-text-2)]">
               允许发送快捷键与拦截离线热键
             </p>
           </div>

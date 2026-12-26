@@ -499,7 +499,7 @@ const activeSlotLegend = computed(() => {
       <!-- Top Layer Switcher Sub-bar -->
       <div class="flex shrink-0 items-center justify-between gap-2.5 px-5 pt-2 pb-2.5">
       <div
-        class="seg-track h-[28px] w-[216px] min-[840px]:w-[240px]"
+        class="seg-track h-[30px] w-[228px] min-[840px]:w-[252px]"
         style="--seg-count: 3;"
         :style="{ '--seg-index': state.activeLayer }"
         role="tablist"
@@ -562,7 +562,7 @@ const activeSlotLegend = computed(() => {
         class="flex shrink-0 flex-col items-center justify-between rounded-[14px] px-3 py-3.5"
         style="width: clamp(216px, 37.5cqw, 312px); background: var(--p-card);"
       >
-        <div class="flex w-full items-center justify-between text-[11px] text-[var(--p-text-2)]">
+        <div class="flex w-full items-center justify-between text-[12px] text-[var(--p-text-2)]">
           <span class="font-medium text-[var(--p-text)]">AU05 预览</span>
           <span class="truncate tabular-nums">{{ activeTarget?.name ?? "未选目标" }}</span>
         </div>
@@ -609,13 +609,13 @@ const activeSlotLegend = computed(() => {
               @click="onPreviewKnobPress"
             >
               <div class="flex items-center justify-between">
-                <span class="font-mono text-[10px] font-semibold text-[var(--p-text-3)]">旋钮</span>
+                <span class="font-mono text-[11px] font-semibold text-[var(--p-text-3)]">旋钮</span>
                 <div class="flex items-center gap-0.5">
                   <button
                     type="button"
                     data-testid="deck-knob-ccw"
                     aria-label="预览逆时针旋转"
-                    class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[10px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
+                    class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[11px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
                     @click.stop="onPreviewKnobRotate('ccw')"
                   >
                     ↺
@@ -624,21 +624,21 @@ const activeSlotLegend = computed(() => {
                     type="button"
                     data-testid="deck-knob-cw"
                     aria-label="预览顺时针旋转"
-                    class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[10px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
+                    class="ui-pressable flex h-4 w-4 items-center justify-center rounded-[4px] text-[11px] text-[var(--p-text-2)] hover:bg-[var(--p-field)]"
                     @click.stop="onPreviewKnobRotate('cw')"
                   >
                     ↻
                   </button>
                 </div>
               </div>
-              <span class="truncate whitespace-nowrap text-[11.5px] font-medium text-[var(--p-text)]">
+              <span class="truncate whitespace-nowrap text-[12.5px] font-medium text-[var(--p-text)]">
                 {{ ACTION_BY_ID[currentLayer.knob.press]?.shortLabel ?? currentLayer.knob.press }}
               </span>
               <button
                 v-if="hasKnobDoublePress"
                 type="button"
                 data-testid="deck-knob-double"
-                class="ui-pressable truncate text-left text-[10px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
+                class="ui-pressable truncate text-left text-[11px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
                 @click.stop="previewKnobDouble"
               >
                 按两次 · {{ knobDoublePressShortLabel }}
@@ -659,13 +659,13 @@ const activeSlotLegend = computed(() => {
                 @click="onPreviewKeyClick(idx)"
               >
                 <div class="flex items-center justify-between gap-1">
-                  <span class="font-mono text-[10px] font-semibold text-[var(--p-text-3)]">
+                  <span class="font-mono text-[11px] font-semibold text-[var(--p-text-3)]">
                     K{{ idx + 1 }}
                   </span>
                   <span
                     v-if="currentLayer.keys[idx].mode === 'push_to_talk'"
                     :data-testid="`deck-key-${idx + 1}-ptt-badge`"
-                    class="rounded-[4px] px-1 py-0.5 text-[9.5px] font-medium"
+                    class="rounded-[4px] px-1 py-0.5 text-[10.5px] font-medium"
                     style="background: var(--p-accent-soft); color: var(--p-accent);"
                   >
                     PTT
@@ -674,7 +674,7 @@ const activeSlotLegend = computed(() => {
                     v-else
                     type="button"
                     :data-testid="`deck-key-${idx + 1}-long`"
-                    class="ui-pressable rounded-[4px] px-1 text-[10px] font-medium text-[var(--p-text-2)] hover:bg-[var(--p-field)] hover:text-[var(--p-text)]"
+                    class="ui-pressable rounded-[4px] px-1 text-[11px] font-medium text-[var(--p-text-2)] hover:bg-[var(--p-field)] hover:text-[var(--p-text)]"
                     @click.stop="previewKeyLong(idx)"
                   >
                     长按
@@ -682,7 +682,7 @@ const activeSlotLegend = computed(() => {
                 </div>
                 <span
                   :data-testid="`deck-key-${idx + 1}-label`"
-                  class="truncate text-[11.5px] font-medium text-[var(--p-text)]"
+                  class="truncate text-[12.5px] font-medium text-[var(--p-text)]"
                 >
                   {{ previews[idx]?.label }}
                 </span>
@@ -690,7 +690,7 @@ const activeSlotLegend = computed(() => {
                   v-if="keyDoubleShortLabel(idx)"
                   type="button"
                   :data-testid="`deck-key-${idx + 1}-double`"
-                  class="ui-pressable truncate text-left text-[10px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
+                  class="ui-pressable truncate text-left text-[11px] text-[var(--p-text-2)] hover:text-[var(--p-text)]"
                   @click.stop="previewKeyDouble(idx)"
                 >
                   按两次 · {{ keyDoubleShortLabel(idx) }}
@@ -708,13 +708,13 @@ const activeSlotLegend = computed(() => {
                 v-if="previewHint"
                 key="active"
                 data-testid="deck-virtual-preview"
-                class="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium"
+                class="inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium"
                 style="background: var(--p-canvas); color: var(--p-text); box-shadow: var(--p-bento-shadow);"
               >
                 <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background: var(--p-accent);" />
                 <span class="truncate">{{ previewHint }}</span>
               </div>
-              <span v-else key="idle" class="text-[10.5px] text-[var(--p-text-3)]">
+              <span v-else key="idle" class="text-[11.5px] text-[var(--p-text-3)]">
                 仅预览
               </span>
             </Transition>
@@ -724,7 +724,7 @@ const activeSlotLegend = computed(() => {
             v-if="latestRealEvent"
             data-testid="studio-last-event"
             :title="latestRealEvent.human.rawDetail"
-            class="flex w-full items-center justify-center gap-1.5 truncate rounded-[7px] px-2 py-1 text-[10.5px] text-[var(--p-text-2)]"
+            class="flex w-full items-center justify-center gap-1.5 truncate rounded-[7px] px-2 py-1 text-[11.5px] text-[var(--p-text-2)]"
             style="background: var(--p-canvas); box-shadow: var(--p-ring);"
           >
             <span
@@ -746,7 +746,7 @@ const activeSlotLegend = computed(() => {
         <!-- Slot Segmented Bar -->
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div
-            class="seg-track h-[28px] w-full max-w-[236px]"
+            class="seg-track h-[30px] w-full max-w-[252px]"
             style="--seg-count: 4;"
             :style="{ '--seg-index': selectedSlotIndex }"
             role="tablist"
@@ -773,7 +773,7 @@ const activeSlotLegend = computed(() => {
               v-if="savedWhisper"
               key="saved"
               data-testid="inspector-saved-whisper"
-              class="inline-flex items-center gap-1 text-[11.5px] font-medium"
+              class="inline-flex items-center gap-1 text-[12.5px] font-medium"
               style="color: var(--p-green);"
             >
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -781,7 +781,7 @@ const activeSlotLegend = computed(() => {
               </svg>
               已保存
             </span>
-            <span v-else key="hint" class="text-[11px] text-[var(--p-text-3)] truncate">
+            <span v-else key="hint" class="text-[12px] text-[var(--p-text-3)] truncate">
               {{ activeSlotLegend || "修改即时生效" }}
             </span>
           </Transition>
@@ -794,7 +794,7 @@ const activeSlotLegend = computed(() => {
               <div class="meso-row-compact flex-wrap">
                 <div class="meso-row-title">触发方式</div>
                 <div
-                  class="seg-track h-[28px] w-[156px] shrink-0"
+                  class="seg-track h-[30px] w-[172px] shrink-0"
                   style="--seg-count: 2;"
                   :style="{ '--seg-index': isSelectedPTT ? 1 : 0 }"
                 >
@@ -840,7 +840,7 @@ const activeSlotLegend = computed(() => {
                       v-model="pttCustomKey"
                       data-testid="ptt-custom-keys-input"
                       placeholder="例如: right_opt"
-                      class="ui-input w-[138px] font-mono text-[11.5px]"
+                      class="ui-input w-[144px] font-mono text-[12.5px]"
                       @keydown.enter.prevent="saveCustomPTTKeys"
                     />
                     <button

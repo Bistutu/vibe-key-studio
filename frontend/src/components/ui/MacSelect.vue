@@ -404,16 +404,16 @@ onUnmounted(() => {
 }
 
 .mac-select-sm {
-  height: 28px;
+  height: 30px;
   padding: 0 26px 0 10px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1;
 }
 
 .mac-select-xs {
-  height: 24px;
+  height: 26px;
   padding: 0 24px 0 8px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   line-height: 1;
 }
 
@@ -480,7 +480,7 @@ onUnmounted(() => {
 
 .mac-select-group {
   padding: 5px 8px 3px 22px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--p-text-3);
   letter-spacing: 0.02em;
@@ -497,13 +497,13 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   width: 100%;
-  height: 26px;
+  height: 28px;
   padding: 0 8px 0 6px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--p-text);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;

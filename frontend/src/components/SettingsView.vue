@@ -407,7 +407,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div class="meso-row-title">模式</div>
               <div
-                class="seg-track h-[28px] w-[168px] shrink-0"
+                class="seg-track h-[30px] w-[176px] shrink-0"
                 style="--seg-count: 3;"
                 :style="{ '--seg-index': themeIndex }"
                 role="radiogroup"
@@ -431,7 +431,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div class="meso-row-title">窗口样式</div>
               <div
-                class="seg-track h-[28px] w-[168px] shrink-0"
+                class="seg-track h-[30px] w-[176px] shrink-0"
                 style="--seg-count: 3;"
                 :style="{ '--seg-index': windowStyleIndex }"
                 role="radiogroup"
@@ -505,7 +505,7 @@ onUnmounted(() => {
               <div class="flex items-center gap-1.5">
                 <input
                   v-model="pttCustomKey"
-                  class="ui-input w-[140px] font-mono text-[11.5px]"
+                  class="ui-input w-[144px] font-mono text-[12.5px]"
                   @keydown.enter.prevent="saveCustomPttKey"
                 />
                 <button type="button" class="ui-btn-secondary" @click="saveCustomPttKey">保存</button>
@@ -774,7 +774,7 @@ onUnmounted(() => {
         <section>
           <div class="mb-2 flex items-center justify-between">
             <div class="meso-section-title mb-0">生效的 AI 应用</div>
-            <span class="text-[11.5px] text-[var(--p-text-3)] tabular-nums">
+            <span class="text-[12.5px] text-[var(--p-text-3)] tabular-nums">
               已启用 {{ state.targets.filter((t) => t.enabled !== false).length }} / {{ state.targets.length }}
             </span>
           </div>
@@ -787,12 +787,12 @@ onUnmounted(() => {
             >
               <div class="flex min-w-0 items-center gap-2.5">
                 <span
-                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-semibold text-white"
+                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[12px] font-semibold text-white"
                   :style="{ backgroundColor: target.accentColor }"
                 >
                   {{ target.name.slice(0, 1).toUpperCase() }}
                 </span>
-                <span class="truncate text-[13px] font-medium text-[var(--p-text)]">
+                <span class="truncate text-[14px] font-medium text-[var(--p-text)]">
                   {{ target.name }}
                 </span>
                 <span :class="getStatusMeta(target.status).badgeClass">
@@ -855,7 +855,7 @@ onUnmounted(() => {
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">
-                <div class="meso-row-title font-mono text-[12px]">{{ state.hookServerUrl }}/v1/hook/&lt;target&gt;</div>
+                <div class="meso-row-title font-mono text-[13px]">{{ state.hookServerUrl }}/v1/hook/&lt;target&gt;</div>
                 <div class="meso-row-sub">本地 HTTP 状态上报</div>
               </div>
               <button
@@ -950,8 +950,8 @@ onUnmounted(() => {
               style="border-top: 1px solid var(--p-line-subtle);"
             >
               <div class="meso-row-compact">
-                <div class="text-[12px] text-[var(--p-text-2)]">前景 / 进程探测延迟</div>
-                <div class="font-mono text-[11.5px] text-[var(--p-text)] tabular-nums">
+                <div class="text-[13px] text-[var(--p-text-2)]">前景 / 进程探测延迟</div>
+                <div class="font-mono text-[12.5px] text-[var(--p-text)] tabular-nums">
                   {{ selfCheckReport.frontmostLatencyUs }} µs / {{ selfCheckReport.runningLatencyUs }} µs
                 </div>
               </div>
@@ -961,8 +961,8 @@ onUnmounted(() => {
                 class="meso-row-compact"
               >
                 <div class="min-w-0">
-                  <div class="text-[12.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
-                  <div class="text-[11px] text-[var(--p-text-2)]">{{ item.detail }}</div>
+                  <div class="text-[13.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
+                  <div class="text-[12px] text-[var(--p-text-2)]">{{ item.detail }}</div>
                 </div>
                 <span
                   class="status-pill shrink-0"
@@ -1048,27 +1048,27 @@ onUnmounted(() => {
               <rect x="8.5" y="28" width="7" height="3" rx="1" fill="var(--p-text)" />
             </svg>
           </div>
-          <h2 class="mt-3 text-[16px] font-semibold text-[var(--p-text)]">Vibe Key Studio</h2>
-          <p class="mt-0.5 text-[12px] text-[var(--p-text-2)] tabular-nums">
+          <h2 class="mt-3 text-[17px] font-semibold text-[var(--p-text)]">Vibe Key Studio</h2>
+          <p class="mt-0.5 text-[13px] text-[var(--p-text-2)] tabular-nums">
             版本 v{{ state.appVersion }} · Native macOS 硬件控制中心
           </p>
 
           <div class="meso-group mt-6 w-full text-left">
             <div class="meso-row-compact">
               <span class="meso-row-title">运行平台</span>
-              <span class="font-mono text-[11.5px] text-[var(--p-text-2)]">
+              <span class="font-mono text-[12.5px] text-[var(--p-text-2)]">
                 {{ state.platform }} / {{ state.arch }}
               </span>
             </div>
             <div class="meso-row-compact">
               <span class="meso-row-title">Go 运行时</span>
-              <span class="font-mono text-[11.5px] text-[var(--p-text-2)]">
+              <span class="font-mono text-[12.5px] text-[var(--p-text-2)]">
                 {{ state.goVersion }}
               </span>
             </div>
             <div class="meso-row-compact">
               <span class="meso-row-title">硬件适配</span>
-              <span class="text-[12px] text-[var(--p-text-2)]">Ulanzi AU05 Vibe Key (2.4GHz HID)</span>
+              <span class="text-[13px] text-[var(--p-text-2)]">Ulanzi AU05 Vibe Key (2.4GHz HID)</span>
             </div>
           </div>
         </section>

@@ -100,12 +100,12 @@ function isTargetLocked(targetId: string): boolean {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto overscroll-contain px-6 py-2.5" data-testid="home-view">
+  <div class="h-full overflow-y-auto overscroll-contain px-6 py-2" data-testid="home-view">
     <div class="meso-home-container flex min-h-full flex-col items-center justify-center">
       <!-- Time-Aware Greeting (Dead-Center Proportional Scale) -->
       <div
         class="flex items-center gap-2 font-semibold tracking-[-0.02em] text-[var(--p-text)]"
-        style="font-size: clamp(16px, 3.0cqh, 21px);"
+        style="font-size: clamp(19px, 3.4cqh, 24px);"
       >
         <svg
           v-if="greeting.period === 'morning'"
@@ -166,11 +166,11 @@ function isTargetLocked(targetId: string): boolean {
         />
 
         <div
-          class="flex items-center gap-2 text-[11.5px] text-[var(--p-text-2)] tabular-nums"
-          style="margin-top: clamp(6px, 1.2cqh, 10px);"
+          class="flex items-center gap-2 text-[13px] text-[var(--p-text-2)] tabular-nums"
+          style="margin-top: clamp(5px, 1.1cqh, 9px);"
           :title="batteryVoltageText ? `电池电压 ${batteryVoltageText}` : undefined"
         >
-          <span class="font-semibold text-[var(--p-text)]">AU05 Vibe Key</span>
+          <span class="text-[14px] font-semibold text-[var(--p-text)]">AU05 Vibe Key</span>
           <span class="opacity-40">·</span>
           <span class="inline-flex items-center gap-1">
             <svg width="14" height="10" viewBox="0 0 16 10" fill="none" aria-hidden="true">
@@ -192,7 +192,7 @@ function isTargetLocked(targetId: string): boolean {
         <button
           type="button"
           data-testid="home-open-device-btn"
-          class="home-cta-pill ui-pressable mt-1.5 inline-flex h-[26px] items-center gap-1 rounded-full px-3 text-[11.5px] font-medium text-[var(--p-text)] cursor-pointer"
+          class="home-cta-pill ui-pressable mt-1.5 inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[var(--p-text)] cursor-pointer"
           @click="emit('openDevice')"
         >
           <span>按键配置</span>
@@ -214,13 +214,13 @@ function isTargetLocked(targetId: string): boolean {
         aria-label="目标应用"
         data-testid="home-target-rail"
         class="flex max-w-full items-center justify-center gap-1.5"
-        style="margin-top: clamp(10px, 2.0cqh, 18px);"
+        style="margin-top: clamp(9px, 1.8cqh, 16px);"
       >
         <button
           type="button"
           data-testid="home-target-auto"
           :aria-pressed="isAutoFollow"
-          class="home-target-pill ui-pressable inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium cursor-pointer"
+          class="home-target-pill ui-pressable inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium cursor-pointer"
           :class="isAutoFollow ? 'is-active' : ''"
           @click="emit('selectAutoMode')"
         >
@@ -241,7 +241,7 @@ function isTargetLocked(targetId: string): boolean {
           type="button"
           :data-testid="`home-target-${target.id}`"
           :aria-pressed="isTargetLocked(target.id)"
-          class="home-target-pill ui-pressable inline-flex h-[28px] min-w-0 max-w-[132px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium cursor-pointer"
+          class="home-target-pill ui-pressable inline-flex h-[30px] min-w-0 max-w-[144px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium cursor-pointer"
           :class="isTargetLocked(target.id) ? 'is-active' : ''"
           @click="emit('selectLockedTarget', target.id)"
         >
@@ -258,7 +258,7 @@ function isTargetLocked(targetId: string): boolean {
           data-testid="home-target-more"
           title="全部 AI 应用"
           aria-label="查看全部 AI 应用"
-          class="home-target-pill ui-pressable inline-flex h-[28px] shrink-0 items-center justify-center rounded-full px-2.5 text-[12px] font-medium cursor-pointer"
+          class="home-target-pill ui-pressable inline-flex h-[30px] shrink-0 items-center justify-center rounded-full px-2.5 text-[13px] font-medium cursor-pointer"
           @click="emit('openApps')"
         >
           ···
@@ -268,29 +268,29 @@ function isTargetLocked(targetId: string): boolean {
       <!-- Bottom Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760) -->
       <div
         class="grid w-full grid-cols-12"
-        style="margin-top: clamp(12px, 2.2cqh, 20px); gap: clamp(8px, 1.6cqh, 13px);"
+        style="margin-top: clamp(10px, 2.0cqh, 18px); gap: clamp(8px, 1.6cqh, 13px);"
       >
         <!-- Bento Left: Today's Taps & Voice + 24h Histogram -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-3 text-left sm:col-span-8"
+          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-2.5 text-left sm:col-span-8"
           data-testid="home-stats-card"
           @click="emit('openStats')"
         >
           <div class="flex items-start justify-between gap-2">
             <div>
-              <div class="text-[11.5px] font-medium text-[var(--p-text-2)]">今日点按</div>
+              <div class="text-[13px] font-medium text-[var(--p-text-2)]">今日点按</div>
               <div class="mt-1 flex items-baseline gap-2">
                 <span
                   data-testid="home-today-taps"
-                  class="text-[21px] font-semibold leading-none tracking-[-0.025em] text-[var(--p-text)] tabular-nums"
+                  class="text-[23px] font-semibold leading-none tracking-[-0.025em] text-[var(--p-text)] tabular-nums"
                 >
                   {{ usageStats.todayTaps }}
                 </span>
               </div>
             </div>
             <span
-              class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+              class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-medium tabular-nums"
               style="background: var(--p-purple-soft); color: var(--p-purple);"
             >
               语音 {{ usageStats.todayVoice }}
@@ -298,8 +298,8 @@ function isTargetLocked(targetId: string): boolean {
           </div>
 
           <!-- 24-Slot Hourly Activity Bar Chart -->
-          <div class="mt-2.5">
-            <div class="flex items-end gap-[3px]" style="height: clamp(34px, 7.2cqh, 60px);">
+          <div class="mt-2">
+            <div class="flex items-end gap-[3px]" style="height: clamp(32px, 6.8cqh, 58px);">
               <div
                 v-for="(val, hour) in usageStats.hourlyActivity"
                 :key="hour"
@@ -321,7 +321,7 @@ function isTargetLocked(targetId: string): boolean {
                 />
               </div>
             </div>
-            <div class="mt-1 flex items-center justify-between text-[10px] text-[var(--p-text-3)] tabular-nums">
+            <div class="mt-1 flex items-center justify-between text-[11px] text-[var(--p-text-3)] tabular-nums">
               <span>0</span>
               <span>12</span>
               <span>24</span>
@@ -332,18 +332,18 @@ function isTargetLocked(targetId: string): boolean {
         <!-- Bento Right: Circular Battery Ring -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-3 text-center sm:col-span-4"
+          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-2.5 text-center sm:col-span-4"
           data-testid="home-battery-card"
           :title="batteryVoltageText ? `实测电池电压 ${batteryVoltageText}` : undefined"
           @click="emit('openDevice')"
         >
-          <div class="w-full text-left text-[11.5px] font-medium text-[var(--p-text-2)]">
+          <div class="w-full text-left text-[13px] font-medium text-[var(--p-text-2)]">
             AU05 电池
           </div>
 
           <div
-            class="relative my-1 flex items-center justify-center"
-            style="width: clamp(46px, 9.2cqh, 66px); height: clamp(46px, 9.2cqh, 66px);"
+            class="relative my-0.5 flex items-center justify-center"
+            style="width: clamp(44px, 8.8cqh, 64px); height: clamp(44px, 8.8cqh, 64px);"
           >
             <svg width="100%" height="100%" viewBox="0 0 54 54" class="-rotate-90" aria-hidden="true">
               <circle
@@ -385,13 +385,13 @@ function isTargetLocked(targetId: string): boolean {
           <div>
             <div
               data-testid="home-battery-percent"
-              class="text-[13.5px] font-semibold leading-tight text-[var(--p-text)] tabular-nums"
+              class="text-[14.5px] font-semibold leading-tight text-[var(--p-text)] tabular-nums"
             >
               {{ batteryLabel }}
             </div>
             <div
               v-if="batterySubtitle"
-              class="text-[10px] text-[var(--p-text-3)] tabular-nums"
+              class="text-[11.5px] text-[var(--p-text-3)] tabular-nums"
             >
               {{ batterySubtitle }}
             </div>

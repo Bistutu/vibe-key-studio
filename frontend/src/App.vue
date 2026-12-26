@@ -538,7 +538,7 @@ function openQuickSelfCheck() {
               type="search"
               placeholder="搜索"
               aria-label="搜索设置"
-              class="ui-input ui-input-search w-full text-[12px]"
+              class="ui-input ui-input-search w-full text-[13px]"
             />
           </div>
         </div>
@@ -634,7 +634,7 @@ function openQuickSelfCheck() {
               </span>
               <span
                 data-testid="sidebar-battery"
-                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+                class="shrink-0 text-[12.5px] text-[var(--p-text-3)] tabular-nums"
               >
                 {{ sidebarBattery }}
               </span>
@@ -659,7 +659,7 @@ function openQuickSelfCheck() {
               <span
                 v-if="enabledAppsCountText"
                 data-testid="sidebar-apps-count"
-                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+                class="shrink-0 text-[12.5px] text-[var(--p-text-3)] tabular-nums"
               >
                 {{ enabledAppsCountText }}
               </span>
@@ -723,10 +723,10 @@ function openQuickSelfCheck() {
               </svg>
             </span>
             <div class="min-w-0 leading-tight">
-              <div class="truncate text-[12.5px] font-semibold text-[var(--p-text)]">Vibe Key</div>
+              <div class="truncate text-[14px] font-semibold text-[var(--p-text)]">Vibe Key</div>
               <div
                 data-testid="sidebar-version"
-                class="font-mono text-[10px] text-[var(--p-text-3)] tabular-nums"
+                class="font-mono text-[11px] text-[var(--p-text-3)] tabular-nums"
               >
                 v{{ state?.appVersion ?? "0.5.0" }}
               </div>
@@ -844,7 +844,7 @@ function openQuickSelfCheck() {
             </svg>
             <span
               data-testid="sheet-breadcrumb"
-              class="truncate text-[13px] font-medium text-[var(--p-text)]"
+              class="truncate text-[14px] font-medium text-[var(--p-text)]"
             >
               {{ breadcrumbText }}
             </span>
@@ -856,7 +856,7 @@ function openQuickSelfCheck() {
           <span
             v-if="state?.pttActive"
             data-testid="topbar-ptt-badge"
-            class="status-pill status-pill-done"
+            class="status-pill status-pill-done h-[24px] px-2.5 text-[13px]"
           >
             <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
             正在录音
@@ -866,7 +866,7 @@ function openQuickSelfCheck() {
             v-if="state && !state.permissions.accessibility"
             type="button"
             data-testid="topbar-accessibility-pill"
-            class="ui-pressable status-pill status-pill-waiting cursor-pointer"
+            class="ui-pressable status-pill status-pill-waiting h-[24px] px-2.5 text-[13px] cursor-pointer"
             style="box-shadow: 0 0 0 0.5px rgba(217, 154, 30, 0.28);"
             @click="permissionGuideOpen = true"
           >
@@ -882,13 +882,13 @@ function openQuickSelfCheck() {
       <!-- Main Sheet Content (CSS Container Query Size Context) -->
       <main class="meso-sheet-viewport min-h-0 flex-1 overflow-hidden">
         <!-- Loading -->
-        <div v-if="loading && !state" class="flex h-full items-center justify-center text-[12.5px] text-[var(--p-text-2)]">
+        <div v-if="loading && !state" class="flex h-full items-center justify-center text-[13.5px] text-[var(--p-text-2)]">
           正在连接 Vibe Key Studio...
         </div>
 
         <!-- Error -->
         <div v-else-if="loadError && !state" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <div class="text-[13.5px] font-medium text-[var(--p-text)]">{{ loadError }}</div>
+          <div class="text-[14.5px] font-medium text-[var(--p-text)]">{{ loadError }}</div>
           <button type="button" data-testid="retry-load-btn" class="ui-btn-primary" @click="loadInitialState">
             重新连接
           </button>
@@ -1061,7 +1061,7 @@ function openQuickSelfCheck() {
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="ui-pressable pointer-events-auto fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[12px] font-medium cursor-pointer"
+        class="ui-pressable pointer-events-auto fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[13px] font-medium cursor-pointer"
         style="
           transform-origin: bottom right;
           background: var(--p-elevated);
@@ -1082,7 +1082,7 @@ function openQuickSelfCheck() {
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="pointer-events-none fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[12px] font-medium"
+        class="pointer-events-none fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[13px] font-medium"
         style="
           transform-origin: bottom right;
           background: var(--p-elevated);

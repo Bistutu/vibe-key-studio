@@ -74,7 +74,7 @@ function editLayer(idx: number) {
           <div class="meso-section-title mb-0">按键模式</div>
           <span
             data-testid="recipes-switch-hint"
-            class="text-[11px] text-[var(--p-text-3)]"
+            class="text-[12px] text-[var(--p-text-3)]"
           >
             {{ switchHintText }}
           </span>
@@ -149,7 +149,7 @@ function editLayer(idx: number) {
               <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="item.dotClass" />
               <span class="meso-row-title">{{ item.label }}</span>
             </div>
-            <span class="text-[12px] text-[var(--p-text-2)]">
+            <span class="text-[13px] text-[var(--p-text-2)]">
               {{ item.mapping }}
             </span>
           </div>

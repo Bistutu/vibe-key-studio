@@ -230,7 +230,7 @@ function onToggleHook(enabled: boolean) {
             <div class="flex items-center gap-2">
               <h2
                 data-testid="app-profile-name"
-                class="truncate text-[16px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
+                class="truncate text-[17px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
               >
                 {{ target.name }}
               </h2>
@@ -240,13 +240,13 @@ function onToggleHook(enabled: boolean) {
               </span>
               <span
                 v-if="target.kind === 'custom'"
-                class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                class="rounded-full px-2 py-0.5 text-[11.5px] font-medium"
                 style="background: var(--p-field); color: var(--p-text-2);"
               >
                 自定义
               </span>
             </div>
-            <p class="mt-0.5 truncate text-[12px] text-[var(--p-text-2)]">
+            <p class="mt-0.5 truncate text-[13px] text-[var(--p-text-2)]">
               {{ cleanStatusSubtitle }}
             </p>
           </div>
@@ -334,7 +334,7 @@ function onToggleHook(enabled: boolean) {
 
           <div class="meso-row-compact">
             <div class="meso-row-title">应用识别标识</div>
-            <div class="flex min-w-0 items-center gap-2 font-mono text-[11px] text-[var(--p-text-2)]">
+            <div class="flex min-w-0 items-center gap-2 font-mono text-[12px] text-[var(--p-text-2)]">
               <span class="truncate">{{ target.bundleIds[0] || target.processNames[0] || target.id }}</span>
             </div>
           </div>
@@ -346,7 +346,7 @@ function onToggleHook(enabled: boolean) {
         <div class="mb-2 flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <div class="meso-section-title mb-0">动作快捷键</div>
-            <span class="text-[11px] text-[var(--p-text-3)]">点击录制</span>
+            <span class="text-[12px] text-[var(--p-text-3)]">点击录制</span>
           </div>
           <button
             v-if="hasAnyOverride"
@@ -366,12 +366,12 @@ function onToggleHook(enabled: boolean) {
             class="meso-row-compact"
           >
             <div class="flex min-w-0 items-center gap-2">
-              <span class="truncate text-[12.5px] font-medium text-[var(--p-text)]">
+              <span class="truncate text-[13.5px] font-medium text-[var(--p-text)]">
                 {{ item.label }}
               </span>
               <span
                 v-if="item.isOverridden"
-                class="shrink-0 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium"
+                class="shrink-0 rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium"
                 style="background: var(--p-accent-soft); color: var(--p-accent);"
               >
                 已自定义
@@ -383,7 +383,7 @@ function onToggleHook(enabled: boolean) {
                 v-if="item.isOverridden"
                 type="button"
                 :data-testid="`shortcut-reset-${item.id}`"
-                class="ui-btn-ghost text-[11px]"
+                class="ui-btn-ghost text-[12px]"
                 @click="emit('setActionShortcut', target.id, item.id, [])"
               >
                 恢复
@@ -394,7 +394,7 @@ function onToggleHook(enabled: boolean) {
                 type="button"
                 :data-testid="`shortcut-record-${item.id}`"
                 :title="recordingActionId === item.id ? '按下组合键保存，按 Esc 取消' : '点击录制快捷键'"
-                class="ui-pressable inline-flex h-[24px] min-w-[68px] items-center justify-center rounded-[6px] px-2 font-mono text-[11px] font-medium cursor-pointer"
+                class="ui-pressable inline-flex h-[26px] min-w-[72px] items-center justify-center rounded-[6px] px-2 font-mono text-[12px] font-medium cursor-pointer"
                 :style="
                   recordingActionId === item.id
                     ? {
@@ -415,7 +415,7 @@ function onToggleHook(enabled: boolean) {
 
               <kbd
                 v-else
-                class="rounded-[6px] px-2 py-0.5 font-mono text-[11px] text-[var(--p-text-2)]"
+                class="rounded-[6px] px-2 py-0.5 font-mono text-[12px] text-[var(--p-text-2)]"
                 style="background: var(--p-canvas); box-shadow: var(--p-ring);"
               >
                 {{ item.glyph }}
