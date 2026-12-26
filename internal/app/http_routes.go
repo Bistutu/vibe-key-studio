@@ -61,12 +61,13 @@ func (bc *bridgeContext) registerTargetAndProfileRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/profiles/delete", bc.handleDeleteProfile)
 }
 
-// registerKeymapAndInputRoutes 注册键位层管理、输入模拟、PTT 与动作执行路由。
+// registerKeymapAndInputRoutes 注册键位层管理、预设应用、输入模拟、PTT 与动作执行路由。
 func (bc *bridgeContext) registerKeymapAndInputRoutes(mux *http.ServeMux) {
-	// Step 1: 注册活动层切换、层更新与层重置路由。
+	// Step 1: 注册活动层切换、层更新、层重置与键位预设应用路由。
 	mux.HandleFunc("/api/active-layer", bc.handleSetLayer)
 	mux.HandleFunc("/api/layer", bc.handleUpdateLayer)
 	mux.HandleFunc("/api/layer/reset", bc.handleResetLayer)
+	mux.HandleFunc("/api/presets/apply", bc.handleApplyKeymapPreset)
 
 	// Step 2: 注册按键模拟、长按模拟、PTT 设置、动作执行与状态模拟路由。
 	mux.HandleFunc("/api/trigger", bc.handleSimulateInput)
@@ -427,6 +428,24 @@ func (bc *bridgeContext) handleResetLayer(w http.ResponseWriter, r *http.Request
 		return
 	}
 	st, err := bc.svc.ResetLayer(req.LayerIndex)
+	writeStateOrErr(w, st, err)
+}
+
+// handleApplyKeymapPreset 应用指定的内置键位预设方案并返回最新状态。
+func (bc *bridgeContext) handleApplyKeymapPreset(w http.ResponseWriter, r *http.Request) {
+	// Step 1: 解码预设 ID（兼容 presetId 与 id 字段）并应用对应预设方案。
+	var req struct {
+		PresetID string `json:"presetId"`
+		ID       string `json:"id"`
+	}
+	if !decodeBridgeJSON(w, r, &req) {
+		return
+	}
+	presetID := req.PresetID
+	if presetID == "" {
+		presetID = req.ID
+	}
+	st, err := bc.svc.ApplyKeymapPreset(presetID)
 	writeStateOrErr(w, st, err)
 }
 

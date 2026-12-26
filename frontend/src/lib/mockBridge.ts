@@ -29,7 +29,12 @@ import {
   type BridgeMode,
   type StudioBridge,
 } from "./bridgeTypes";
-import { createDefaultLayers, createInitialMockState } from "./mockData";
+import {
+  BUILTIN_KEYMAP_PRESETS,
+  createDefaultLayers,
+  createInitialMockState,
+  createPresetLayers,
+} from "./mockData";
 import { resolveLayerPreviews, resolveUsageStats } from "./studioHelpers";
 
 // 独立预览与测试使用的内存态 MockBridge，保持无上限单调统计与后端语义一致
@@ -109,7 +114,7 @@ export class MockBridge implements StudioBridge {
       return { resolved: "send", note: `智能确认 -> 发送消息到 ${target.name}` };
     }
 
-    // Step 2: 智能取消按审批中/运行中/空闲分别执行拒绝/停止/新建
+    // Step 2: 智能取消按审批中/运行中/空闲分别执行拒绝/停止/取消
     if (actionId === "smart_cancel") {
       if (target.status === "waiting_approval") {
         target.status = "idle";
@@ -121,7 +126,7 @@ export class MockBridge implements StudioBridge {
         target.statusDetail = "已中断当前生成";
         return { resolved: "stop", note: `智能取消 -> 停止 ${target.name} 生成` };
       }
-      return { resolved: "new_chat", note: `智能取消 -> 在 ${target.name} 新建会话` };
+      return { resolved: "stop", note: `智能取消 -> 取消 ${target.name} 当前操作` };
     }
 
     // Step 3: 普通动作直接返回对应中文说明
@@ -250,12 +255,53 @@ export class MockBridge implements StudioBridge {
     return this.emit();
   }
 
-  // 恢复指定功能层为出厂默认键位
+  // 恢复指定功能层为当前方案或出厂默认键位
   async resetLayer(layerIndex: number): Promise<StudioState> {
-    const defaults = createDefaultLayers();
+    // Step 1: 按当前所属预设（自定义时回退默认方案）恢复目标层键位
+    const presetId =
+      this.state.keymapPreset && this.state.keymapPreset !== "custom"
+        ? this.state.keymapPreset
+        : "k3_mode_switch";
+    const defaults = createPresetLayers(presetId);
     if (layerIndex >= 0 && layerIndex < defaults.length && layerIndex < this.state.layers.length) {
       this.state.layers[layerIndex] = defaults[layerIndex];
+    } else {
+      const fallback = createDefaultLayers();
+      if (layerIndex >= 0 && layerIndex < fallback.length && layerIndex < this.state.layers.length) {
+        this.state.layers[layerIndex] = fallback[layerIndex];
+      }
     }
+    return this.emit();
+  }
+
+  // 一键应用内置键位预设方案并钳位当前活动层索引
+  async applyKeymapPreset(presetId: string): Promise<StudioState> {
+    // Step 1: 校验预设标识并替换全部键位层
+    const meta = BUILTIN_KEYMAP_PRESETS.find((p) => p.id === presetId);
+    if (!meta) {
+      throw new Error(`未知键位预设方案: ${presetId}`);
+    }
+    const nextLayers = createPresetLayers(presetId);
+    this.state.layers = nextLayers;
+    this.state.keymapPreset = presetId;
+    if (this.state.activeLayer >= nextLayers.length) {
+      this.state.activeLayer = Math.max(0, nextLayers.length - 1);
+    }
+
+    // Step 2: 写入预设切换活动记录并广播最新状态快照
+    const target = this.getTarget(this.state.activeTargetId);
+    this.pushActivity({
+      source: "ui",
+      control: "键位方案",
+      gesture: "切换预设",
+      layerIndex: this.state.activeLayer,
+      targetId: target.id,
+      targetName: target.name,
+      actionId: "custom",
+      actionLabel: `已应用键位方案：${meta.name}`,
+      ok: true,
+      message: meta.summary,
+    });
     return this.emit();
   }
 
@@ -534,6 +580,7 @@ export class MockBridge implements StudioBridge {
     const idx = this.state.layers.findIndex((item) => item.index === layer.index);
     if (idx >= 0) {
       this.state.layers[idx] = JSON.parse(JSON.stringify(layer)) as LayerConfig;
+      this.state.keymapPreset = "custom";
     }
     return this.emit();
   }

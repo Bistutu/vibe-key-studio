@@ -173,7 +173,7 @@ func (e *ActionEngine) executeEngineAction(entry ActivityEntry, action targets.A
 		entry.LayerIndex = next
 		entry.TargetID = "system"
 		entry.TargetName = "Keymote"
-		entry.Message = fmt.Sprintf("切换到 Layer %d (%s)", next+1, e.layerName(next))
+		entry.Message = e.layerSwitchMessage(next)
 		return true, e.finishUserActivity(entry)
 
 	// Step 2: 处理目标轮换、路由模式切换与目标锁定动作。

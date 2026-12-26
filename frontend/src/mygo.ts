@@ -137,6 +137,15 @@ export interface KeySlotView {
   doubleTarget?: string;
 }
 
+export interface KeymapPresetInfo {
+  id: string;
+  name: string;
+  description: string;
+  summary: string;
+  layerCount: number;
+  isDefault?: boolean;
+}
+
 /** KnobView 描述 AU05 无极旋钮的旋转、短按、双击与长按绑定视图。 */
 export interface KnobView {
   cw: string;
@@ -149,6 +158,7 @@ export interface KnobView {
 /** LayerView 描述一个功能层在前端展示与保存时的结构。 */
 export interface LayerView {
   index: number;
+  id?: string;
   name: string;
   subtitle: string;
   keys: KeySlotView[];
@@ -211,6 +221,8 @@ export interface StudioState {
   frontmostBundleId: string;
   frontmostAppName: string;
   activeLayer: number;
+  keymapPreset: string;
+  keymapPresets: KeymapPresetInfo[];
   hookServerUrl: string;
   hookServerRunning: boolean;
   ptt: PTTConfig;
@@ -261,6 +273,8 @@ export interface UsageStats {
  * 为 MyGo 绑定与本地回环 HTTP/SSE 桥接提供并发安全的统一 RPC 入口。
  */
 export const StudioService = {
+  /** ApplyKeymapPreset 一键切换并持久化指定的内置键位预设方案，自动钳位活动层索引并同步双击检测。 */
+  applyKeymapPreset: bind<[string], StudioState>("StudioService.ApplyKeymapPreset", (presetID: string) => [presetID]),
   /** ClearActivities 清空最近 100 条活动日志显示，但绝不影响持久化使用统计计数器。 */
   clearActivities: bind<[], StudioState>("StudioService.ClearActivities", () => []),
   /** CycleTarget 按步长在已启用的 AI 目标应用之间循环切换并锁定。 */

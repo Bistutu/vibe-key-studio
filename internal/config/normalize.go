@@ -52,13 +52,14 @@ func (c *AppConfig) Normalize() {
 		c.HookPort = DefaultHookPort
 	}
 
-	// Step 2: 规范化硬件参数、PTT 配置与全部键位层。
+	// Step 2: 规范化硬件参数、PTT 配置、全部键位层与预设识别标识。
 	normalizeDevicePrefs(&c.Device)
 	c.PTT.Normalize()
 	c.Layers = normalizeLayers(c.Layers)
 	if c.ActiveLayer < 0 || c.ActiveLayer >= len(c.Layers) {
 		c.ActiveLayer = 0
 	}
+	c.KeymapPreset = DetectKeymapPreset(c.Layers)
 
 	// Step 3: 去重排序禁用目标列表并清洗快捷键覆盖映射。
 	c.DisabledTargets = normalizeDisabledTargets(c.DisabledTargets)
@@ -99,13 +100,16 @@ func normalizeDevicePrefs(d *DevicePrefs) {
 	}
 }
 
-// normalizeLayers 补齐缺失的键位层、按键槽位与默认旋钮双击绑定。
+// normalizeLayers 补齐缺失的键位层、按键槽位与默认旋钮双击绑定（支持 2 层与 3 层等任意 >=1 层配置）。
 func normalizeLayers(layers []LayerConfig) []LayerConfig {
-	// Step 1: 若未配置任何键位层则回退到默认 3 层定义。
+	// Step 1: 若未配置任何键位层则回退到默认键位方案。
 	if len(layers) == 0 {
 		layers = DefaultLayers()
 	}
 	defaultDoublePress := map[string]string{
+		"scroll-mode":  "next_session",
+		"session-mode": "quick_switcher",
+		"app-mode":     "toggle_follow_mode",
 		"active-agent": "next_session",
 		"app-switcher": "toggle_follow_mode",
 		"workspace":    "quick_switcher",

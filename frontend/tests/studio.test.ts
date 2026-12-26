@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildSmartScenarios,
   captureShortcutFromKeyEvent,
+  describeKnobRotaryMode,
   describeLayerSwitchHint,
   formatCleanStatusDetail,
   formatCompactDeviceBadge,
   formatDeviceStatusPill,
   formatHumanActivity,
+  formatLayerShortName,
   formatShortcutGlyphs,
   formatSidebarBattery,
   formatTriggerKeys,
@@ -92,19 +95,39 @@ describe("studioHelpers", () => {
     assert.equal(activePtt.label, "正在录音...");
     assert.equal(activePtt.tone, "success");
 
-    const confirmSlot = { label: "确认/发送", mode: "tap_hold" as const, short: "smart_confirm" as const, long: "focus" as const };
-    assert.equal(resolveKeyPreviewClient(confirmSlot, "idle", defaultPTT, false).label, "发送消息");
+    const confirmSlot = {
+      label: "确认/发送",
+      mode: "tap_hold" as const,
+      short: "smart_confirm" as const,
+      double: "smart_cancel" as const,
+      long: "new_chat" as const,
+    };
+    const idleConfirm = resolveKeyPreviewClient(confirmSlot, "idle", defaultPTT, false);
+    assert.equal(idleConfirm.label, "发送消息");
+    assert.equal(idleConfirm.sublabel, "双击取消");
     const approvePreview = resolveKeyPreviewClient(confirmSlot, "waiting_approval", defaultPTT, false);
     assert.equal(approvePreview.label, "批准操作");
+    assert.equal(approvePreview.sublabel, "双击拒绝");
     assert.equal(approvePreview.actionId, "approve");
     assert.equal(approvePreview.tone, "warning");
 
-    const cancelSlot = { label: "停止/新建", mode: "tap_hold" as const, short: "smart_cancel" as const, long: "new_chat" as const };
-    assert.equal(resolveKeyPreviewClient(cancelSlot, "idle", defaultPTT, false).actionId, "new_chat");
+    const cancelSlot = { label: "停止/取消", mode: "tap_hold" as const, short: "smart_cancel" as const, long: "new_chat" as const };
+    assert.equal(resolveKeyPreviewClient(cancelSlot, "idle", defaultPTT, false).actionId, "stop");
     assert.equal(resolveKeyPreviewClient(cancelSlot, "running", defaultPTT, false).actionId, "stop");
     const rejectPreview = resolveKeyPreviewClient(cancelSlot, "waiting_approval", defaultPTT, false);
     assert.equal(rejectPreview.actionId, "reject");
     assert.equal(rejectPreview.tone, "danger");
+
+    const modeSlot = {
+      label: "切换模式",
+      mode: "tap_hold" as const,
+      short: "next_layer" as const,
+      double: "prev_layer" as const,
+      long: "new_chat" as const,
+    };
+    const modePreview = resolveKeyPreviewClient(modeSlot, "idle", defaultPTT, false);
+    assert.equal(modePreview.label, "切换模式");
+    assert.equal(modePreview.sublabel, "双击 上一模式");
   });
 
   it("resolves all 3 layer key previews in order", () => {
@@ -313,6 +336,46 @@ describe("studioHelpers", () => {
       label: "按两次 K2 切模式",
       slot: "key1",
     });
+
+    const k3ModeLayer: LayerConfig = {
+      index: 0,
+      id: "scroll-mode",
+      name: "对话滚动",
+      subtitle: "",
+      keys: [
+        { mode: "push_to_talk", short: "voice_toggle", double: "none", long: "dictation", label: "语音" },
+        { mode: "tap_hold", short: "smart_confirm", double: "smart_cancel", long: "new_chat", label: "发送" },
+        { mode: "tap_hold", short: "next_layer", double: "prev_layer", long: "new_chat", label: "切换模式" },
+      ],
+      knob: { cw: "scroll_down", ccw: "scroll_up", press: "focus", doublePress: "next_session", longPress: "next_layer" },
+    };
+    assert.deepEqual(describeLayerSwitchHint(k3ModeLayer), {
+      label: "按 K3 切模式",
+      slot: "key2",
+    });
+
+    assert.equal(formatLayerShortName(k3ModeLayer, 0), "对话滚动");
+    assert.equal(formatLayerShortName({ ...k3ModeLayer, id: "active-agent", name: "活跃 Agent" }, 0), "助手");
+    assert.equal(describeKnobRotaryMode(k3ModeLayer), "滚屏");
+    assert.equal(
+      describeKnobRotaryMode({ ...k3ModeLayer, knob: { ...k3ModeLayer.knob, cw: "next_session", ccw: "prev_session" } }),
+      "上下会话"
+    );
+    assert.equal(
+      describeKnobRotaryMode({ ...k3ModeLayer, knob: { ...k3ModeLayer.knob, cw: "cycle_target", ccw: "prev_target" } }),
+      "切应用"
+    );
+
+    const k3Scenarios = buildSmartScenarios(k3ModeLayer);
+    assert.deepEqual(
+      k3Scenarios.map((s) => s.mapping),
+      ["K2 单击批准 · 双击拒绝", "K2 单击发送 · 双击停止", "K2 单击发送 · 双击取消"]
+    );
+    const classicScenarios = buildSmartScenarios(baseLayer);
+    assert.deepEqual(
+      classicScenarios.map((s) => s.mapping),
+      ["K2 批准 · K3 拒绝", "K2 发送 · K3 停止", "K2 发送 · K3 取消"]
+    );
 
     const unboundLayer: LayerConfig = {
       ...baseLayer,

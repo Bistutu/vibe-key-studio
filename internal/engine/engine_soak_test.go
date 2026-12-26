@@ -36,31 +36,41 @@ func TestResolveKeyPreviewAndResetLayer(t *testing.T) {
 	}
 	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
 
-	// Key 2 & Key 3 dynamically reflect live AgentStatus.
+	// Key 2 dynamically reflects live AgentStatus & surfaces double-tap cancel hint; Key 3 shows "切换模式".
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusWaitingApproval, Source: "hook"})
 	p1 := eng.ResolveKeyPreview(0, 1)
 	p2 := eng.ResolveKeyPreview(0, 2)
-	if p1.Label != "批准操作" || p1.Tone != "warning" || p1.ActionID != targets.ActionApprove {
-		t.Fatalf("expected waiting_approval Key 2 preview = 批准操作/warning, got %+v", p1)
+	if p1.Label != "批准操作" || p1.Sublabel != "等待审批 · 双击拒绝" || p1.Tone != "warning" || p1.ActionID != targets.ActionApprove {
+		t.Fatalf("expected waiting_approval Key 2 preview = 批准操作/warning with double reject hint, got %+v", p1)
 	}
-	if p2.Label != "拒绝操作" || p2.Tone != "danger" || p2.ActionID != targets.ActionReject {
-		t.Fatalf("expected waiting_approval Key 3 preview = 拒绝操作/danger, got %+v", p2)
+	if p2.Label != "切换模式" || p2.Tone != "neutral" || p2.ActionID != targets.ActionNextLayer {
+		t.Fatalf("expected default Key 3 preview = 切换模式/next_layer, got %+v", p2)
 	}
 
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
 	p1 = eng.ResolveKeyPreview(0, 1)
-	p2 = eng.ResolveKeyPreview(0, 2)
-	if p1.Label != "发送消息" || p1.Tone != "accent" || p1.ActionID != targets.ActionSend {
-		t.Fatalf("expected running Key 2 preview = 发送消息/accent, got %+v", p1)
-	}
-	if p2.Label != "停止生成" || p2.Tone != "warning" || p2.ActionID != targets.ActionStop {
-		t.Fatalf("expected running Key 3 preview = 停止生成/warning, got %+v", p2)
+	if p1.Label != "发送消息" || p1.Sublabel != "双击取消" || p1.Tone != "accent" || p1.ActionID != targets.ActionSend {
+		t.Fatalf("expected running Key 2 preview = 发送消息/双击取消/accent, got %+v", p1)
 	}
 
+	// Classic three-layer preset still exposes dynamic smart_cancel previews on Key 3 (without opening new_chat when idle).
+	if err := eng.ApplyKeymapPreset(config.PresetClassicThreeLayer); err != nil {
+		t.Fatalf("ApplyKeymapPreset(classic): %v", err)
+	}
+	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusWaitingApproval, Source: "hook"})
+	if p := eng.ResolveKeyPreview(0, 2); p.Label != "拒绝操作" || p.Tone != "danger" || p.ActionID != targets.ActionReject {
+		t.Fatalf("expected classic waiting_approval Key 3 preview = 拒绝操作/danger, got %+v", p)
+	}
+	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusRunning, Source: "hook"})
+	if p := eng.ResolveKeyPreview(0, 2); p.Label != "停止生成" || p.Tone != "warning" || p.ActionID != targets.ActionStop {
+		t.Fatalf("expected classic running Key 3 preview = 停止生成/warning, got %+v", p)
+	}
 	mgr.UpdateStatus(targets.StatusSnapshot{TargetID: "antigravity", Status: targets.StatusIdle, Source: "hook"})
-	p2 = eng.ResolveKeyPreview(0, 2)
-	if p2.Label != "新建会话" || p2.Tone != "neutral" || p2.ActionID != targets.ActionNewChat {
-		t.Fatalf("expected idle Key 3 preview = 新建会话/neutral, got %+v", p2)
+	if p := eng.ResolveKeyPreview(0, 2); p.Label != "取消 / 停止" || p.Tone != "neutral" || p.ActionID != targets.ActionStop {
+		t.Fatalf("expected classic idle Key 3 preview = 取消 / 停止/stop, got %+v", p)
+	}
+	if err := eng.ApplyKeymapPreset(config.PresetK3ModeSwitch); err != nil {
+		t.Fatalf("ApplyKeymapPreset(default): %v", err)
 	}
 
 	// Mutate Layer 0 Key 2 and verify ResetLayer restores factory default.

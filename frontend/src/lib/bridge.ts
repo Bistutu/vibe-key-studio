@@ -132,6 +132,11 @@ class MyGoBridge implements StudioBridge {
     return (await StudioService.setLayer(layerIndex)) as unknown as StudioState;
   }
 
+  // 一键切换并应用内置键位预设方案
+  async applyKeymapPreset(presetId: string): Promise<StudioState> {
+    return (await StudioService.applyKeymapPreset(presetId)) as unknown as StudioState;
+  }
+
   // 保存单层按键与旋钮配置
   async updateLayer(layer: LayerConfig): Promise<StudioState> {
     return (await StudioService.updateLayerKeymap(
@@ -359,6 +364,10 @@ class HttpBridge implements StudioBridge {
   // 切换当前功能层
   setActiveLayer(layerIndex: number): Promise<StudioState> {
     return this.request<StudioState>("/api/active-layer", { layerIndex });
+  }
+  // 一键应用内置键位预设方案
+  applyKeymapPreset(presetId: string): Promise<StudioState> {
+    return this.request<StudioState>("/api/presets/apply", { presetId });
   }
   // 保存单层键位配置
   updateLayer(layer: LayerConfig): Promise<StudioState> {

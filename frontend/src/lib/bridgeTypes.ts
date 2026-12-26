@@ -34,6 +34,7 @@ export interface StudioBridge {
   setLockedTarget(targetId: string): Promise<StudioState>;
   setActiveTarget(targetId: string, lock?: boolean): Promise<StudioState>;
   setActiveLayer(layerIndex: number): Promise<StudioState>;
+  applyKeymapPreset(presetId: string): Promise<StudioState>;
   resetLayer(layerIndex: number): Promise<StudioState>;
   updateLayer(layer: LayerConfig): Promise<StudioState>;
   triggerControl(control: ControlIndex, gesture: GestureKind): Promise<StudioState>;

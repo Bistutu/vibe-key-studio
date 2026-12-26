@@ -702,7 +702,7 @@ func TestAppConfigDisabledTargetsHelpersAndPersistence(t *testing.T) {
 
 func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 	cfg := DefaultConfig()
-	wantDefaults := []string{"next_session", "toggle_follow_mode", "quick_switcher"}
+	wantDefaults := []string{"next_session", "quick_switcher", "toggle_follow_mode"}
 	for i, want := range wantDefaults {
 		if got := cfg.Layers[i].Knob.DoublePress; got != want {
 			t.Fatalf("default layer %d DoublePress = %q, want %q", i, got, want)
@@ -712,7 +712,7 @@ func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 		}
 	}
 
-	// Legacy config.json (no doublePress field on default layers) must backfill defaults on Load().
+	// Legacy config.json (no doublePress field on classic layers) must backfill defaults on Load().
 	store, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -732,7 +732,8 @@ func TestKnobDoublePressDefaultsLegacyUpgradeAndExplicitDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load legacy config: %v", err)
 	}
-	for i, want := range wantDefaults {
+	wantLegacyDefaults := []string{"next_session", "toggle_follow_mode", "quick_switcher"}
+	for i, want := range wantLegacyDefaults {
 		if got := upgraded.Layers[i].Knob.DoublePress; got != want {
 			t.Fatalf("upgraded layer %d DoublePress = %q, want %q", i, got, want)
 		}
@@ -761,10 +762,11 @@ func TestKeyDoubleDeviceFeelAndShortcutOverrides(t *testing.T) {
 		t.Fatalf("unexpected default gesture/scroll prefs: %+v", cfg.Device)
 	}
 	cfg.Normalize()
+	wantDoubles := []string{"none", "smart_cancel", "prev_layer"}
 	for i, layer := range cfg.Layers {
 		for k, slot := range layer.Keys {
-			if slot.Double != "none" || slot.EffectiveDouble() != "" {
-				t.Fatalf("layer %d key %d expected default Double=\"none\", got %+v", i, k, slot)
+			if slot.Double != wantDoubles[k] {
+				t.Fatalf("layer %d key %d expected default Double=%q, got %+v", i, k, wantDoubles[k], slot)
 			}
 		}
 	}

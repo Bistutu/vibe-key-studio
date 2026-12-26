@@ -10,7 +10,12 @@ import RecipesView from "./components/RecipesView.vue";
 import SettingsView, { type SettingsSection } from "./components/SettingsView.vue";
 import StatsView from "./components/StatsView.vue";
 import { studioBridge as bridge } from "./lib/bridge";
-import { formatSidebarBattery, shouldApplyRevision } from "./lib/studioHelpers";
+import {
+  describeLayerSwitchHint,
+  formatLayerShortName,
+  formatSidebarBattery,
+  shouldApplyRevision,
+} from "./lib/studioHelpers";
 import {
   type CustomProfileInput,
   type SelfCheckReport,
@@ -60,12 +65,34 @@ const selfCheckReport = ref<SelfCheckReport | null>(null);
 const runningSelfCheck = ref(false);
 const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
 
-const quickstartRows: { gesture: string; desc: string }[] = [
-  { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
-  { gesture: "按两次旋钮", desc: "切换下一个会话" },
-  { gesture: "长按旋钮", desc: "切换 助手 / 切换 / 工作区" },
-  { gesture: "按住 K1", desc: "豆包语音按住说话" },
-];
+const quickstartRows = computed<{ gesture: string; desc: string }[]>(() => {
+  const layers = state.value?.layers ?? [];
+  const active = layers[state.value?.activeLayer ?? 0] ?? layers[0] ?? null;
+  const switchHint = describeLayerSwitchHint(active);
+  const modeNames = layers.map((layer, idx) => formatLayerShortName(layer, idx)).join(" ⇄ ");
+  if (switchHint.slot === "key2") {
+    return [
+      { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+      { gesture: "按住 K1", desc: "豆包语音按住说话" },
+      { gesture: "按 K2", desc: "单击发送 / 双击取消" },
+      { gesture: "按 K3", desc: `切换旋钮模式（${modeNames || "滚屏 ⇄ 会话"}）` },
+    ];
+  }
+  return [
+    { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+    { gesture: "按两次旋钮", desc: "切换下一个会话" },
+    { gesture: switchHint.label.replace("切模式", ""), desc: `切换 ${modeNames || "助手 / 切换 / 工作区"}` },
+    { gesture: "按住 K1", desc: "豆包语音按住说话" },
+  ];
+});
+
+// 循环切换到下一个旋钮模式/功能层
+function cycleActiveLayer() {
+  const len = state.value?.layers.length ?? 0;
+  if (len <= 1 || !state.value) return;
+  const nextIdx = (state.value.activeLayer + 1) % len;
+  runMutation(() => bridge.setActiveLayer(nextIdx));
+}
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
@@ -1019,6 +1046,7 @@ function onHelpWindowResize() {
             @open-device="navigateTo({ kind: 'device' })"
             @open-apps="navigateTo({ kind: 'apps' })"
             @open-stats="navigateTo({ kind: 'stats' })"
+            @cycle-layer="cycleActiveLayer"
             @select-auto-mode="runMutation(() => bridge.setRoutingMode('auto_follow'))"
             @select-locked-target="runMutation(() => bridge.setLockedTarget($event))"
           />
@@ -1029,6 +1057,7 @@ function onHelpWindowResize() {
             :state="state"
             :active-target="activeTarget"
             @select-layer="runMutation(() => bridge.setActiveLayer($event))"
+            @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换键位预设方案')"
             @reset-layer="runMutation(() => bridge.resetLayer($event), '已恢复当前层默认键位')"
             @update-layer="runMutation(() => bridge.updateLayer($event))"
             @update-ptt="runMutation(() => bridge.updatePTTConfig($event))"
@@ -1089,6 +1118,7 @@ function onHelpWindowResize() {
             :state="state"
             :active-target="activeTarget"
             @select-layer="runMutation(() => bridge.setActiveLayer($event), '已切换功能层')"
+            @apply-preset="runMutation(() => bridge.applyKeymapPreset($event), '已切换键位预设方案')"
             @open-device="navigateTo({ kind: 'device' })"
           />
 

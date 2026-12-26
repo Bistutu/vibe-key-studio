@@ -318,7 +318,7 @@ func (a *ProfileAdapter) resolveSmartAction(ctx context.Context, action ActionID
 	case StatusRunning:
 		return ActionStop
 	default:
-		return ActionNewChat
+		return ActionStop
 	}
 }
 

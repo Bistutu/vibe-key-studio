@@ -84,6 +84,7 @@ type KnobView struct {
 // LayerView 描述一个功能层在前端展示与保存时的结构。
 type LayerView struct {
 	Index    int           `json:"index"`
+	ID       string        `json:"id,omitempty"`
 	Name     string        `json:"name"`
 	Subtitle string        `json:"subtitle"`
 	Keys     []KeySlotView `json:"keys"`
@@ -173,8 +174,10 @@ type StudioState struct {
 	ActiveTargetID      string                 `json:"activeTargetId"`
 	FrontmostBundleID   string                 `json:"frontmostBundleId"`
 	FrontmostAppName    string                 `json:"frontmostAppName"`
-	ActiveLayer         int                    `json:"activeLayer"`
-	HookServerURL       string                 `json:"hookServerUrl"`
+	ActiveLayer         int                       `json:"activeLayer"`
+	KeymapPreset        string                    `json:"keymapPreset"`
+	KeymapPresets       []config.KeymapPresetInfo `json:"keymapPresets"`
+	HookServerURL       string                    `json:"hookServerUrl"`
 	HookServerRunning   bool                   `json:"hookServerRunning"`
 	PTT                 config.PTTConfig       `json:"ptt"`
 	PTTActive           bool                   `json:"pttActive"`

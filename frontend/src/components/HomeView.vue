@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import {
+  describeKnobRotaryMode,
+  describeLayerSwitchHint,
   formatCompactDeviceBadge,
+  formatLayerShortName,
   getTimeGreeting,
   resolveUsageStats,
 } from "../lib/studioHelpers";
@@ -17,9 +20,24 @@ const emit = defineEmits<{
   openDevice: [];
   openApps: [];
   openStats: [];
+  cycleLayer: [];
   selectAutoMode: [];
   selectLockedTarget: [targetId: string];
 }>();
+
+const activeLayerConfig = computed(
+  () => props.state.layers[props.state.activeLayer] ?? props.state.layers[0] ?? null
+);
+
+const activeLayerName = computed(() =>
+  formatLayerShortName(activeLayerConfig.value, props.state.activeLayer)
+);
+
+const activeModeTooltip = computed(() => {
+  const rotary = describeKnobRotaryMode(activeLayerConfig.value);
+  const hint = describeLayerSwitchHint(activeLayerConfig.value).label;
+  return `当前旋钮模式：${rotary} · 点击切换（${hint}）`;
+});
 
 const greeting = computed(() => getTimeGreeting());
 
@@ -261,6 +279,7 @@ onUnmounted(() => {
       <div class="flex flex-col items-center" style="margin-top: clamp(6px, 1.4cqh, 14px);">
         <Au05Hardware
           mode="overview"
+          :layer="activeLayerConfig ?? undefined"
           :active-status="activeTarget?.status ?? 'idle'"
           :ptt-active="state.pttActive"
           @open-device="emit('openDevice')"
@@ -290,24 +309,45 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <button
-          type="button"
-          data-testid="home-open-device-btn"
-          class="home-cta-pill ui-pressable mt-1.5 inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[var(--p-text)] cursor-pointer"
-          @click="emit('openDevice')"
-        >
-          <span>按键配置</span>
-          <svg
-            class="home-cta-chevron text-[var(--p-text-2)]"
-            width="11"
-            height="11"
-            viewBox="0 0 14 14"
-            fill="none"
-            aria-hidden="true"
+        <div class="mt-1.5 flex items-center justify-center gap-2">
+          <button
+            type="button"
+            data-testid="home-mode-pill"
+            :title="activeModeTooltip"
+            class="home-mode-pill ui-pressable inline-flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium cursor-pointer"
+            @click="emit('cycleLayer')"
           >
-            <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" class="shrink-0 opacity-85" aria-hidden="true">
+              <path
+                d="M2.5 5.4L8 2.8l5.5 2.6L8 8 2.5 5.4zM2.5 8.5L8 11.1l5.5-2.6M2.5 11.4L8 14l5.5-2.6"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span>{{ activeLayerName }}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="home-open-device-btn"
+            class="home-cta-pill ui-pressable inline-flex h-[28px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[var(--p-text)] cursor-pointer"
+            @click="emit('openDevice')"
+          >
+            <span>按键配置</span>
+            <svg
+              class="home-cta-chevron text-[var(--p-text-2)]"
+              width="11"
+              height="11"
+              viewBox="0 0 14 14"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <!-- Spatially-Stable Centered Horizontal Target Pill Bar -->
@@ -603,6 +643,16 @@ onUnmounted(() => {
 
 .home-cta-pill:hover {
   background: var(--p-field-hover);
+}
+
+.home-mode-pill {
+  background: var(--p-accent-soft);
+  color: var(--p-accent);
+  box-shadow: var(--p-accent-pill-ring);
+}
+
+.home-mode-pill:hover {
+  opacity: 0.9;
 }
 
 .home-cta-chevron {
