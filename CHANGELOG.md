@@ -4,6 +4,22 @@ All notable changes to **Keymote** (formerly Vibe Key Studio) will be documented
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-26
+
+### Changed & Added
+
+- **Rebrand to Keymote (`go.mod`, `mygo.json`, `internal/config/`, `internal/targets/`, `scripts/`, `frontend/`, Docs)**:
+  - Renamed brand, repository (`https://github.com/Bistutu/keymote`), Go module (`keymote`), macOS bundle identifier (`dev.keymote.app`), and release artifacts (`Keymote.app`, `Keymote-<version>-darwin-{arm64,amd64}.{dmg,zip}`) to **Keymote** while preserving accurate `Ulanzi AU05 Vibe Key` physical hardware naming.
+  - Switched default configuration directory to `~/.config/keymote` with automatic, one-time, non-destructive migration from `~/.config/vibe-key-studio` (`config.json`, `usage_stats.json`, `profiles/*.json`) and transparent legacy hook upgrade/uninstall compatibility.
+- **New Sunlit Tactile Round-Dial macOS App Icon (`assets/icon.png`, `assets/icon.icns`)**:
+  - Packaged the `#10` sunlit butter-yellow / golden-amber & cream-white tactile dial icon as a full 10-resolution Apple HIG continuous superellipse squircle (`16×16` through `512×512@2x`), mirrored into the sidebar footer badge, Settings › About mark, and favicon.
+- **Cohesive Sunlit Warm Meso Light & Dark Theme (`frontend/src/style.css`, `frontend/src/`)**:
+  - Aligned Light (`#f5f3ee` linen-porcelain shell, `#e06d00` tangerine-amber accent, honey-gold voice accents) and Dark (`#23221f` / `#1a1917` warm charcoal-obsidian, `#ff9824` luminous amber) themes to the `#10` palette, with distinct warm coral-red (`#dc4437` / `#ff6b5f`) permission alerts for instant contrast.
+- **Typography, Spatial Stability & Help Polish (`frontend/src/`)**:
+  - Applied a harmonious `+1px` macOS Retina typography scale bump (`14px` base/nav/rows, `13px` controls/pills, `12.5px` subtitles) with zero Home scrollbars across `780×550`, `880×620`, and `1080×760`.
+  - Made the Home horizontal target pill bar 100% spatially stable (fixed canonical order for the first 3 enabled apps; overflow locks morph only the 4th pill) and added a concentric floating Meso popover above `···` (`管理应用 ›` + overflow apps).
+  - Replaced the bottom-left `?` diagnostic jump with a concentric floating Meso Help popover (`快速上手` modal, `权限引导`, `GitHub 仓库`, `关于 Keymote`) and simplified `设置 › 权限` into deduplicated, human-readable `连接检测` rows (`AU05 硬件`, `豆包语音输入法`, `AI 应用`, `状态同步`).
+
 ## [0.5.1] - 2026-12-26
 
 ### Changed & Added

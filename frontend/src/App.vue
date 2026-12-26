@@ -839,7 +839,7 @@ function onHelpWindowResize() {
                 data-testid="sidebar-version"
                 class="font-mono text-[11px] text-[var(--p-text-3)] tabular-nums"
               >
-                v{{ state?.appVersion ?? "0.5.0" }}
+                v{{ state?.appVersion ?? "0.5.2" }}
               </div>
             </div>
           </div>
