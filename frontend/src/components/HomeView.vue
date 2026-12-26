@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import {
   formatCompactDeviceBadge,
   getTimeGreeting,
@@ -34,25 +34,18 @@ const enabledTargets = computed(() => {
   return enabled.length > 0 ? enabled : props.state.targets;
 });
 
-// 按锁定优先、运行中优先、配置顺序挑选首页居中胶囊栏最多 3 个常用 AI 应用
-function pickFeaturedTargets(targets: TargetSummary[]): TargetSummary[] {
-  // Step 1: 将目标按锁定态、运行中与其余已启用分为三组（保持组内原有顺序）
-  const lockedId = !isAutoFollow.value ? props.state.activeTargetId : "";
-  const locked: TargetSummary[] = [];
-  const running: TargetSummary[] = [];
-  const others: TargetSummary[] = [];
-  for (const t of targets) {
-    if (lockedId && t.id === lockedId) locked.push(t);
-    else if (t.running) running.push(t);
-    else others.push(t);
-  }
+const visibleTargets = computed(() => enabledTargets.value.slice(0, 3));
+const overflowTargets = computed(() => enabledTargets.value.slice(3));
 
-  // Step 2: 拼接优先级列表并截取前 3 个以保证单行无换行
-  return [...locked, ...running, ...others].slice(0, 3);
-}
+const activeOverflowTarget = computed<TargetSummary | null>(() => {
+  if (isAutoFollow.value) return null;
+  return overflowTargets.value.find((t) => t.id === props.state.activeTargetId) ?? null;
+});
 
-const featuredTargets = computed(() => pickFeaturedTargets(enabledTargets.value));
-const hasMoreTargets = computed(() => enabledTargets.value.length > featuredTargets.value.length);
+const moreOpen = ref(false);
+const moreBtnRef = ref<HTMLButtonElement | null>(null);
+const moreMenuRef = ref<HTMLDivElement | null>(null);
+const moreMenuStyle = ref<Record<string, string>>({});
 
 const batteryPercent = computed(() => {
   if (!props.state.device.connected) return 0;
@@ -97,6 +90,114 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
 function isTargetLocked(targetId: string): boolean {
   return !isAutoFollow.value && props.state.activeTargetId === targetId;
 }
+
+// 计算更多应用浮层菜单位于「···」胶囊上方的固定视口坐标
+function updateMoreMenuPosition() {
+  // Step 1: 读取触发胶囊矩形并限定菜单宽度与视口左右安全边距
+  const btn = moreBtnRef.value;
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  const width = Math.max(176, Math.round(rect.width));
+  const clampedLeft = Math.max(
+    8,
+    Math.min(Math.round(rect.right - width), window.innerWidth - width - 8)
+  );
+
+  // Step 2: 锚定在胶囊正上方 6px 处并限定最大高度避免顶边裁切
+  const bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 6));
+  const maxHeight = Math.max(120, Math.round(rect.top - 16));
+  moreMenuStyle.value = {
+    position: "fixed",
+    left: `${clampedLeft}px`,
+    bottom: `${bottom}px`,
+    width: `${width}px`,
+    maxHeight: `${maxHeight}px`,
+  };
+}
+
+// 关闭更多应用浮层菜单并按需恢复焦点
+function closeMoreMenu(restoreFocus = false) {
+  if (!moreOpen.value) return;
+  moreOpen.value = false;
+  if (restoreFocus) {
+    moreBtnRef.value?.focus();
+  }
+}
+
+// 切换更多应用浮层菜单的展开与收起状态
+async function toggleMoreMenu() {
+  // Step 1: 已展开时直接收起
+  if (moreOpen.value) {
+    closeMoreMenu(false);
+    return;
+  }
+
+  // Step 2: 展开并在下一帧校准浮层上方锚点坐标
+  updateMoreMenuPosition();
+  moreOpen.value = true;
+  await nextTick();
+  updateMoreMenuPosition();
+}
+
+// 选中顶部「自动」胶囊并关闭已展开的浮层菜单
+function onSelectAutoMode() {
+  closeMoreMenu(false);
+  emit("selectAutoMode");
+}
+
+// 选中固定前三位应用胶囊（原地高亮，绝不重排胶囊顺序）
+function onSelectFixedTarget(targetId: string) {
+  closeMoreMenu(false);
+  emit("selectLockedTarget", targetId);
+}
+
+// 从浮层菜单中选中溢出 AI 应用并立即收起浮层
+function onSelectOverflowTarget(targetId: string) {
+  closeMoreMenu(false);
+  emit("selectLockedTarget", targetId);
+}
+
+// 点击浮层底部的「管理应用」入口并跳转到应用管理页
+function onOpenManageApps() {
+  closeMoreMenu(false);
+  emit("openApps");
+}
+
+// 捕获阶段拦截 Escape 键以关闭首页浮层菜单
+function onDocumentKeydown(ev: KeyboardEvent) {
+  if (!moreOpen.value) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeMoreMenu(true);
+  }
+}
+
+// 点击浮层菜单与触发按钮外部区域时自动关闭浮层
+function onDocumentPointerDown(ev: PointerEvent) {
+  if (!moreOpen.value) return;
+  const target = ev.target as Node | null;
+  if (!target) return;
+  if (moreBtnRef.value?.contains(target) || moreMenuRef.value?.contains(target)) return;
+  closeMoreMenu(false);
+}
+
+// 窗口尺寸变化时自动关闭浮层避免位置偏移
+function onWindowResize() {
+  closeMoreMenu(false);
+}
+
+onMounted(() => {
+  document.addEventListener("keydown", onDocumentKeydown, true);
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
+  window.addEventListener("resize", onWindowResize);
+});
+
+onUnmounted(() => {
+  document.removeEventListener("keydown", onDocumentKeydown, true);
+  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+  window.removeEventListener("resize", onWindowResize);
+});
 </script>
 
 <template>
@@ -209,7 +310,7 @@ function isTargetLocked(targetId: string): boolean {
         </button>
       </div>
 
-      <!-- Centered Horizontal Target Pill Bar (Zero Grey Box, Zero Scrollbar) -->
+      <!-- Spatially-Stable Centered Horizontal Target Pill Bar -->
       <nav
         aria-label="目标应用"
         data-testid="home-target-rail"
@@ -222,7 +323,7 @@ function isTargetLocked(targetId: string): boolean {
           :aria-pressed="isAutoFollow"
           class="home-target-pill ui-pressable inline-flex h-[30px] shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium cursor-pointer"
           :class="isAutoFollow ? 'is-active' : ''"
-          @click="emit('selectAutoMode')"
+          @click="onSelectAutoMode"
         >
           <svg width="11" height="11" viewBox="0 0 16 16" fill="none" class="shrink-0" aria-hidden="true">
             <path
@@ -236,14 +337,14 @@ function isTargetLocked(targetId: string): boolean {
         </button>
 
         <button
-          v-for="target in featuredTargets"
+          v-for="target in visibleTargets"
           :key="target.id"
           type="button"
           :data-testid="`home-target-${target.id}`"
           :aria-pressed="isTargetLocked(target.id)"
           class="home-target-pill ui-pressable inline-flex h-[30px] min-w-0 max-w-[144px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium cursor-pointer"
           :class="isTargetLocked(target.id) ? 'is-active' : ''"
-          @click="emit('selectLockedTarget', target.id)"
+          @click="onSelectFixedTarget(target.id)"
         >
           <span
             class="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -253,15 +354,32 @@ function isTargetLocked(targetId: string): boolean {
         </button>
 
         <button
-          v-if="hasMoreTargets"
+          v-if="overflowTargets.length > 0"
+          ref="moreBtnRef"
           type="button"
           data-testid="home-target-more"
-          title="全部 AI 应用"
-          aria-label="查看全部 AI 应用"
-          class="home-target-pill ui-pressable inline-flex h-[30px] shrink-0 items-center justify-center rounded-full px-2.5 text-[13px] font-medium cursor-pointer"
-          @click="emit('openApps')"
+          aria-haspopup="menu"
+          :aria-expanded="moreOpen"
+          :title="activeOverflowTarget ? activeOverflowTarget.name : '更多 AI 应用'"
+          :aria-label="activeOverflowTarget ? `已锁定 ${activeOverflowTarget.name}，点击切换其他应用` : '更多 AI 应用'"
+          class="home-target-pill ui-pressable inline-flex h-[30px] min-w-0 max-w-[148px] shrink-0 items-center justify-center gap-1.5 rounded-full text-[13px] font-medium cursor-pointer"
+          :class="[
+            activeOverflowTarget ? 'is-active is-selected px-3' : 'px-2.5',
+            moreOpen && !activeOverflowTarget ? 'is-open' : '',
+          ]"
+          @click.stop="toggleMoreMenu"
         >
-          ···
+          <template v-if="activeOverflowTarget">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              :class="getStatusMeta(activeOverflowTarget.status).dotClass"
+            />
+            <span class="truncate">{{ activeOverflowTarget.name }}</span>
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" class="shrink-0 opacity-80" aria-hidden="true">
+              <path d="M3 4.6L6 7.6L9 4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </template>
+          <span v-else>···</span>
         </button>
       </nav>
 
@@ -399,6 +517,81 @@ function isTargetLocked(targetId: string): boolean {
         </button>
       </div>
     </div>
+
+    <!-- Floating Concentric Meso Popover Above Overflow Pill (10px = 6px + 4px) -->
+    <Teleport to="body">
+      <Transition name="popover-fade">
+        <div
+          v-if="moreOpen"
+          ref="moreMenuRef"
+          role="menu"
+          aria-label="更多 AI 应用"
+          data-side="top"
+          data-testid="home-target-more-menu"
+          class="home-more-menu"
+          :style="moreMenuStyle"
+        >
+          <button
+            v-for="target in overflowTargets"
+            :key="target.id"
+            type="button"
+            role="menuitemradio"
+            :aria-checked="isTargetLocked(target.id)"
+            :data-testid="`home-target-${target.id}`"
+            class="home-more-item"
+            :class="isTargetLocked(target.id) ? 'is-selected' : ''"
+            @click="onSelectOverflowTarget(target.id)"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <span
+                class="h-1.5 w-1.5 shrink-0 rounded-full"
+                :class="getStatusMeta(target.status).dotClass"
+              />
+              <span class="truncate">{{ target.name }}</span>
+            </span>
+            <svg
+              v-if="isTargetLocked(target.id)"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              class="shrink-0"
+              style="color: var(--p-accent);"
+              aria-hidden="true"
+            >
+              <path
+                d="M2.5 6.3L4.9 8.7L9.5 3.6"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="home-target-manage-apps"
+            class="home-more-item home-more-manage"
+            @click="onOpenManageApps"
+          >
+            <span>管理应用</span>
+            <svg width="11" height="11" viewBox="0 0 14 14" fill="none" class="shrink-0 opacity-75" aria-hidden="true">
+              <path
+                d="M5.2 3l4 4-4 4"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
@@ -425,7 +618,8 @@ function isTargetLocked(targetId: string): boolean {
   color: var(--p-text-2);
 }
 
-.home-target-pill:hover {
+.home-target-pill:hover,
+.home-target-pill.is-open {
   background: var(--p-field-hover);
   color: var(--p-text);
 }
@@ -434,5 +628,59 @@ function isTargetLocked(targetId: string): boolean {
   background: var(--p-accent-soft);
   color: var(--p-accent);
   box-shadow: 0 0 0 0.5px rgba(26, 124, 255, 0.24);
+}
+
+/* Concentric Floating Popover: 10px outer = 6px inner item + 4px padding */
+.home-more-menu {
+  z-index: 80;
+  background: var(--p-elevated);
+  border-radius: 10px;
+  box-shadow: var(--p-menu-shadow);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  transform-origin: bottom center;
+}
+
+.home-more-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--p-text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform var(--dur-micro) var(--ease-out-quart),
+    background-color var(--dur-instant) var(--ease-out-quart),
+    color var(--dur-instant) var(--ease-out-quart);
+}
+
+.home-more-item:hover {
+  background: var(--p-hover);
+}
+
+.home-more-item:active {
+  transform: scale(0.985);
+}
+
+.home-more-item.is-selected {
+  color: var(--p-accent);
+}
+
+.home-more-manage {
+  color: var(--p-text-2);
+}
+
+.home-more-manage:hover {
+  color: var(--p-text);
 }
 </style>

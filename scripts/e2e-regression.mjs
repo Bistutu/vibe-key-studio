@@ -715,6 +715,11 @@ async function main() {
     await driver.waitVisible("home-target-auto");
     await driver.waitVisible("home-target-codex");
     const beforeRailActivities = ((await getBackendState()).activities || []).length;
+    const readRailOrder = () =>
+      driver.evalExpr(
+        'Array.from(document.querySelectorAll(\'[data-testid="home-target-rail"] > button\')).map((el) => el.getAttribute("data-testid"))'
+      );
+    const initialRailOrder = await readRailOrder();
     await driver.click("home-target-auto");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-auto"]\')?.getAttribute("aria-pressed") === "true"'
@@ -724,9 +729,38 @@ async function main() {
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-codex"]\')?.getAttribute("aria-pressed") === "true"'
     );
+    assert.deepEqual(
+      await readRailOrder(),
+      initialRailOrder,
+      "clicking home-target-codex must NOT reorder or teleport visible Home pills"
+    );
     const codexLocked = await getBackendState();
     assert.equal(codexLocked.routingMode, "locked", "clicking home-target-codex must switch to locked");
     assert.equal(codexLocked.activeTargetId, "codex", "clicking home-target-codex must lock activeTargetId to codex");
+
+    // Floating overflow popover above `···` (`home-target-more-menu`) + overflow selection morphing 4th pill only.
+    await driver.waitVisible("home-target-more");
+    await driver.click("home-target-more");
+    await driver.waitVisible("home-target-more-menu");
+    const popoverAboveTrigger = await driver.evalExpr(`(() => {
+      const btn = document.querySelector('[data-testid="home-target-more"]')?.getBoundingClientRect();
+      const menu = document.querySelector('[data-testid="home-target-more-menu"]')?.getBoundingClientRect();
+      return !!btn && !!menu && menu.bottom <= btn.top + 2;
+    })()`);
+    assert.equal(popoverAboveTrigger, true, "home-target-more-menu must open cleanly above home-target-more");
+    await driver.click("home-target-t3-code");
+    await driver.waitHiddenOrDetached("home-target-more-menu");
+    const t3Locked = await getBackendState();
+    assert.equal(t3Locked.routingMode, "locked", "selecting overflow t3-code must switch to locked");
+    assert.equal(t3Locked.activeTargetId, "t3-code", "selecting overflow t3-code must lock activeTargetId to t3-code");
+    assert.deepEqual(
+      await readRailOrder(),
+      initialRailOrder,
+      "locking an overflow target must NOT shift the first 3 stationary Home pills"
+    );
+    const morphedMoreText = await driver.innerText("home-target-more");
+    assert.match(morphedMoreText, /T3 Code/, `expected home-target-more to morph to T3 Code, got: ${morphedMoreText}`);
+
     await driver.click("home-target-antigravity");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-antigravity"]\')?.getAttribute("aria-pressed") === "true"'
@@ -736,7 +770,7 @@ async function main() {
     assert.equal(
       (agLocked.activities || []).length,
       beforeRailActivities,
-      "clicking items in home-target-rail must NOT launch external OS windows"
+      "clicking items in home-target-rail or overflow popover must NOT launch external OS windows"
     );
     await driver.click("sidebar-toggle-btn");
     await driver.waitVisible("sidebar-expand-btn");
@@ -1258,6 +1292,12 @@ async function main() {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "home-light.png"));
+      await driver.click("home-target-more");
+      await driver.waitVisible("home-target-more-menu");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "home-popover-light.png"));
+      await driver.click("home-target-more");
+      await driver.waitHiddenOrDetached("home-target-more-menu");
       await driver.click("nav-device");
       await driver.waitVisible("device-studio-view");
       await driver.waitVisible("knob-double-press-select");
