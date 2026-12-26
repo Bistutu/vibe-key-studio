@@ -5,19 +5,40 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 )
 
-// makeTemplateTrayIcon 渲染 36x36（2x Retina）单色模板 PNG，还原竖条形 CNC 铝合金 AU05 轮廓。
+// makeTemplateTrayIcon 使用 8x8 超采样 SDF 渲染 36x36（18x18pt @2x Retina）单色模板 PNG，
+// 还原 Keymote 圆润超椭圆底座、圆形触控旋钮凹槽、12 点指示灯与五柱波形图标。
 func makeTemplateTrayIcon() []byte {
-	// Step 1: 初始化 36x36 透明画布与纯黑模板前景色。
-	const size = 36
+	// Step 1: 初始化 36x36 透明画布与 8x8 超采样步长参数。
+	const (
+		size = 36
+		ss   = 8
+	)
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	ink := color.NRGBA{R: 0, G: 0, B: 0, A: 255}
+	invSS := 1.0 / float64(ss)
+	invTotal := 1.0 / float64(ss*ss)
 
-	// Step 2: 依次绘制竖条外框、顶部麦克风格栅、旋钮圆环与三枚纵向键帽。
-	drawTrayChassis(img, ink)
-	drawTrayKnob(img, ink)
-	drawTrayKeys(img, ink)
+	// Step 2: 逐像素计算超采样覆盖率并写入纯黑单色模板像素。
+	for py := 0; py < size; py++ {
+		for px := 0; px < size; px++ {
+			cov := 0.0
+			for sy := 0; sy < ss; sy++ {
+				y := float64(py) + (float64(sy)+0.5)*invSS
+				for sx := 0; sx < ss; sx++ {
+					x := float64(px) + (float64(sx)+0.5)*invSS
+					if evalTrayDialIconSDF(x, y) <= 0 {
+						cov++
+					}
+				}
+			}
+			a := uint8(math.Round(255.0 * cov * invTotal))
+			if a > 0 {
+				img.SetNRGBA(px, py, color.NRGBA{R: 0, G: 0, B: 0, A: a})
+			}
+		}
+	}
 
 	// Step 3: 编码为 PNG 字节流供 macOS NSStatusItem 模板渲染。
 	var buf bytes.Buffer
@@ -25,56 +46,57 @@ func makeTemplateTrayIcon() []byte {
 	return buf.Bytes()
 }
 
-// fillTrayRect 在指定闭区间像素矩形内填充单色模板墨迹并执行边界保护。
-func fillTrayRect(img *image.NRGBA, ink color.NRGBA, x0, y0, x1, y1 int) {
-	// Step 1: 遍历目标矩形并忽略越界坐标，写入像素颜色。
-	b := img.Bounds()
-	for y := y0; y <= y1; y++ {
-		for x := x0; x <= x1; x++ {
-			if x >= b.Min.X && x < b.Max.X && y >= b.Min.Y && y < b.Max.Y {
-				img.SetNRGBA(x, y, ink)
-			}
-		}
+// evalTrayDialIconSDF 计算给定采样点到 Keymote 旋钮波形模板图标的组合有向距离。
+func evalTrayDialIconSDF(x, y float64) float64 {
+	// Step 1: 构建超椭圆外框并减去中心圆形旋钮凹槽形成镂空底座。
+	sq := sdTraySquircle(x, y, 18.0, 18.0, 16.0)
+	hole := math.Hypot(x-18.0, y-18.0) - 13.2
+	shell := math.Max(sq, -hole)
+
+	// Step 2: 叠加 12 点指示圆点与五根像素对齐的对称胶囊波形柱。
+	inner := math.Hypot(x-18.0, y-9.0) - 1.45
+	inner = math.Min(inner, sdTrayCapsuleV(x, y, 10.0, 20.0, 1.0, 3.0))
+	inner = math.Min(inner, sdTrayCapsuleV(x, y, 14.0, 20.0, 1.0, 5.0))
+	inner = math.Min(inner, sdTrayCapsuleV(x, y, 18.0, 20.0, 1.0, 7.0))
+	inner = math.Min(inner, sdTrayCapsuleV(x, y, 22.0, 20.0, 1.0, 5.0))
+	inner = math.Min(inner, sdTrayCapsuleV(x, y, 26.0, 20.0, 1.0, 3.0))
+	return math.Min(shell, inner)
+}
+
+// sdTraySquircle 计算 n=5 连续超椭圆（Apple HIG squircle）的近似欧氏有向距离。
+func sdTraySquircle(x, y, cx, cy, half float64) float64 {
+	// Step 1: 归一化相对坐标并处理中心奇点与五次幂等值面半径。
+	dx := math.Abs(x-cx) / half
+	dy := math.Abs(y-cy) / half
+	if dx == 0 && dy == 0 {
+		return -half
 	}
-}
-
-// drawTrayChassis 绘制 AU05 竖直外框圆角边框及顶部 3 枚麦克风开孔刻度。
-func drawTrayChassis(img *image.NRGBA, ink color.NRGBA) {
-	// Step 1: 绘制 2px 线宽竖直机身四边与四个圆角像素。
-	fillTrayRect(img, ink, 12, 2, 23, 3)
-	fillTrayRect(img, ink, 12, 32, 23, 33)
-	fillTrayRect(img, ink, 10, 4, 11, 31)
-	fillTrayRect(img, ink, 24, 4, 25, 31)
-	fillTrayRect(img, ink, 11, 3, 11, 3)
-	fillTrayRect(img, ink, 24, 3, 24, 3)
-	fillTrayRect(img, ink, 11, 32, 11, 32)
-	fillTrayRect(img, ink, 24, 32, 24, 32)
-
-	// Step 2: 绘制顶部麦克风开孔格栅刻度。
-	fillTrayRect(img, ink, 14, 6, 14, 7)
-	fillTrayRect(img, ink, 17, 6, 18, 7)
-	fillTrayRect(img, ink, 21, 6, 21, 7)
-}
-
-// drawTrayKnob 在机身中上部绘制 AU05 圆形无极旋钮轮廓环。
-func drawTrayKnob(img *image.NRGBA, ink color.NRGBA) {
-	// Step 1: 以 (17.5, 13.5) 为圆心按环形距离阈值绘制旋钮外圈。
-	for y := 9; y <= 18; y++ {
-		for x := 13; x <= 22; x++ {
-			dx := float64(x) - 17.5
-			dy := float64(y) - 13.5
-			distSq := dx*dx + dy*dy
-			if distSq >= 6.0 && distSq <= 19.0 {
-				img.SetNRGBA(x, y, ink)
-			}
-		}
+	dx2 := dx * dx
+	dx4 := dx2 * dx2
+	dx5 := dx4 * dx
+	dy2 := dy * dy
+	dy4 := dy2 * dy2
+	dy5 := dy4 * dy
+	val := math.Pow(dx5+dy5, 0.2)
+	if val < 1e-6 {
+		return -half
 	}
+
+	// Step 2: 通过梯度幅值将代数距离归一化为近似欧氏距离。
+	val2 := val * val
+	grad := math.Hypot(dx4, dy4) / (half * val2 * val2)
+	if grad < 1e-6 {
+		return (val - 1.0) * half
+	}
+	return (val - 1.0) / grad
 }
 
-// drawTrayKeys 在机身下半部绘制纵向堆叠的 3 枚矮轴方形键帽。
-func drawTrayKeys(img *image.NRGBA, ink color.NRGBA) {
-	// Step 1: 依次填充 K1、K2、K3 键帽色块。
-	fillTrayRect(img, ink, 14, 20, 21, 22)
-	fillTrayRect(img, ink, 14, 24, 21, 26)
-	fillTrayRect(img, ink, 14, 28, 21, 30)
+// sdTrayCapsuleV 计算竖直方向圆头胶囊柱体的精确有向距离。
+func sdTrayCapsuleV(x, y, cx, cy, hw, hh float64) float64 {
+	dx := math.Abs(x - cx)
+	dy := math.Abs(y-cy) - (hh - hw)
+	if dy < 0 {
+		dy = 0
+	}
+	return math.Hypot(dx, dy) - hw
 }
