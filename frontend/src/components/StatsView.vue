@@ -87,7 +87,7 @@ const humanActivities = computed(() =>
                   backgroundColor:
                     val > 0
                       ? hour % 3 === 0
-                        ? 'var(--p-purple)'
+                        ? 'var(--p-voice-bar)'
                         : 'var(--p-accent)'
                       : 'var(--p-field-hover)',
                   opacity: val > 0 ? 0.92 : 0.7,

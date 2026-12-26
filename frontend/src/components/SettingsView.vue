@@ -1107,15 +1107,25 @@ onUnmounted(() => {
       <template v-else-if="section === 'about'">
         <section class="flex flex-col items-center pt-4 text-center">
           <div
-            class="flex h-14 w-14 items-center justify-center rounded-[14px]"
-            style="background: var(--p-card); box-shadow: var(--p-bento-shadow);"
+            class="flex h-14 w-14 items-center justify-center rounded-[14px] overflow-hidden"
+            style="box-shadow: var(--p-bento-shadow);"
           >
-            <svg width="24" height="36" viewBox="0 0 24 36" fill="none" aria-hidden="true">
-              <rect x="4" y="1.5" width="16" height="33" rx="5" stroke="var(--p-text)" stroke-width="1.6" />
-              <circle cx="12" cy="12" r="4.2" stroke="var(--p-text)" stroke-width="1.5" />
-              <rect x="8.5" y="19" width="7" height="3" rx="1" fill="var(--p-text)" />
-              <rect x="8.5" y="23.5" width="7" height="3" rx="1" fill="var(--p-text)" />
-              <rect x="8.5" y="28" width="7" height="3" rx="1" fill="var(--p-text)" />
+            <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="vk-about-bg" x1="4" y1="2" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFE066" />
+                  <stop offset="100%" stop-color="#FFAE34" />
+                </linearGradient>
+              </defs>
+              <rect width="56" height="56" rx="14" fill="url(#vk-about-bg)" />
+              <circle cx="28" cy="28" r="20" fill="#E39A24" fill-opacity="0.34" />
+              <circle cx="28" cy="28" r="17.5" fill="#FFFDF7" />
+              <circle cx="28" cy="15.5" r="2" fill="#FF8C1A" />
+              <rect x="17.3" y="25.4" width="2.9" height="7.4" rx="1.45" fill="#222933" />
+              <rect x="22.1" y="22.8" width="2.9" height="12.6" rx="1.45" fill="#222933" />
+              <rect x="26.5" y="20" width="3" height="18.2" rx="1.5" fill="#FF7A00" />
+              <rect x="31" y="22.8" width="2.9" height="12.6" rx="1.45" fill="#222933" />
+              <rect x="35.8" y="25.4" width="2.9" height="7.4" rx="1.45" fill="#222933" />
             </svg>
           </div>
           <h2 class="mt-3 text-[17px] font-semibold text-[var(--p-text)]">Vibe Key Studio</h2>

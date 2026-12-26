@@ -16,69 +16,71 @@
   --ui-font: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Noto Sans CJK SC", system-ui, sans-serif;
   --ui-mono: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
 
-  /* Meso Calibrated Neutral Surfaces */
-  --p-chrome: #f4f4f3;
+  /* Meso Warm Linen-Porcelain Neutral Surfaces (Aligned to #10 Tactile Keycap) */
+  --p-chrome: #f5f3ee;
   --p-canvas: #ffffff;
-  --p-card: #f7f7f7;
+  --p-card: #f8f6f1;
   --p-card-bento: #ffffff;
   --p-elevated: #ffffff;
   --p-thumb-bg: #ffffff;
-  --p-text: #1a1a1a;
-  --p-text-2: #6b6b6b;
-  --p-text-3: #9e9e9e;
-  --p-line: rgba(0, 0, 0, 0.085);
-  --p-line-subtle: rgba(0, 0, 0, 0.055);
-  --p-field: rgba(0, 0, 0, 0.047);
-  --p-field-hover: rgba(0, 0, 0, 0.075);
-  --p-picked: rgba(0, 0, 0, 0.075);
-  --p-hover: rgba(0, 0, 0, 0.042);
-  --p-scrollbar: rgba(0, 0, 0, 0.18);
-  --p-scrim: rgba(0, 0, 0, 0.24);
+  --p-text: #1f242d;
+  --p-text-2: #68655e;
+  --p-text-3: #9a958b;
+  --p-line: rgba(31, 36, 45, 0.088);
+  --p-line-subtle: rgba(31, 36, 45, 0.056);
+  --p-field: rgba(31, 36, 45, 0.048);
+  --p-field-hover: rgba(31, 36, 45, 0.078);
+  --p-picked: rgba(31, 36, 45, 0.075);
+  --p-hover: rgba(31, 36, 45, 0.044);
+  --p-scrollbar: rgba(31, 36, 45, 0.18);
+  --p-scrim: rgba(31, 36, 45, 0.24);
 
-  /* Meso / Apple System Accents */
-  --p-accent: #1a7cff;
-  --p-accent-strong: #0d6efd;
-  --p-accent-soft: #e8f1ff;
+  /* Sunlit Tangerine-Amber Brand & Semantic Accents */
+  --p-accent: #e06d00;
+  --p-accent-strong: #c95f00;
+  --p-accent-soft: #fff2d6;
   --p-on-accent: #ffffff;
-  --p-purple: #9b51e0;
-  --p-purple-soft: rgba(155, 81, 224, 0.12);
+  --p-purple: #c98800;
+  --p-purple-soft: #fef4d6;
+  --p-voice-bar: #f4b41a;
   --p-green: #1f9d46;
   --p-green-soft: #e9f8ee;
-  --p-red: #e5484d;
-  --p-red-soft: #fdeeee;
-  --p-gold: #d99a1e;
-  --p-gold-soft: #fdf5e4;
-  --p-neutral-soft: rgba(0, 0, 0, 0.055);
+  --p-red: #dc4437;
+  --p-red-soft: #fef0ee;
+  --p-gold: #d98200;
+  --p-gold-soft: #fff4db;
+  --p-neutral-soft: rgba(31, 36, 45, 0.055);
 
   /* Switch */
-  --p-switch-off: #d6d6da;
+  --p-switch-off: #d7d3cb;
   --p-switch-thumb: #ffffff;
-  --p-switch-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --p-switch-shadow: 0 1px 2.5px rgba(31, 36, 45, 0.22), 0 0 0 0.5px rgba(31, 36, 45, 0.06);
 
   /* Signature Meso Sub-Pixel Rings & Layered Soft Shadows */
-  --p-ring: 0 0 0 0.5px rgba(0, 0, 0, 0.085);
-  --p-ring-strong: 0 0 0 0.5px rgba(0, 0, 0, 0.14);
-  --p-ring-accent: 0 0 0 1.5px rgba(26, 124, 255, 0.72);
+  --p-ring: 0 0 0 0.5px rgba(31, 36, 45, 0.088);
+  --p-ring-strong: 0 0 0 0.5px rgba(31, 36, 45, 0.14);
+  --p-ring-accent: 0 0 0 1.5px rgba(224, 109, 0, 0.72);
+  --p-accent-pill-ring: 0 0 0 0.5px rgba(224, 109, 0, 0.28);
   --p-sheet-shadow:
-    0 1px 4px rgba(0, 0, 0, 0.045),
-    0 0 0 0.5px rgba(0, 0, 0, 0.075);
+    0 1px 4px rgba(31, 36, 45, 0.045),
+    0 0 0 0.5px rgba(31, 36, 45, 0.075);
   --p-bento-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.038),
-    0 0 0 0.5px rgba(0, 0, 0, 0.075);
+    0 1px 3px rgba(31, 36, 45, 0.038),
+    0 0 0 0.5px rgba(31, 36, 45, 0.075);
   --p-bento-hover-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.06),
-    0 0 0 0.5px rgba(0, 0, 0, 0.11);
+    0 4px 12px rgba(31, 36, 45, 0.065),
+    0 0 0 0.5px rgba(31, 36, 45, 0.11);
   --p-thumb-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.09),
-    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+    0 1px 2px rgba(31, 36, 45, 0.09),
+    0 0 0 0.5px rgba(31, 36, 45, 0.06);
   --p-menu-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.13),
-    0 2px 6px rgba(0, 0, 0, 0.06),
-    0 0 0 0.5px rgba(0, 0, 0, 0.09);
+    0 10px 28px rgba(31, 36, 45, 0.13),
+    0 2px 6px rgba(31, 36, 45, 0.06),
+    0 0 0 0.5px rgba(31, 36, 45, 0.09);
   --p-dialog-shadow:
-    0 24px 56px rgba(0, 0, 0, 0.18),
-    0 4px 14px rgba(0, 0, 0, 0.08),
-    0 0 0 0.5px rgba(0, 0, 0, 0.10);
+    0 24px 56px rgba(31, 36, 45, 0.18),
+    0 4px 14px rgba(31, 36, 45, 0.08),
+    0 0 0 0.5px rgba(31, 36, 45, 0.10);
 
   /* Compatibility Aliases */
   --ui-ink: var(--p-text);
@@ -152,69 +154,71 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Meso Calibrated Dark Surfaces */
-  --p-chrome: #252627;
-  --p-canvas: #1c1c1e;
-  --p-card: rgba(255, 255, 255, 0.05);
-  --p-card-bento: #242427;
-  --p-elevated: #28282c;
-  --p-thumb-bg: #3e3e42;
-  --p-text: #f2f2f2;
-  --p-text-2: #a1a1a6;
-  --p-text-3: #6e6e73;
-  --p-line: rgba(255, 255, 255, 0.095);
-  --p-line-subtle: rgba(255, 255, 255, 0.06);
-  --p-field: rgba(255, 255, 255, 0.065);
-  --p-field-hover: rgba(255, 255, 255, 0.105);
-  --p-picked: rgba(255, 255, 255, 0.10);
-  --p-hover: rgba(255, 255, 255, 0.06);
-  --p-scrollbar: rgba(255, 255, 255, 0.20);
-  --p-scrim: rgba(0, 0, 0, 0.60);
+  /* Meso Warm Charcoal-Obsidian Dark Surfaces */
+  --p-chrome: #23221f;
+  --p-canvas: #1a1917;
+  --p-card: rgba(255, 248, 235, 0.052);
+  --p-card-bento: #23221e;
+  --p-elevated: #2a2824;
+  --p-thumb-bg: #3e3b35;
+  --p-text: #f5f2eb;
+  --p-text-2: #a8a296;
+  --p-text-3: #757066;
+  --p-line: rgba(255, 248, 235, 0.10);
+  --p-line-subtle: rgba(255, 248, 235, 0.065);
+  --p-field: rgba(255, 248, 235, 0.068);
+  --p-field-hover: rgba(255, 248, 235, 0.11);
+  --p-picked: rgba(255, 248, 235, 0.105);
+  --p-hover: rgba(255, 248, 235, 0.062);
+  --p-scrollbar: rgba(255, 248, 235, 0.22);
+  --p-scrim: rgba(0, 0, 0, 0.62);
 
-  /* Dark Accents */
-  --p-accent: #3d8bff;
-  --p-accent-strong: #589dff;
-  --p-accent-soft: #1d2a40;
-  --p-on-accent: #ffffff;
-  --p-purple: #bf7af0;
-  --p-purple-soft: rgba(191, 122, 240, 0.18);
+  /* Luminous Sunlit Tangerine-Amber Dark Accents */
+  --p-accent: #ff9824;
+  --p-accent-strong: #ffab45;
+  --p-accent-soft: rgba(255, 152, 36, 0.16);
+  --p-on-accent: #1a1207;
+  --p-purple: #ffd057;
+  --p-purple-soft: rgba(255, 208, 87, 0.16);
+  --p-voice-bar: #ffd057;
   --p-green: #4cc36a;
   --p-green-soft: rgba(76, 195, 106, 0.16);
-  --p-red: #ff6369;
-  --p-red-soft: rgba(255, 99, 105, 0.17);
-  --p-gold: #e8b341;
-  --p-gold-soft: rgba(232, 179, 65, 0.17);
-  --p-neutral-soft: rgba(255, 255, 255, 0.08);
+  --p-red: #ff6b5f;
+  --p-red-soft: rgba(255, 107, 95, 0.18);
+  --p-gold: #f5b938;
+  --p-gold-soft: rgba(245, 185, 56, 0.17);
+  --p-neutral-soft: rgba(255, 248, 235, 0.08);
 
   /* Switch */
-  --p-switch-off: #3c3c40;
+  --p-switch-off: #3f3c36;
   --p-switch-thumb: #ffffff;
   --p-switch-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 
   /* Signature Sub-Pixel Dark Rings */
-  --p-ring: 0 0 0 0.5px rgba(255, 255, 255, 0.10);
-  --p-ring-strong: 0 0 0 0.5px rgba(255, 255, 255, 0.16);
-  --p-ring-accent: 0 0 0 1.5px rgba(61, 139, 255, 0.80);
+  --p-ring: 0 0 0 0.5px rgba(255, 248, 235, 0.10);
+  --p-ring-strong: 0 0 0 0.5px rgba(255, 248, 235, 0.16);
+  --p-ring-accent: 0 0 0 1.5px rgba(255, 152, 36, 0.80);
+  --p-accent-pill-ring: 0 0 0 0.5px rgba(255, 152, 36, 0.34);
   --p-sheet-shadow:
-    0 2px 12px rgba(0, 0, 0, 0.30),
-    0 0 0 0.5px rgba(255, 255, 255, 0.09);
+    0 2px 12px rgba(0, 0, 0, 0.32),
+    0 0 0 0.5px rgba(255, 248, 235, 0.09);
   --p-bento-shadow:
-    0 1px 4px rgba(0, 0, 0, 0.28),
-    0 0 0 0.5px rgba(255, 255, 255, 0.09);
+    0 1px 4px rgba(0, 0, 0, 0.30),
+    0 0 0 0.5px rgba(255, 248, 235, 0.09);
   --p-bento-hover-shadow:
-    0 6px 18px rgba(0, 0, 0, 0.40),
-    0 0 0 0.5px rgba(255, 255, 255, 0.15);
+    0 6px 18px rgba(0, 0, 0, 0.42),
+    0 0 0 0.5px rgba(255, 248, 235, 0.15);
   --p-thumb-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.42),
-    0 0 0 0.5px rgba(255, 255, 255, 0.10);
+    0 1px 3px rgba(0, 0, 0, 0.44),
+    0 0 0 0.5px rgba(255, 248, 235, 0.10);
   --p-menu-shadow:
     0 14px 36px rgba(0, 0, 0, 0.58),
     0 2px 8px rgba(0, 0, 0, 0.36),
-    0 0 0 0.5px rgba(255, 255, 255, 0.12);
+    0 0 0 0.5px rgba(255, 248, 235, 0.12);
   --p-dialog-shadow:
     0 26px 64px rgba(0, 0, 0, 0.66),
     0 4px 14px rgba(0, 0, 0, 0.44),
-    0 0 0 0.5px rgba(255, 255, 255, 0.12);
+    0 0 0 0.5px rgba(255, 248, 235, 0.12);
 
   /* AU05 Hardware — Space-Gray Anodized Aluminum + Matte Slate Keycaps */
   --hw-alu-top: #383a3e;
@@ -250,18 +254,18 @@
 
 /* Meso Window Material Styles (Solid / Glass / Translucent) */
 :root[data-theme="light"][data-window-style="glass"] {
-  --p-chrome: rgba(244, 244, 243, 0.78);
+  --p-chrome: rgba(245, 243, 238, 0.78);
 }
 :root[data-theme="dark"][data-window-style="glass"] {
-  --p-chrome: rgba(37, 38, 39, 0.78);
+  --p-chrome: rgba(35, 34, 31, 0.78);
 }
 :root[data-theme="light"][data-window-style="translucent"] {
-  --p-chrome: rgba(244, 244, 243, 0.58);
+  --p-chrome: rgba(245, 243, 238, 0.58);
   --p-canvas: rgba(255, 255, 255, 0.92);
 }
 :root[data-theme="dark"][data-window-style="translucent"] {
-  --p-chrome: rgba(37, 38, 39, 0.58);
-  --p-canvas: rgba(28, 28, 30, 0.90);
+  --p-chrome: rgba(35, 34, 31, 0.58);
+  --p-canvas: rgba(26, 25, 23, 0.90);
 }
 
 /* ============================================================================
@@ -1063,7 +1067,7 @@ body {
   position: absolute;
   inset: 0;
   border-radius: 999px;
-  background: var(--p-gold);
+  background: var(--p-red);
   opacity: 0;
   transform-origin: center;
   animation: amber-beacon-halo 2.2s cubic-bezier(0.2, 0.7, 0.2, 1) infinite;
@@ -1076,7 +1080,7 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--p-gold);
+  background: var(--p-red);
 }
 
 .animate-led-breathe {

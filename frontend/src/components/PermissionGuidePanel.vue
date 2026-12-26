@@ -116,7 +116,7 @@ onUnmounted(() => {
             <span
               v-if="!isAuthorized"
               class="rounded-full px-1.5 py-0.5 text-[11px] font-medium"
-              style="background: var(--p-gold-soft); color: var(--p-gold);"
+              style="background: var(--p-red-soft); color: var(--p-red);"
             >
               必需
             </span>
@@ -223,7 +223,7 @@ onUnmounted(() => {
           v-if="variant === 'inline' && !isAuthorized"
           class="flex items-center gap-1.5 text-[12px] text-[var(--p-text-2)]"
         >
-          <span class="h-1.5 w-1.5 rounded-full animate-led-breathe" style="background: var(--p-gold);" />
+          <span class="h-1.5 w-1.5 rounded-full animate-led-breathe" style="background: var(--p-red);" />
           <span>自动检测中</span>
           <button
             type="button"

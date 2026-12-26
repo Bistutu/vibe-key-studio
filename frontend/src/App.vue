@@ -691,7 +691,7 @@ function onHelpWindowResize() {
             <span
               v-if="item.id === 'permissions' && state && !state.permissions.accessibility"
               class="h-1.5 w-1.5 shrink-0 rounded-full"
-              style="background: var(--p-gold);"
+              style="background: var(--p-red);"
             />
           </button>
         </nav>
@@ -814,16 +814,23 @@ function onHelpWindowResize() {
           style="border-top: 1px solid var(--p-line-subtle);"
         >
           <div class="flex min-w-0 items-center gap-2">
-            <span
-              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
-              style="background: var(--p-field);"
-            >
-              <svg width="11" height="16" viewBox="0 0 14 20" fill="none" aria-hidden="true">
-                <rect x="2" y="1" width="10" height="18" rx="3" stroke="var(--p-text)" stroke-width="1.4" />
-                <circle cx="7" cy="6.8" r="2.2" stroke="var(--p-text)" stroke-width="1.3" />
-                <rect x="4.8" y="11" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
-                <rect x="4.8" y="13.6" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
-                <rect x="4.8" y="16.2" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
+            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] overflow-hidden">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="vk-brand-bg" x1="2" y1="1" x2="22" y2="23" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#FFE066" />
+                    <stop offset="100%" stop-color="#FFAE34" />
+                  </linearGradient>
+                </defs>
+                <rect width="24" height="24" rx="6" fill="url(#vk-brand-bg)" />
+                <circle cx="12" cy="12" r="8.6" fill="#E39A24" fill-opacity="0.34" />
+                <circle cx="12" cy="12" r="7.5" fill="#FFFDF7" />
+                <circle cx="12" cy="6.6" r="0.85" fill="#FF8C1A" />
+                <rect x="7.4" y="10.9" width="1.25" height="3.2" rx="0.625" fill="#222933" />
+                <rect x="9.45" y="9.8" width="1.25" height="5.4" rx="0.625" fill="#222933" />
+                <rect x="11.35" y="8.6" width="1.3" height="7.8" rx="0.65" fill="#FF7A00" />
+                <rect x="13.3" y="9.8" width="1.25" height="5.4" rx="0.625" fill="#222933" />
+                <rect x="15.35" y="10.9" width="1.25" height="3.2" rx="0.625" fill="#222933" />
               </svg>
             </span>
             <div class="min-w-0 leading-tight">
@@ -974,8 +981,8 @@ function onHelpWindowResize() {
             v-if="state && !state.permissions.accessibility"
             type="button"
             data-testid="topbar-accessibility-pill"
-            class="ui-pressable status-pill status-pill-waiting h-[24px] px-2.5 text-[13px] cursor-pointer"
-            style="box-shadow: 0 0 0 0.5px rgba(217, 154, 30, 0.28);"
+            class="ui-pressable status-pill status-pill-blocked h-[24px] px-2.5 text-[13px] cursor-pointer"
+            style="box-shadow: 0 0 0 0.5px rgba(220, 68, 55, 0.28);"
             @click="permissionGuideOpen = true"
           >
             <span class="amber-beacon" aria-hidden="true" />
@@ -1195,7 +1202,7 @@ function onHelpWindowResize() {
             <span
               v-if="state && !state.permissions.accessibility"
               class="h-1.5 w-1.5 shrink-0 rounded-full"
-              style="background: var(--p-gold);"
+              style="background: var(--p-red);"
             />
           </button>
 
@@ -1310,7 +1317,7 @@ function onHelpWindowResize() {
         <span
           v-if="toastTone === 'warn'"
           class="h-1.5 w-1.5 shrink-0 rounded-full"
-          style="background: var(--p-gold);"
+          style="background: var(--p-red);"
         />
         <span>{{ toast }}</span>
       </button>
@@ -1330,7 +1337,7 @@ function onHelpWindowResize() {
         <span
           v-if="toastTone === 'warn'"
           class="h-1.5 w-1.5 shrink-0 rounded-full"
-          style="background: var(--p-gold);"
+          style="background: var(--p-red);"
         />
         <span>{{ toast }}</span>
       </div>

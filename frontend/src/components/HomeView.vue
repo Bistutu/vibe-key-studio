@@ -232,9 +232,9 @@ onUnmounted(() => {
           viewBox="0 0 24 24"
           fill="none"
           aria-hidden="true"
-          style="color: var(--p-accent);"
+          style="color: var(--p-text-3);"
         >
-          <circle cx="15" cy="9" r="4" fill="var(--p-gold)" />
+          <circle cx="15" cy="9" r="4" fill="var(--p-accent)" />
           <path
             d="M7 18h9a3.5 3.5 0 00.6-6.95A4.8 4.8 0 007.2 12a3 3 0 00-.2 6z"
             fill="currentColor"
@@ -431,7 +431,7 @@ onUnmounted(() => {
                     backgroundColor:
                       val > 0
                         ? hour % 3 === 0
-                          ? 'var(--p-purple)'
+                          ? 'var(--p-voice-bar)'
                           : 'var(--p-accent)'
                         : 'var(--p-field-hover)',
                     opacity: val > 0 ? 0.92 : 0.7,
@@ -627,7 +627,7 @@ onUnmounted(() => {
 .home-target-pill.is-active {
   background: var(--p-accent-soft);
   color: var(--p-accent);
-  box-shadow: 0 0 0 0.5px rgba(26, 124, 255, 0.24);
+  box-shadow: var(--p-accent-pill-ring);
 }
 
 /* Concentric Floating Popover: 10px outer = 6px inner item + 4px padding */
