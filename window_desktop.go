@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"vibe-key-studio/internal/app"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/app"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 // desktopRuntime 持有 macOS 桌面窗口、菜单栏托盘及生命周期状态。
@@ -90,7 +90,7 @@ func (rt *desktopRuntime) onAppReady() {
 	// Step 1: 准备应用上下文、主线程派发器与防 App Nap 锁。
 	rt.appCtx, rt.appCancel = context.WithCancel(context.Background())
 	macos.SetMainThreadDispatcher(mygo.RunOnMain)
-	rt.releaseKeepRunning = mygo.Power.KeepRunning("Vibe Key Studio AU05 HID & Hook Server")
+	rt.releaseKeepRunning = mygo.Power.KeepRunning("Keymote AU05 HID & Hook Server")
 
 	// Step 2: 初始化等比例锁定主窗口、托盘图标与 HUD 通知回调。
 	rt.initWindow()
@@ -111,7 +111,7 @@ func (rt *desktopRuntime) initWindow() {
 	initialSnap := rt.svc.GetSnapshot()
 	rt.hideDockOnClose.Store(initialSnap.HideDockOnClose)
 	rt.mainWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:                "Vibe Key Studio",
+		Title:                "Keymote",
 		Width:                880,
 		Height:               620,
 		MinWidth:             780,
@@ -251,7 +251,7 @@ func (rt *desktopRuntime) registerHUDCallback() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = mygo.NewNotification(mygo.NotificationOptions{
-				ID:     "vibe-key-hud",
+				ID:     "keymote-hud",
 				Title:  title,
 				Body:   body,
 				Silent: true,

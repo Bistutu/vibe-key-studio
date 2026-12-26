@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/config"
+	"keymote/internal/targets"
 )
 
 // SetRoutingMode 在自动跟随前景（auto_follow）与锁定目标（locked）两种路由模式间切换。
@@ -55,7 +55,7 @@ func (s *StudioService) SetLockedTarget(targetID string) (StudioState, error) {
 	// Step 2: 广播状态更新并在隐藏窗口时推送锁定轻提示。
 	s.markDirtyAndBroadcast()
 	if adapter, ok := s.targetMgr.Get(targetID); ok {
-		s.notifyHUD("Vibe Key Studio", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
+		s.notifyHUD("Keymote", fmt.Sprintf("已锁定控制目标：%s", adapter.Name()))
 	}
 	return s.GetSnapshot(), err
 }

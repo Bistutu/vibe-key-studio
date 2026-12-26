@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 const (

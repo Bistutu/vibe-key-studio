@@ -202,7 +202,7 @@ function applyTheme(mode: ThemeMode, force = false) {
   lastAppliedResolvedTheme = resolved;
   document.documentElement.dataset.theme = resolved;
   try {
-    localStorage.setItem("vibe-key-theme", mode);
+    localStorage.setItem("keymote-theme", mode);
   } catch {
     // 忽略沙盒环境存储限制
   }
@@ -219,7 +219,7 @@ function applyWindowStyle(style?: WindowStyle) {
   lastAppliedWindowStyle = normalized;
   document.documentElement.dataset.windowStyle = normalized;
   try {
-    localStorage.setItem("vibe-key-window-style", normalized);
+    localStorage.setItem("keymote-window-style", normalized);
   } catch {
     // 忽略沙盒环境存储限制
   }
@@ -231,7 +231,7 @@ function applyReducedMotion(enabled: boolean) {
   lastAppliedReducedMotion = enabled;
   document.documentElement.dataset.reducedMotion = enabled ? "true" : "false";
   try {
-    localStorage.setItem("vibe-key-reduced-motion", enabled ? "true" : "false");
+    localStorage.setItem("keymote-reduced-motion", enabled ? "true" : "false");
   } catch {
     // 忽略沙盒环境存储限制
   }
@@ -282,7 +282,7 @@ async function loadInitialState() {
     const initial = await bridge.getState();
     commitState(initial);
   } catch (err) {
-    loadError.value = err instanceof Error ? err.message : "无法连接到 Vibe Key Studio 服务";
+    loadError.value = err instanceof Error ? err.message : "无法连接到 Keymote 服务";
   } finally {
     // Step 2: 结束加载遮罩
     loading.value = false;
@@ -834,7 +834,7 @@ function onHelpWindowResize() {
               </svg>
             </span>
             <div class="min-w-0 leading-tight">
-              <div class="truncate text-[14px] font-semibold text-[var(--p-text)]">Vibe Key</div>
+              <div class="truncate text-[14px] font-semibold text-[var(--p-text)]">Keymote</div>
               <div
                 data-testid="sidebar-version"
                 class="font-mono text-[11px] text-[var(--p-text-3)] tabular-nums"
@@ -998,7 +998,7 @@ function onHelpWindowResize() {
       <main class="meso-sheet-viewport min-h-0 flex-1 overflow-hidden">
         <!-- Loading -->
         <div v-if="loading && !state" class="flex h-full items-center justify-center text-[13.5px] text-[var(--p-text-2)]">
-          正在连接 Vibe Key Studio...
+          正在连接 Keymote...
         </div>
 
         <!-- Error -->
@@ -1209,7 +1209,7 @@ function onHelpWindowResize() {
           <div class="my-1 border-t border-[var(--p-line-subtle)]" />
 
           <a
-            href="https://github.com/Bistutu/vibe-key-studio"
+            href="https://github.com/Bistutu/keymote"
             target="_blank"
             rel="noopener noreferrer"
             role="menuitem"
@@ -1236,7 +1236,7 @@ function onHelpWindowResize() {
             class="meso-popover-item"
             @click="openHelpAbout"
           >
-            <span>关于 Vibe Key Studio</span>
+            <span>关于 Keymote</span>
           </button>
         </div>
       </Transition>

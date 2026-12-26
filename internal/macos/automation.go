@@ -145,7 +145,7 @@ const (
 	DeviceMaskRightCtrl  uint64 = 0x00002000 // NX_DEVICERCTLKEYMASK
 )
 
-// PermissionStatus captures macOS TCC permissions needed by Vibe Key Studio.
+// PermissionStatus captures macOS TCC permissions needed by Keymote.
 type PermissionStatus struct {
 	Accessibility   bool   `json:"accessibility"`
 	InputMonitoring bool   `json:"inputMonitoring"`

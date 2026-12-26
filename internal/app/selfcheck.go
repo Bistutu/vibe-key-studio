@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/au05"
+	"keymote/internal/macos"
 )
 
 // RunSelfCheck 执行系统一键就绪自检，测量前景/进程探测耗时并检查权限、豆包输入法、目标、Hook 与硬件。
@@ -50,7 +50,7 @@ func buildPermissionSelfCheckItems(perms macos.PermissionStatus) []SelfCheckItem
 		ID:     "accessibility",
 		Label:  "辅助功能权限",
 		Status: "warn",
-		Detail: "尚未授权，请在系统设置中勾选 Vibe Key Studio",
+		Detail: "尚未授权，请在系统设置中勾选 Keymote",
 	}
 	if perms.Accessibility {
 		axItem.Status = "pass"

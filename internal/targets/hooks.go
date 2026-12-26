@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	vibeKeyHookMarker  = "/v1/hook/"
+	keymoteHookMarker  = "/v1/hook/"
 	maxHookBodyBytes   = 256 * 1024
 	maxHookBackupsKept = 5
 )
@@ -160,7 +160,7 @@ func (h *HookServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":      true,
-		"service": "vibe-key-studio",
+		"service": "keymote",
 		"port":    h.Port(),
 	})
 }

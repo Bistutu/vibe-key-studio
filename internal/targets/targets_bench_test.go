@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 func BenchmarkTargetManagerPollOnce(b *testing.B) {
@@ -71,7 +71,7 @@ func BenchmarkHandleFrontmostApp(b *testing.B) {
 		{BundleID: "com.t3tools.t3code", Name: "T3 Code (Beta)"},
 		{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"},
 		{BundleID: "com.apple.finder", Name: "Finder"},
-		{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"},
+		{BundleID: "dev.keymote.app", Name: "Keymote"},
 	}
 
 	b.ResetTimer()
@@ -174,7 +174,7 @@ func TestTargetManagerAndHookServerConcurrentSoak5000(t *testing.T) {
 		{BundleID: "com.t3tools.t3code", Name: "T3 Code (Beta)"},
 		{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"},
 		{BundleID: "com.apple.finder", Name: "Finder"},
-		{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"},
+		{BundleID: "dev.keymote.app", Name: "Keymote"},
 	}
 
 	var completed atomic.Int64

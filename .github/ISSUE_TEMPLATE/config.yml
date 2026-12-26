@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation (中文) / 使用说明
-    url: https://github.com/Bistutu/vibe-key-studio/blob/main/README.md
+    url: https://github.com/Bistutu/keymote/blob/main/README.md
     about: 查阅安装指南、豆包按住说话配置、支持的 AI 应用列表与常见问题
   - name: Documentation (English)
-    url: https://github.com/Bistutu/vibe-key-studio/blob/main/README_EN.md
+    url: https://github.com/Bistutu/keymote/blob/main/README_EN.md
     about: Browse installation instructions, Doubao PTT setup, supported AI targets, and development commands
   - name: Security & Privacy Policy / 安全与隐私说明
-    url: https://github.com/Bistutu/vibe-key-studio/blob/main/SECURITY.md
+    url: https://github.com/Bistutu/keymote/blob/main/SECURITY.md
     about: Learn about local-only hooks, macOS permissions, and how to report vulnerabilities privately

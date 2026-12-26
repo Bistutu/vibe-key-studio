@@ -6,14 +6,14 @@
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem("vibe-key-theme");
+          var saved = localStorage.getItem("keymote-theme") || localStorage.getItem("vibe-key-theme");
           var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
           var theme = saved === "light" || saved === "dark" ? saved : prefersDark ? "dark" : "light";
           document.documentElement.dataset.theme = theme;
-          var winStyle = localStorage.getItem("vibe-key-window-style");
+          var winStyle = localStorage.getItem("keymote-window-style") || localStorage.getItem("vibe-key-window-style");
           document.documentElement.dataset.windowStyle =
             winStyle === "glass" || winStyle === "translucent" ? winStyle : "solid";
-          var reduced = localStorage.getItem("vibe-key-reduced-motion");
+          var reduced = localStorage.getItem("keymote-reduced-motion") || localStorage.getItem("vibe-key-reduced-motion");
           if (reduced === "true" || reduced === "false") {
             document.documentElement.dataset.reducedMotion = reduced;
           }
@@ -25,7 +25,7 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='32' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFE066'/%3E%3Cstop offset='100%25' stop-color='%23FFAE34'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='10.2' fill='%23FFFDF7'/%3E%3Ccircle cx='16' cy='8.8' r='1.15' fill='%23FF8C1A'/%3E%3Crect x='9.9' y='14.4' width='1.7' height='4.4' rx='0.85' fill='%23222933'/%3E%3Crect x='12.6' y='13' width='1.7' height='7.2' rx='0.85' fill='%23222933'/%3E%3Crect x='15.1' y='11.4' width='1.8' height='10.4' rx='0.9' fill='%23FF7A00'/%3E%3Crect x='17.7' y='13' width='1.7' height='7.2' rx='0.85' fill='%23222933'/%3E%3Crect x='20.4' y='14.4' width='1.7' height='4.4' rx='0.85' fill='%23222933'/%3E%3C/svg%3E"
     />
-    <title>Vibe Key Studio</title>
+    <title>Keymote</title>
   </head>
   <body>
     <div id="app"></div>

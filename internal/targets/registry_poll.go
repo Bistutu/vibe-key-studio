@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 type pollSnapshotState struct {
@@ -321,12 +321,12 @@ func (m *TargetManager) HandleFrontmostApp(front macos.FrontmostApp) string {
 	return active
 }
 
-// isStudioFrontmost 判断给定前景应用是否为 Vibe Key Studio 自身。
+// isStudioFrontmost 判断给定前景应用是否为 Keymote 自身。
 func isStudioFrontmost(front macos.FrontmostApp) bool {
 	if strings.EqualFold(strings.TrimSpace(front.BundleID), studioAppBundleID) {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(front.Name), "Vibe Key Studio")
+	return strings.EqualFold(strings.TrimSpace(front.Name), "Keymote")
 }
 
 // applyFrontmostLocked 在写锁下更新非目标记忆与自动跟随粘性路由。
@@ -406,7 +406,7 @@ func (m *TargetManager) pickInitialTargetLocked() string {
 
 // matchFrontmostLocked 查找与前景应用匹配度最高的已启用适配器 ID（排除 Studio 与离线 CLI）。
 func (m *TargetManager) matchFrontmostLocked(front macos.FrontmostApp) string {
-	// Step 1: 永不匹配 Vibe Key Studio 自身。
+	// Step 1: 永不匹配 Keymote 自身。
 	if isStudioFrontmost(front) {
 		return ""
 	}

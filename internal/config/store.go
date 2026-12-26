@@ -13,11 +13,20 @@ import (
 	"time"
 )
 
-// DefaultBaseDir 返回默认配置根目录 ~/.config/vibe-key-studio。
+// DefaultBaseDir 返回默认配置根目录 ~/.config/keymote。
 func DefaultBaseDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user home dir: %w", err)
+	}
+	return filepath.Join(home, ".config", "keymote"), nil
+}
+
+// legacyBaseDir 返回旧版 Vibe Key Studio 默认配置目录 ~/.config/vibe-key-studio，用于无损平滑迁移。
+func legacyBaseDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
 	}
 	return filepath.Join(home, ".config", "vibe-key-studio"), nil
 }
@@ -28,17 +37,79 @@ type Store struct {
 	baseDir string
 }
 
-// NewStore 创建基于 baseDir 的配置存储实例；若为空则使用默认配置目录。
+// NewStore 创建基于 baseDir 的配置存储实例；若为空则使用默认配置目录并在首次启动时无损迁移旧配置。
 func NewStore(baseDir string) (*Store, error) {
 	// Step 1: 解析默认或自定义存储根目录。
-	if strings.TrimSpace(baseDir) == "" {
+	useDefault := strings.TrimSpace(baseDir) == ""
+	if useDefault {
 		var err error
 		baseDir, err = DefaultBaseDir()
 		if err != nil {
 			return nil, err
 		}
+		// Step 2: 若首次切换到 ~/.config/keymote，无损复制旧目录中的配置、统计与自定义档案。
+		if legacyDir, lerr := legacyBaseDir(); lerr == nil {
+			migrateLegacyConfigIfNeeded(baseDir, legacyDir)
+		}
 	}
 	return &Store{baseDir: baseDir}, nil
+}
+
+// migrateLegacyConfigIfNeeded 在目标尚无 config.json 时无损拷贝旧版配置、统计及自定义档案。
+func migrateLegacyConfigIfNeeded(dstDir, legacyDir string) {
+	// Step 1: 若新目录已初始化或旧目录不存在则跳过，避免覆盖新配置。
+	if _, err := os.Stat(filepath.Join(dstDir, "config.json")); err == nil {
+		return
+	}
+	info, err := os.Stat(legacyDir)
+	if err != nil || !info.IsDir() {
+		return
+	}
+
+	// Step 2: 创建新目录并无损复制 config.json、usage_stats.json 与 profiles/*.json。
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		log.Printf("config: create migrated keymote dir %s: %v", dstDir, err)
+		return
+	}
+	copyLegacyFileIfMissing(filepath.Join(legacyDir, "config.json"), filepath.Join(dstDir, "config.json"))
+	copyLegacyFileIfMissing(filepath.Join(legacyDir, "usage_stats.json"), filepath.Join(dstDir, "usage_stats.json"))
+	copyLegacyProfilesDir(filepath.Join(legacyDir, "profiles"), filepath.Join(dstDir, "profiles"))
+}
+
+// copyLegacyFileIfMissing 当目标文件不存在时以 0600 权限原子复制单个旧配置文件。
+func copyLegacyFileIfMissing(srcPath, dstPath string) {
+	// Step 1: 目标已存在或源文件不存在时跳过。
+	if _, err := os.Stat(dstPath); err == nil {
+		return
+	}
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return
+	}
+	// Step 2: 原子落盘到目标路径，保留源文件完整不变。
+	if err := writeFileAtomic(dstPath, data, 0o600); err != nil {
+		log.Printf("config: migrate file %s -> %s: %v", srcPath, dstPath, err)
+	}
+}
+
+// copyLegacyProfilesDir 无损复制旧版 profiles/*.json 自定义应用档案到新目录。
+func copyLegacyProfilesDir(srcDir, dstDir string) {
+	// Step 1: 读取旧 profiles 目录，不存在则直接返回。
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		log.Printf("config: create migrated profiles dir %s: %v", dstDir, err)
+		return
+	}
+	// Step 2: 逐个复制 *.json 档案（不覆盖已存在的同名文件）。
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		copyLegacyFileIfMissing(filepath.Join(srcDir, entry.Name()), filepath.Join(dstDir, entry.Name()))
+	}
 }
 
 // BaseDir 返回配置存储根目录路径。

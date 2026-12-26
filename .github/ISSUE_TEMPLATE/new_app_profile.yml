@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提示：你可以先在 Vibe Key Studio 的「AI 目标 → + 添加自定义应用」中直接添加并测试新应用，然后将验证好的 JSON 配置粘贴在下方！
+        提示：你可以先在 Keymote 的「AI 应用 → + 添加自定义」中直接添加并测试新应用，然后将验证好的 JSON 配置粘贴在下方！
         Tip: You can test any app right away via "AI Targets → + Add Custom App", then paste your verified JSON profile below.
 
   - type: input
@@ -56,7 +56,7 @@ body:
     id: profile_json
     attributes:
       label: Tested Custom Profile JSON (Optional) / 已验证的自定义 Profile JSON（可选）
-      description: Exported from ~/.config/vibe-key-studio/profiles/<id>.json
+      description: Exported from ~/.config/keymote/profiles/<id>.json
       render: json
     validations:
       required: false

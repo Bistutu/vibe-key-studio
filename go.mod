@@ -1,4 +1,4 @@
-module vibe-key-studio
+module keymote
 
 go 1.27.3
 

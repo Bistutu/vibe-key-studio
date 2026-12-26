@@ -12,14 +12,14 @@ import (
 	"syscall"
 
 	"github.com/egoist/mygo"
-	"vibe-key-studio/internal/app"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/app"
+	"keymote/internal/macos"
 )
 
 //go:embed all:frontend/dist
 var embeddedFrontend embed.FS
 
-// main 是 Vibe Key Studio 进程入口，负责解析启动参数并分派至代码生成、无头桥接或桌面 GUI 模式。
+// main 是 Keymote 进程入口，负责解析启动参数并分派至代码生成、无头桥接或桌面 GUI 模式。
 func main() {
 	// Step 1: 解析命令行参数并处理 --version 快速退出路径。
 	headlessBridge := flag.String("headless-bridge", "", "Run headless StudioService + HTTP/SSE bridge on addr (e.g. 127.0.0.1:17866) without AppKit GUI")
@@ -28,7 +28,7 @@ func main() {
 
 	displayVer := strings.TrimPrefix(app.Version, "v")
 	if *showVersion {
-		fmt.Printf("Vibe Key Studio %s (%s)\n", displayVer, app.Commit)
+		fmt.Printf("Keymote %s (%s)\n", displayVer, app.Commit)
 		return
 	}
 

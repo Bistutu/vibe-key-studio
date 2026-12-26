@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
+	"keymote/internal/au05"
+	"keymote/internal/config"
 )
 
 // SetTransportMode 在自动识别（auto）、仅实体硬件（hardware）与虚拟模拟器（virtual）间切换。

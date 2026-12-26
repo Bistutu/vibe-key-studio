@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/engine"
+	"keymote/internal/targets"
 )
 
 // registerSubscriptions 绑定动作引擎回调与各后台管理器的事件订阅。

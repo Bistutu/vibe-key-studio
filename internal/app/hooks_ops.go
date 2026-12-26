@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/targets"
 )
 
 // InstallHook 为支持的 AI 应用一键无损安装状态同步 Hook 并刷新缓存。
@@ -18,7 +18,7 @@ func (s *StudioService) InstallHook(targetID string) (StudioState, error) {
 	return s.GetSnapshot(), nil
 }
 
-// UninstallHook 移除指定 AI 应用的 Vibe Key 状态同步 Hook 并刷新缓存。
+// UninstallHook 移除指定 AI 应用的 Keymote 状态同步 Hook 并刷新缓存。
 func (s *StudioService) UninstallHook(targetID string) (StudioState, error) {
 	if _, err := s.hookInstaller.UninstallHook(targetID); err != nil {
 		return s.GetSnapshot(), err

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Full-stack E2E regression suite for Vibe Key Studio (v0.3.0 Meso Native macOS UI).
+ * Full-stack E2E regression suite for Keymote (Meso Native macOS UI).
  *
  * Pre-builds the real Go StudioService binary into an isolated temp directory, starts
  * `--headless-bridge` (`VIBE_KEY_MOCK_MACOS=1`, `VIBE_KEY_TRANSPORT=virtual`) + Vite
@@ -472,7 +472,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
 }
 
 async function main() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-key-e2e-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "keymote-e2e-"));
   const [bridgePort, hookPort, vitePort] = await findFreePorts(3);
 
   const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
@@ -511,7 +511,7 @@ async function main() {
 
   try {
     // Pre-build Go binary into temp dir so killing goProc leaves zero orphaned `go run` child processes.
-    const bridgeBin = path.join(tmpDir, "vibe-key-studio-e2e");
+    const bridgeBin = path.join(tmpDir, "keymote-e2e");
     console.log(`[e2e] building Go headless bridge binary (${bridgeBin})...`);
     execFileSync("go", ["build", "-o", bridgeBin, "."], {
       cwd: repoRoot,
@@ -1253,6 +1253,9 @@ async function main() {
       await driver.waitVisible("guide-reinstall-stepper");
       await driver.sleep(220);
       await driver.screenshot(path.join(screenshotDir, "permission-guide-light.png"));
+      await driver.click("settings-tab-about");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "keymote-about-light.png"));
     }
     await driver.click("settings-back-btn");
 
@@ -1375,7 +1378,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.1 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Keymote Meso v0.5.1 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {

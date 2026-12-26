@@ -2,7 +2,7 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* ============================================================================
-   Vibe Key Studio v0.3.0 — Meso × Native macOS Sequoia Design System
+   Keymote — Meso × Native macOS Sequoia Design System
    - Calibrated Meso --p-* neutral palette + Apple System Accent
    - Floating Inset Sheet architecture (14px outer sheet / 12px grouped cards)
    - Sub-pixel 0.5px rings (ZERO heavy wireframe borders)

@@ -10,12 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/stats"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/engine"
+	"keymote/internal/macos"
+	"keymote/internal/stats"
+	"keymote/internal/targets"
 )
 
 // StudioService 聚合配置存储、统计存储、macOS 自动化、目标路由、Hook 服务、动作引擎与 AU05 驱动，

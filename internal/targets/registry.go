@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 const (
@@ -20,7 +20,7 @@ const (
 	defaultOfflineGrace = 5 * time.Second
 	defaultIdleTimeout  = 5 * time.Minute
 	defaultPollTimeout  = 3 * time.Second
-	studioAppBundleID   = "dev.vibekey.studio"
+	studioAppBundleID   = "dev.keymote.app"
 )
 
 // guiTargetPriority 定义自动跟随模式下初始首选 GUI AI 应用的优先级顺序。
@@ -406,7 +406,7 @@ func (m *TargetManager) CachedFrontmost() macos.FrontmostApp {
 	return m.frontmost
 }
 
-// MatchFrontmostTarget 返回与前景应用匹配的已启用适配器（排除 Vibe Key Studio 与停用目标）。
+// MatchFrontmostTarget 返回与前景应用匹配的已启用适配器（排除 Keymote 与停用目标）。
 func (m *TargetManager) MatchFrontmostTarget(front macos.FrontmostApp) TargetAdapter {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -419,7 +419,7 @@ func (m *TargetManager) MatchFrontmostTarget(front macos.FrontmostApp) TargetAda
 
 // IsFrontmostDisabledTarget 检测前景应用是否命中了用户已停用的 AI 目标（Bug #4 修复）。
 func (m *TargetManager) IsFrontmostDisabledTarget(front macos.FrontmostApp) (string, bool) {
-	// Step 1: 排除 Vibe Key Studio 自身，以及已命中启用目标的前景窗口。
+	// Step 1: 排除 Keymote 自身，以及已命中启用目标的前景窗口。
 	if isStudioFrontmost(front) {
 		return "", false
 	}

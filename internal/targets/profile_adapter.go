@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 const (

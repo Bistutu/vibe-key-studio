@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="./assets/icon.png" alt="Vibe Key Studio" width="92" />
+<img src="./assets/icon.png" alt="Keymote" width="92" />
 
-# Vibe Key Studio
+# Keymote
 
 **Tactile hardware control for every AI coding assistant on macOS via the Ulanzi AU05 Vibe Key.**
 
 A pure-Go (`CGO_ENABLED=0`) macOS menu-bar studio that speaks directly to the AU05 Vendor HID protocol — zero Ulanzi Studio dependency required.
 
-[![CI](https://github.com/Bistutu/vibe-key-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Bistutu/vibe-key-studio/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Bistutu/vibe-key-studio?include_prereleases&label=Release)](https://github.com/Bistutu/vibe-key-studio/releases)
+[![CI](https://github.com/Bistutu/keymote/actions/workflows/ci.yml/badge.svg)](https://github.com/Bistutu/keymote/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Bistutu/keymote?include_prereleases&label=Release)](https://github.com/Bistutu/keymote/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
 [![Go Pure](https://img.shields.io/badge/Go-CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white)](./go.mod)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111827?logo=apple&logoColor=white)](https://github.com/Bistutu/vibe-key-studio/releases)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111827?logo=apple&logoColor=white)](https://github.com/Bistutu/keymote/releases)
 
 [Features](#key-features) · [Download & Install](#download--installation) · [Push-to-Talk](#push-to-talk-voice-input--auto-focus) · [Supported Apps](#supported-ai-apps--custom-profiles) · [Development](#development--build) · [简体中文](./README.md)
 
@@ -28,7 +28,7 @@ Airy **5-item sidebar + floating rounded sheet** architecture with **aspect-lock
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/images/home-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/images/home-light.png" />
-    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.4.0 Home Bento Overview" width="880" />
+    <img src="./docs/images/home-light.png" alt="Keymote v0.4.0 Home Bento Overview" width="880" />
   </picture>
 </p>
 
@@ -79,27 +79,27 @@ Airy **5-item sidebar + floating rounded sheet** architecture with **aspect-lock
 
 ### 1. Download from GitHub Releases
 
-Grab the macOS package matching your Mac architecture from [GitHub Releases](https://github.com/Bistutu/vibe-key-studio/releases):
+Grab the macOS package matching your Mac architecture from [GitHub Releases](https://github.com/Bistutu/keymote/releases):
 
 | Mac Architecture | Recommended Installer | Archive Alternative |
 | :--- | :--- | :--- |
-| **Apple Silicon (M1 / M2 / M3 / M4)** | `Vibe-Key-Studio-<version>-darwin-arm64.dmg` | `Vibe-Key-Studio-<version>-darwin-arm64.zip` |
-| **Intel Mac (x86_64)** | `Vibe-Key-Studio-<version>-darwin-amd64.dmg` | `Vibe-Key-Studio-<version>-darwin-amd64.zip` |
+| **Apple Silicon (M1 / M2 / M3 / M4)** | `Keymote-<version>-darwin-arm64.dmg` | `Keymote-<version>-darwin-arm64.zip` |
+| **Intel Mac (x86_64)** | `Keymote-<version>-darwin-amd64.dmg` | `Keymote-<version>-darwin-amd64.zip` |
 
-Drag **Vibe Key Studio.app** into `/Applications`.
+Drag **Keymote.app** into `/Applications`.
 
 ### 2. First Launch & Gatekeeper Note
 
 Community builds use ad-hoc signing (not notarized with an Apple Developer ID). If macOS warns that the app is from an unidentified developer or damaged, clear the quarantine attribute once:
 
 ```bash
-xattr -cr "/Applications/Vibe Key Studio.app"
+xattr -cr "/Applications/Keymote.app"
 ```
 
 ### 3. macOS Permissions
 
 - **Accessibility (Recommended)**: Required for synthetic `CGEvent` shortcuts, Right Option Push-to-Talk, smooth knob scrolling, and `AXUIElement` input box auto-focus. Click **Grant Permission** or **Open System Settings** in the top banner.
-- **Input Monitoring (If prompted)**: Vibe Key Studio opens only Vendor Interface 3 (`0xFFFC`); if macOS TCC prompts for Input Monitoring, grant it in System Settings → Privacy & Security → Input Monitoring.
+- **Input Monitoring (If prompted)**: Keymote opens only Vendor Interface 3 (`0xFFFC`); if macOS TCC prompts for Input Monitoring, grant it in System Settings → Privacy & Security → Input Monitoring.
 
 > Without Accessibility, AU05 HID input, real-time Hook status sync, app activation (`open -b`), and CLI/HTTP/URL actions continue working gracefully. See [SECURITY.md](./SECURITY.md) for privacy details.
 
@@ -151,7 +151,7 @@ flowchart LR
     HW["Ulanzi AU05<br/>Vendor HID 0xFFFC / 0x55"] <-->|TEA 32-round + purego IOKit| AU05["internal/au05<br/>Manager & Simulator"]
     AU05 -->|InputEvent / GestureDown-Up| ENG["internal/engine<br/>3-Layer ActionEngine + PTT"]
     HOOKS["AI Tool Hooks<br/>127.0.0.1:17865"] -->|POST /v1/hook/target| TGT["internal/targets<br/>TargetManager & Profiles"]
-    CFG["~/.config/vibe-key-studio<br/>config.json + profiles/*.json"] <--> TGT
+    CFG["~/.config/keymote<br/>config.json + profiles/*.json"] <--> TGT
     ENG <--> TGT
     ENG -->|CGEvent / AXUIElement / TIS| MAC["internal/macos<br/>purego CoreGraphics & AX"]
     APP["internal/app<br/>MyGo RPC + SSE"] <--> ENG
@@ -199,7 +199,7 @@ GitHub Actions CI (`ci.yml` on `ubuntu-latest`) runs the full verification pyram
 
 ## Acknowledgments
 
-Vibe Key Studio builds on the work of these open-source projects:
+Keymote builds on the work of these open-source projects:
 
 - [`egoist/mygo`](https://github.com/egoist/mygo) — Pure-Go desktop application framework
 - [`ebitengine/purego`](https://github.com/ebitengine/purego) — Calling macOS system frameworks (`IOKit`, `CoreGraphics`, `ApplicationServices`, `Carbon`) without CGO

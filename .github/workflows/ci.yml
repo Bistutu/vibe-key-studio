@@ -106,11 +106,11 @@ jobs:
 
       - name: Install Playwright Chromium in isolated directory
         run: |
-          mkdir -p /tmp/vibe-key-pw
-          npm --prefix /tmp/vibe-key-pw install --no-save playwright@1.52.0
-          /tmp/vibe-key-pw/node_modules/.bin/playwright install chromium --with-deps
+          mkdir -p /tmp/keymote-pw
+          npm --prefix /tmp/keymote-pw install --no-save playwright@1.52.0
+          /tmp/keymote-pw/node_modules/.bin/playwright install chromium --with-deps
 
       - name: Run full-stack Playwright E2E regression suite
         env:
-          PLAYWRIGHT_MODULE: /tmp/vibe-key-pw/node_modules/playwright
+          PLAYWRIGHT_MODULE: /tmp/keymote-pw/node_modules/playwright
         run: node scripts/e2e-regression.mjs

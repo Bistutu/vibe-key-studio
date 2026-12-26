@@ -1128,12 +1128,23 @@ onUnmounted(() => {
               <rect x="35.8" y="25.4" width="2.9" height="7.4" rx="1.45" fill="#222933" />
             </svg>
           </div>
-          <h2 class="mt-3 text-[17px] font-semibold text-[var(--p-text)]">Vibe Key Studio</h2>
+          <h2 class="mt-3 text-[17px] font-semibold text-[var(--p-text)]">Keymote</h2>
           <p class="mt-0.5 text-[13px] text-[var(--p-text-2)] tabular-nums">
             版本 v{{ state.appVersion }} · Native macOS 硬件控制中心
           </p>
 
           <div class="meso-group mt-6 w-full text-left">
+            <div class="meso-row-compact">
+              <span class="meso-row-title">开源仓库</span>
+              <a
+                href="https://github.com/Bistutu/keymote"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-mono text-[12.5px] text-[var(--p-accent)] hover:underline"
+              >
+                github.com/Bistutu/keymote
+              </a>
+            </div>
             <div class="meso-row-compact">
               <span class="meso-row-title">运行平台</span>
               <span class="font-mono text-[12.5px] text-[var(--p-text-2)]">

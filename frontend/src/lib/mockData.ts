@@ -482,7 +482,7 @@ export function createInitialMockState(): StudioState {
   // Step 2: 返回完整 StudioState 快照
   return {
     revision: 1,
-    appName: "Vibe Key Studio",
+    appName: "Keymote",
     appVersion: "0.5.0",
     goVersion: "go1.27.5 (standalone mock)",
     platform: "darwin",

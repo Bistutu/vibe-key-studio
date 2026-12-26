@@ -26,7 +26,7 @@ type HookTargetStatus struct {
 	Notes       string `json:"notes,omitempty"`
 }
 
-// HookInstaller 负责安全检查、幂等安装与无损卸载各 AI 工具配置文件中的 Vibe Key Hooks。
+// HookInstaller 负责安全检查、幂等安装与无损卸载各 AI 工具配置文件中的 Keymote Hooks（兼容旧版 Vibe Key 钩子）。
 type HookInstaller struct {
 	mu      sync.Mutex
 	homeDir string
@@ -137,7 +137,7 @@ func (hi *HookInstaller) CheckHooks() []HookTargetStatus {
 	return out
 }
 
-// InstallHook 幂等地将 Vibe Key 状态钩子合并写入目标配置文件，保留符号链接、权限并创建 .bak 备份。
+// InstallHook 幂等地将 Keymote 状态钩子合并写入目标配置文件（自动升级去重旧版钩子），保留符号链接、权限并创建 .bak 备份。
 func (hi *HookInstaller) InstallHook(targetID string) (HookTargetStatus, error) {
 	// Step 1: 查找规格并解析真实写入路径、权限及现有 JSON 对象。
 	hi.mu.Lock()
@@ -148,7 +148,7 @@ func (hi *HookInstaller) InstallHook(targetID string) (HookTargetStatus, error) 
 	}
 	cfgPath := filepath.Join(hi.homeDir, spec.RelPath)
 	hookURL := fmt.Sprintf("%s/v1/hook/%s", strings.TrimRight(hi.baseURL(), "/"), spec.TargetID)
-	marker := vibeKeyHookMarker + spec.TargetID
+	marker := keymoteHookMarker + spec.TargetID
 	writePath, perm, root, rawBytes, existed, err := prepareHookConfigFile(cfgPath, "install")
 	if err != nil {
 		return HookTargetStatus{}, err
@@ -196,7 +196,7 @@ func prepareHookConfigFile(cfgPath, op string) (string, os.FileMode, map[string]
 	return writePath, perm, root, rawBytes, existed, nil
 }
 
-// applyTargetHookMerge 按各 AI 工具配置文件结构合并 Vibe Key 钩子定义。
+// applyTargetHookMerge 按各 AI 工具配置文件结构合并 Keymote 钩子定义。
 func applyTargetHookMerge(targetID string, root map[string]any, hookURL, marker string) {
 	// Step 1: 按目标 ID 选择 HTTP 或 fail-open curl 命令行钩子模板。
 	switch targetID {
@@ -242,7 +242,7 @@ func applyTargetHookMerge(targetID string, root map[string]any, hookURL, marker 
 	}
 }
 
-// UninstallHook 仅移除配置文件中的 Vibe Key 钩子项，无损保留共享 matcher 与用户自有钩子。
+// UninstallHook 仅移除配置文件中的 Keymote（及旧版兼容）钩子项，无损保留共享 matcher 与用户自有钩子。
 func (hi *HookInstaller) UninstallHook(targetID string) (HookTargetStatus, error) {
 	// Step 1: 校验目标规格并读取现有配置文件。
 	hi.mu.Lock()
@@ -253,7 +253,7 @@ func (hi *HookInstaller) UninstallHook(targetID string) (HookTargetStatus, error
 	}
 	cfgPath := filepath.Join(hi.homeDir, spec.RelPath)
 	hookURL := fmt.Sprintf("%s/v1/hook/%s", strings.TrimRight(hi.baseURL(), "/"), spec.TargetID)
-	marker := vibeKeyHookMarker + spec.TargetID
+	marker := keymoteHookMarker + spec.TargetID
 	writePath, perm, root, rawBytes, existed, err := prepareHookConfigFile(cfgPath, "uninstall")
 	if err != nil {
 		return HookTargetStatus{}, err
@@ -270,7 +270,7 @@ func (hi *HookInstaller) UninstallHook(targetID string) (HookTargetStatus, error
 			Notes:       spec.Notes,
 		}, nil
 	}
-	// Step 2: 备份原文件、剔除带有 Vibe Key 标记的钩子并原子写回。
+	// Step 2: 备份原文件、剔除带有 Keymote 标记的钩子并原子写回。
 	if len(rawBytes) > 0 {
 		if err := createBackupFromBytes(writePath, rawBytes); err != nil {
 			return HookTargetStatus{}, err
@@ -292,7 +292,7 @@ func (hi *HookInstaller) UninstallHook(targetID string) (HookTargetStatus, error
 	}, nil
 }
 
-// stripMarkedHooks 遍历 hooks 对象并仅删除命中 marker 的 Vibe Key 内层或顶层条目。
+// stripMarkedHooks 遍历 hooks 对象并仅删除命中 marker 的 Keymote 内层或顶层条目。
 func stripMarkedHooks(root map[string]any, marker string) {
 	// Step 1: 读取 hooks 映射表，不存在时直接返回。
 	hooksMap, ok := root["hooks"].(map[string]any)
@@ -346,7 +346,7 @@ func buildFailOpenCurlCommand(hookURL string) string {
 	return fmt.Sprintf(`curl -sS --max-time 1 -X POST -H "Content-Type: application/json" --data-binary @- %q >/dev/null 2>&1 || true; printf '{}'`, hookURL)
 }
 
-// mergeMatcherHooks 幂等合并 matcher/hooks 双层结构的事件钩子并去重历史 Vibe Key 条目。
+// mergeMatcherHooks 幂等合并 matcher/hooks 双层结构的事件钩子并去重历史 Keymote 条目。
 func mergeMatcherHooks(root map[string]any, events []string, marker string, entry map[string]any) {
 	// Step 1: 确保 root["hooks"] 为合法对象。
 	hooksMap, ok := root["hooks"].(map[string]any)
@@ -365,7 +365,7 @@ func mergeMatcherHooks(root map[string]any, events []string, marker string, entr
 	}
 }
 
-// dedupeAndMergeMatcherList 在单个事件的 matcher 列表中原地更新并去重 Vibe Key 条目。
+// dedupeAndMergeMatcherList 在单个事件的 matcher 列表中原地更新并去重 Keymote 条目。
 func dedupeAndMergeMatcherList(list []any, marker string, entry map[string]any, replacementHooks []any) []any {
 	// Step 1: 扫描外层 matcher 与内层 hooks，首条替换、重复剔除。
 	replaced := false
@@ -415,7 +415,7 @@ func mergeCursorHooks(root map[string]any, events []string, marker string, entry
 		hooksMap = map[string]any{}
 		root["hooks"] = hooksMap
 	}
-	// Step 2: 逐事件原地替换或追加 Vibe Key 钩子。
+	// Step 2: 逐事件原地替换或追加 Keymote 钩子。
 	for _, ev := range events {
 		var list []any
 		if existing, ok := hooksMap[ev].([]any); ok {
@@ -436,7 +436,7 @@ func mergeCursorHooks(root map[string]any, events []string, marker string, entry
 	}
 }
 
-// entryContainsMarker 通过 JSON 序列化检查任意钩子条目是否包含指定 Vibe Key 标记。
+// entryContainsMarker 通过 JSON 序列化检查任意钩子条目是否包含指定 Keymote 标记。
 func entryContainsMarker(entry any, marker string) bool {
 	raw, err := json.Marshal(entry)
 	if err != nil {

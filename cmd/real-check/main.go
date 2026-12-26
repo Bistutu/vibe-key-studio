@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/config"
+	"keymote/internal/engine"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 // main 运行真实 macOS 诊断工具，依次检查权限、前景应用、AI 目标探测、输入源及可选窗口激活。
@@ -27,7 +27,7 @@ func main() {
 	exec := macos.NewExecutor()
 
 	// Step 2: 打印权限、前景应用与运行中应用延迟。
-	fmt.Println("=== Vibe Key Studio Real macOS Diagnostic ===")
+	fmt.Println("=== Keymote Real macOS Diagnostic ===")
 	printPermissionsAndApps(ctx, exec)
 
 	// Step 3: 探测内置 AI 目标、本地 CLI 以及 macOS 输入源。

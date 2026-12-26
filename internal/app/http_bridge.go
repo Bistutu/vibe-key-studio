@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vibe-key-studio/internal/config"
+	"keymote/internal/config"
 )
 
 const (
@@ -384,7 +384,7 @@ func ServeHTTPBridge(ctx context.Context, addr string, svc *StudioService) error
 		}
 		close(errCh)
 	}()
-	fmt.Printf("vibe-key-studio headless bridge listening on http://%s (hook server: %s)\n", ln.Addr().String(), HookServerURL(svc))
+	fmt.Printf("keymote headless bridge listening on http://%s (hook server: %s)\n", ln.Addr().String(), HookServerURL(svc))
 
 	// Step 3: 监听取消或服务异常并优雅关闭所有连接。
 	select {

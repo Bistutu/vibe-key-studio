@@ -1,7 +1,7 @@
 VERSION ?= $(shell node -p 'JSON.parse(require("fs").readFileSync("mygo.json","utf8")).version')
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS := -s -w -X vibe-key-studio/internal/app.Version=$(VERSION) -X vibe-key-studio/internal/app.Commit=$(COMMIT) -X vibe-key-studio/internal/app.BuildDate=$(DATE)
+LDFLAGS := -s -w -X keymote/internal/app.Version=$(VERSION) -X keymote/internal/app.Commit=$(COMMIT) -X keymote/internal/app.BuildDate=$(DATE)
 
 .PHONY: dev frontend test-unit-fe test-e2e generate vet test test-race bench build-arm64 build-amd64 package-macos clean
 
@@ -34,15 +34,15 @@ bench:
 
 build-arm64: frontend
 	CGO_ENABLED=0 go tool mygo build -platform darwin/arm64 -version "$(VERSION)" -skip-build-command -skip-dmg
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o "build/darwin-arm64/Vibe Key Studio.app/Contents/MacOS/Vibe Key Studio" .
-	codesign --force --sign - "build/darwin-arm64/Vibe Key Studio.app/Contents/MacOS/Vibe Key Studio"
-	codesign --force --sign - "build/darwin-arm64/Vibe Key Studio.app"
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o "build/darwin-arm64/Keymote.app/Contents/MacOS/Keymote" .
+	codesign --force --sign - "build/darwin-arm64/Keymote.app/Contents/MacOS/Keymote"
+	codesign --force --sign - "build/darwin-arm64/Keymote.app"
 
 build-amd64: frontend
 	CGO_ENABLED=0 go tool mygo build -platform darwin/amd64 -version "$(VERSION)" -skip-build-command -skip-dmg
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o "build/darwin-amd64/Vibe Key Studio.app/Contents/MacOS/Vibe Key Studio" .
-	codesign --force --sign - "build/darwin-amd64/Vibe Key Studio.app/Contents/MacOS/Vibe Key Studio"
-	codesign --force --sign - "build/darwin-amd64/Vibe Key Studio.app"
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o "build/darwin-amd64/Keymote.app/Contents/MacOS/Keymote" .
+	codesign --force --sign - "build/darwin-amd64/Keymote.app/Contents/MacOS/Keymote"
+	codesign --force --sign - "build/darwin-amd64/Keymote.app"
 
 package-macos:
 	bash scripts/package-macos.sh --arch arm64 --version "$(VERSION)"

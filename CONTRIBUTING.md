@@ -1,6 +1,6 @@
-# Contributing to Vibe Key Studio
+# Contributing to Keymote
 
-Thank you for your interest in contributing to **Vibe Key Studio**! Contributions for bug fixes, new AI app profiles, hardware protocol improvements, UI polish, and documentation are warmly welcomed.
+Thank you for your interest in contributing to **Keymote**! Contributions for bug fixes, new AI app profiles, hardware protocol improvements, UI polish, and documentation are warmly welcomed.
 
 ## Prerequisites
 
@@ -11,9 +11,9 @@ Thank you for your interest in contributing to **Vibe Key Studio**! Contribution
 ## Project Layout
 
 ```text
-vibe-key-studio/
+keymote/
 ├── main.go                    # MyGo app entry, tray menu, headless bridge mode
-├── mygo.json                  # MyGo bundle config (dev.vibekey.studio, LSUIElement)
+├── mygo.json                  # MyGo bundle config (dev.keymote.app, LSUIElement)
 ├── assets/                    # App icon (SVG / PNG / ICNS) & entitlements.plist
 ├── cmd/
 │   ├── au05-probe/            # Read-only AU05 Vendor HID diagnostic CLI
@@ -69,7 +69,7 @@ VIBE_KEY_TRANSPORT=virtual \
 
 ## Adding a New Built-in AI Target Profile
 
-1. **Test via Custom Profile first**: Add the app in Vibe Key Studio's **AI Targets → + Add Custom App** UI (saved to `~/.config/vibe-key-studio/profiles/<id>.json`) to verify its `bundleIds`, `processNames`, `requireProcess` (for terminal-hosted CLI agents), and keyboard shortcuts.
+1. **Test via Custom Profile first**: Add the app in Keymote's **AI Targets → + Add Custom App** UI (saved to `~/.config/keymote/profiles/<id>.json`) to verify its `bundleIds`, `processNames`, `requireProcess` (for terminal-hosted CLI agents), and keyboard shortcuts.
 2. **Add to `BuiltinProfileSpecs()`** in `internal/targets/profile_adapter.go`:
    - Set `RequireProcess` whenever a CLI tool runs inside generic terminals (`iTerm2`, `Terminal`, `Ghostty`, `Warp`, `Tabby`) so bare terminal windows never hijack Auto-Follow.
    - Only set `focus_input` if the app has a dedicated non-toggling chat-focus shortcut; otherwise leave it omitted so Tier 0 / Tier 2 `AXUIElement` handles focusing cleanly.

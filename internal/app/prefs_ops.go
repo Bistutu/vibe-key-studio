@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
+	"keymote/internal/au05"
+	"keymote/internal/config"
 )
 
 // SetTheme 更新并持久化应用外观主题（"system" | "light" | "dark"）且同步原生窗口外观。

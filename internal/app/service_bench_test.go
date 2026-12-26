@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/au05"
+	"keymote/internal/engine"
+	"keymote/internal/macos"
 )
 
 func newBenchStudioService(b *testing.B) *StudioService {

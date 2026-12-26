@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 // AgentStatus 表示规范化后的 AI 编程助手实时运行状态。

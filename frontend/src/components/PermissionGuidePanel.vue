@@ -270,7 +270,7 @@ onUnmounted(() => {
                 style="background: var(--p-accent-soft); color: var(--p-accent);"
               >
                 <span class="h-1.5 w-1.5 rounded-full" style="background: var(--p-accent);" />
-                <span>Vibe Key</span>
+                <span>Keymote</span>
               </div>
             </div>
             <div class="mt-2 flex items-center gap-1 text-[12px] font-medium text-[var(--p-text)]">

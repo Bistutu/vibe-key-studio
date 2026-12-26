@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 // resolveLayerBinding 根据控件与手势在指定图层中解析绑定的动作 ID 与覆写目标 ID。
@@ -172,7 +172,7 @@ func (e *ActionEngine) executeEngineAction(entry ActivityEntry, action targets.A
 		_ = e.SetActiveLayer(next)
 		entry.LayerIndex = next
 		entry.TargetID = "system"
-		entry.TargetName = "Vibe Key"
+		entry.TargetName = "Keymote"
 		entry.Message = fmt.Sprintf("切换到 Layer %d (%s)", next+1, e.layerName(next))
 		return true, e.finishUserActivity(entry)
 
@@ -324,11 +324,11 @@ func (e *ActionEngine) resolveGlobalForegroundDispatch(
 			entry.Message = fmt.Sprintf("「%s」未启用，请在应用设置中开启生效", disabledName)
 			return nil, false, e.finishUserActivity(entry), true
 		}
-		if isVibeKeyStudioApp(front) {
+		if isKeymoteApp(front) {
 			entry.TargetID = "foreground"
-			entry.TargetName = "Vibe Key Studio"
+			entry.TargetName = "Keymote"
 			entry.OK = true
-			entry.Message = "当前前景为 Vibe Key Studio，按旋钮可快速切往目标 AI 应用"
+			entry.Message = "当前前景为 Keymote，按旋钮可快速切往目标 AI 应用"
 			e.appendActivity(entry)
 			return nil, false, entry, true
 		}
