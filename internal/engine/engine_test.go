@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 func setupTestEngine(t *testing.T) (*ActionEngine, *targets.TargetManager, *macos.MockExecutor) {
@@ -1137,36 +1137,36 @@ func TestScrollStepsAndSkipActivateWhenOfflineOrFailed(t *testing.T) {
 	}
 }
 
-func TestFocusToggleExcludesVibeKeyStudioFromLastFocusReturn(t *testing.T) {
+func TestFocusToggleExcludesKeymoteFromLastFocusReturn(t *testing.T) {
 	ctx := context.Background()
 	eng, mgr, mock := setupTestEngine(t)
 	_ = mgr.SetLockedTarget("antigravity")
 	mock.Running["com.apple.Safari"] = true
-	mock.Running["dev.vibekey.studio"] = true
+	mock.Running["dev.keymote.app"] = true
 
-	// Record Safari as real non-target app first, then focus Vibe Key Studio.
+	// Record Safari as real non-target app first, then focus Keymote.
 	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.apple.Safari", Name: "Safari"})
-	mock.Frontmost = macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"}
+	mock.Frontmost = macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"}
 
-	// Press knob while Vibe Key Studio is frontmost -> activates Antigravity, must NOT save Vibe Key Studio.
+	// Press knob while Keymote is frontmost -> activates Antigravity, must NOT save Keymote.
 	show := eng.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "", nil)
 	if !show.OK {
 		t.Fatalf("show antigravity failed: %+v", show)
 	}
 
-	// Press knob again while Antigravity is frontmost -> must return to Safari, NEVER Vibe Key Studio!
+	// Press knob again while Antigravity is frontmost -> must return to Safari, NEVER Keymote!
 	mock.Frontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
 	mock.ResetCalls()
 	back := eng.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "", nil)
 	if !back.OK {
 		t.Fatalf("toggle back failed: %+v", back)
 	}
-	if strings.Contains(back.Message, "Vibe Key Studio") {
-		t.Fatalf("focus toggle must NEVER return to Vibe Key Studio, got %q", back.Message)
+	if strings.Contains(back.Message, "Keymote") {
+		t.Fatalf("focus toggle must NEVER return to Keymote, got %q", back.Message)
 	}
 	for _, c := range mock.RecordedCalls() {
-		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "dev.vibekey.studio" {
-			t.Fatalf("focus toggle activated Vibe Key Studio: %+v", mock.RecordedCalls())
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "dev.keymote.app" {
+			t.Fatalf("focus toggle activated Keymote: %+v", mock.RecordedCalls())
 		}
 	}
 }
@@ -1411,22 +1411,22 @@ func TestPhase2BugFixesCountedCallbackDisabledFrontmostStudioPTTAndFocusOverride
 		t.Fatalf("Bug #1/#4: failed disabled refusals must NOT increment count, got %d", totalCounted)
 	}
 
-	// Bug #5: Vibe Key Studio frontmost in Global Foreground Mode -> startPTT exits early with 0 HoldKeyDown calls.
+	// Bug #5: Keymote frontmost in Global Foreground Mode -> startPTT exits early with 0 HoldKeyDown calls.
 	if err := mgr.SetTargetEnabled("cursor", true); err != nil {
 		t.Fatalf("SetTargetEnabled(cursor, true): %v", err)
 	}
 	eng.SyncDisabledTargets(nil)
-	mock.Frontmost = macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"}
+	mock.Frontmost = macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"}
 	mock.ResetCalls()
 	studioPTT := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
-	if studioPTT == nil || !studioPTT.OK || eng.PTTActive() || !strings.Contains(studioPTT.Message, "Vibe Key Studio") {
-		t.Fatalf("Bug #5: expected friendly early exit for PTT in Vibe Key Studio, got %+v active=%v", studioPTT, eng.PTTActive())
+	if studioPTT == nil || !studioPTT.OK || eng.PTTActive() || !strings.Contains(studioPTT.Message, "Keymote") {
+		t.Fatalf("Bug #5: expected friendly early exit for PTT in Keymote, got %+v active=%v", studioPTT, eng.PTTActive())
 	}
 	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureUp})
 	_ = eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureShortPress})
 	for _, c := range mock.RecordedCalls() {
 		if c.Method == "HoldKeyDown" || c.Method == "FocusInputBox" {
-			t.Fatalf("Bug #5: PTT in Vibe Key Studio must NEVER call %s; calls=%+v", c.Method, mock.RecordedCalls())
+			t.Fatalf("Bug #5: PTT in Keymote must NEVER call %s; calls=%+v", c.Method, mock.RecordedCalls())
 		}
 	}
 

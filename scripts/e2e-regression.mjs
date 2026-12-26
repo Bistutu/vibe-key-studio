@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Full-stack E2E regression suite for Vibe Key Studio (v0.3.0 Meso Native macOS UI).
+ * Full-stack E2E regression suite for Keymote (Meso Native macOS UI).
  *
  * Pre-builds the real Go StudioService binary into an isolated temp directory, starts
  * `--headless-bridge` (`VIBE_KEY_MOCK_MACOS=1`, `VIBE_KEY_TRANSPORT=virtual`) + Vite
@@ -310,6 +310,8 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       }
     },
     async selectMacOption(selectTestId, optionValue) {
+      await this.waitVisible(selectTestId);
+      await evalJS(`document.querySelector('[data-testid="${selectTestId}"]')?.scrollIntoView({ block: "nearest" })`);
       await this.click(selectTestId);
       await waitFor(
         `return !!document.querySelector('[data-option-value="${optionValue}"]');`,
@@ -424,8 +426,12 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
       await page.getByTestId(testId).click();
     },
     async selectMacOption(selectTestId, optionValue) {
-      await page.getByTestId(selectTestId).click();
-      await page.locator(`[data-option-value="${optionValue}"]`).first().click();
+      const trigger = page.getByTestId(selectTestId);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const option = page.locator(`[data-option-value="${optionValue}"]`).first();
+      await option.waitFor({ state: "visible" });
+      await option.click();
     },
     async pointerDown(testId) {
       await page.getByTestId(testId).dispatchEvent("pointerdown");
@@ -472,7 +478,7 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
 }
 
 async function main() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-key-e2e-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "keymote-e2e-"));
   const [bridgePort, hookPort, vitePort] = await findFreePorts(3);
 
   const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
@@ -511,7 +517,7 @@ async function main() {
 
   try {
     // Pre-build Go binary into temp dir so killing goProc leaves zero orphaned `go run` child processes.
-    const bridgeBin = path.join(tmpDir, "vibe-key-studio-e2e");
+    const bridgeBin = path.join(tmpDir, "keymote-e2e");
     console.log(`[e2e] building Go headless bridge binary (${bridgeBin})...`);
     execFileSync("go", ["build", "-o", bridgeBin, "."], {
       cwd: repoRoot,
@@ -715,6 +721,11 @@ async function main() {
     await driver.waitVisible("home-target-auto");
     await driver.waitVisible("home-target-codex");
     const beforeRailActivities = ((await getBackendState()).activities || []).length;
+    const readRailOrder = () =>
+      driver.evalExpr(
+        'Array.from(document.querySelectorAll(\'[data-testid="home-target-rail"] > button\')).map((el) => el.getAttribute("data-testid"))'
+      );
+    const initialRailOrder = await readRailOrder();
     await driver.click("home-target-auto");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-auto"]\')?.getAttribute("aria-pressed") === "true"'
@@ -724,9 +735,38 @@ async function main() {
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-codex"]\')?.getAttribute("aria-pressed") === "true"'
     );
+    assert.deepEqual(
+      await readRailOrder(),
+      initialRailOrder,
+      "clicking home-target-codex must NOT reorder or teleport visible Home pills"
+    );
     const codexLocked = await getBackendState();
     assert.equal(codexLocked.routingMode, "locked", "clicking home-target-codex must switch to locked");
     assert.equal(codexLocked.activeTargetId, "codex", "clicking home-target-codex must lock activeTargetId to codex");
+
+    // Floating overflow popover above `···` (`home-target-more-menu`) + overflow selection morphing 4th pill only.
+    await driver.waitVisible("home-target-more");
+    await driver.click("home-target-more");
+    await driver.waitVisible("home-target-more-menu");
+    const popoverAboveTrigger = await driver.evalExpr(`(() => {
+      const btn = document.querySelector('[data-testid="home-target-more"]')?.getBoundingClientRect();
+      const menu = document.querySelector('[data-testid="home-target-more-menu"]')?.getBoundingClientRect();
+      return !!btn && !!menu && menu.bottom <= btn.top + 2;
+    })()`);
+    assert.equal(popoverAboveTrigger, true, "home-target-more-menu must open cleanly above home-target-more");
+    await driver.click("home-target-t3-code");
+    await driver.waitHiddenOrDetached("home-target-more-menu");
+    const t3Locked = await getBackendState();
+    assert.equal(t3Locked.routingMode, "locked", "selecting overflow t3-code must switch to locked");
+    assert.equal(t3Locked.activeTargetId, "t3-code", "selecting overflow t3-code must lock activeTargetId to t3-code");
+    assert.deepEqual(
+      await readRailOrder(),
+      initialRailOrder,
+      "locking an overflow target must NOT shift the first 3 stationary Home pills"
+    );
+    const morphedMoreText = await driver.innerText("home-target-more");
+    assert.match(morphedMoreText, /T3 Code/, `expected home-target-more to morph to T3 Code, got: ${morphedMoreText}`);
+
     await driver.click("home-target-antigravity");
     await driver.waitExpr(
       'document.querySelector(\'[data-testid="home-target-antigravity"]\')?.getAttribute("aria-pressed") === "true"'
@@ -736,7 +776,7 @@ async function main() {
     assert.equal(
       (agLocked.activities || []).length,
       beforeRailActivities,
-      "clicking items in home-target-rail must NOT launch external OS windows"
+      "clicking items in home-target-rail or overflow popover must NOT launch external OS windows"
     );
     await driver.click("sidebar-toggle-btn");
     await driver.waitVisible("sidebar-expand-btn");
@@ -1080,6 +1120,15 @@ async function main() {
     await driver.waitHiddenOrDetached("guide-reinstall-stepper");
     await driver.click("run-selfcheck-btn");
     await driver.waitVisible("selfcheck-report");
+    const selfCheckText = await driver.innerText("selfcheck-report");
+    assert.ok(
+      !selfCheckText.includes("µs") &&
+        !selfCheckText.includes("com.bytedance") &&
+        !selfCheckText.includes("127.0.0.1") &&
+        !selfCheckText.includes("辅助功能权限") &&
+        !selfCheckText.includes("输入监控权限"),
+      `Settings > Permissions selfcheck-report must show clean human-readable rows without µs/raw IDs/duplicate permissions, got: ${selfCheckText}`
+    );
 
     await driver.click("settings-tab-general");
     await driver.setChecked("settings-reduced-motion-switch", true);
@@ -1210,6 +1259,9 @@ async function main() {
       await driver.waitVisible("guide-reinstall-stepper");
       await driver.sleep(220);
       await driver.screenshot(path.join(screenshotDir, "permission-guide-light.png"));
+      await driver.click("settings-tab-about");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "keymote-about-light.png"));
     }
     await driver.click("settings-back-btn");
 
@@ -1258,6 +1310,12 @@ async function main() {
       await driver.waitHiddenOrDetached("studio-toast");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "home-light.png"));
+      await driver.click("home-target-more");
+      await driver.waitVisible("home-target-more-menu");
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "home-popover-light.png"));
+      await driver.click("home-target-more");
+      await driver.waitHiddenOrDetached("home-target-more-menu");
       await driver.click("nav-device");
       await driver.waitVisible("device-studio-view");
       await driver.waitVisible("knob-double-press-select");
@@ -1268,6 +1326,20 @@ async function main() {
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "recipes-light.png"));
     }
+
+    // Help popover (`?`) & QuickStart modal verification (runs in CI & local E2E).
+    await driver.click("nav-home");
+    await driver.waitVisible("home-view");
+    await driver.click("open-selfcheck-btn");
+    await driver.waitVisible("help-menu-popover");
+    if (screenshotDir) {
+      await driver.sleep(200);
+      await driver.screenshot(path.join(screenshotDir, "help-popover-light.png"));
+    }
+    await driver.click("help-quickstart-btn");
+    await driver.waitVisible("quickstart-modal");
+    await driver.click("quickstart-close-btn");
+    await driver.waitHiddenOrDetached("quickstart-modal");
 
     // Min viewport (780x550)
     await driver.setViewport(780, 550);
@@ -1312,7 +1384,7 @@ async function main() {
     assert.deepEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`);
 
-    console.log(`[e2e] PASS (${driver.name}): all full-stack Vibe Key Studio Meso v0.5.1 E2E checks succeeded!`);
+    console.log(`[e2e] PASS (${driver.name}): all full-stack Keymote Meso v0.5.2 E2E checks succeeded!`);
   } catch (err) {
     console.error("[e2e] FAIL:", err);
     try {

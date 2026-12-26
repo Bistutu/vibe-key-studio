@@ -3,7 +3,7 @@ package app
 import (
 	"net/http"
 
-	"vibe-key-studio/internal/config"
+	"keymote/internal/config"
 )
 
 // registerAllRoutes 将 HTTP Bridge 的全部路由按领域分组注册到多路复用器。
@@ -99,7 +99,7 @@ func (bc *bridgeContext) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
-		"service":     "vibe-key-studio-bridge",
+		"service":     "keymote-bridge",
 		"hookServer":  HookServerURL(bc.svc),
 		"activeLayer": bc.svc.GetSnapshot().ActiveLayer,
 	})

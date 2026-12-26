@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/targets"
 )
 
 // staticActionLabels 在包初始化阶段构建标准动作中文标签只读查找表，避免热路径分配。

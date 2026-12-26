@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="./assets/icon.svg" alt="Vibe Key Studio" width="92" />
+<img src="./assets/icon.png" alt="Keymote" width="92" />
 
-# Vibe Key Studio
+# Keymote
 
 **用 Ulanzi AU05 Vibe Key 硬件旋钮与三键，丝滑掌控你的所有 AI 编程助手。**
 
 纯 Go（`CGO_ENABLED=0`）原生 macOS 菜单栏控制中心，直连 AU05 硬件 HID 协议，无需安装 Ulanzi Studio。
 
-[![CI](https://github.com/Bistutu/vibe-key-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Bistutu/vibe-key-studio/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Bistutu/vibe-key-studio?include_prereleases&label=Release)](https://github.com/Bistutu/vibe-key-studio/releases)
+[![CI](https://github.com/Bistutu/keymote/actions/workflows/ci.yml/badge.svg)](https://github.com/Bistutu/keymote/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Bistutu/keymote?include_prereleases&label=Release)](https://github.com/Bistutu/keymote/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
 [![Go Pure](https://img.shields.io/badge/Go-CGO__ENABLED%3D0-00ADD8?logo=go&logoColor=white)](./go.mod)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111827?logo=apple&logoColor=white)](https://github.com/Bistutu/vibe-key-studio/releases)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111827?logo=apple&logoColor=white)](https://github.com/Bistutu/keymote/releases)
 
 [功能特性](#功能特性) · [安装下载](#下载与安装) · [豆包按住说话](#豆包语音按住说话-ptt) · [支持的 AI 应用](#支持的-ai-应用与自定义扩展) · [本地开发](#本地开发与构建) · [English](./README_EN.md)
 
@@ -28,7 +28,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/images/home-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/images/home-light.png" />
-    <img src="./docs/images/home-light.png" alt="Vibe Key Studio v0.4.0 首页 Bento 概览" width="880" />
+    <img src="./docs/images/home-light.png" alt="Keymote v0.4.0 首页 Bento 概览" width="880" />
   </picture>
 </p>
 
@@ -79,27 +79,27 @@
 
 ### 1. 从 GitHub Releases 下载
 
-前往 [Releases 页面](https://github.com/Bistutu/vibe-key-studio/releases) 下载对应芯片架构的安装包：
+前往 [Releases 页面](https://github.com/Bistutu/keymote/releases) 下载对应芯片架构的安装包：
 
 | Mac 芯片架构 | 推荐安装包 | 备选压缩包 |
 | :--- | :--- | :--- |
-| **Apple Silicon (M1 / M2 / M3 / M4)** | `Vibe-Key-Studio-<version>-darwin-arm64.dmg` | `Vibe-Key-Studio-<version>-darwin-arm64.zip` |
-| **Intel Mac (x86_64)** | `Vibe-Key-Studio-<version>-darwin-amd64.dmg` | `Vibe-Key-Studio-<version>-darwin-amd64.zip` |
+| **Apple Silicon (M1 / M2 / M3 / M4)** | `Keymote-<version>-darwin-arm64.dmg` | `Keymote-<version>-darwin-arm64.zip` |
+| **Intel Mac (x86_64)** | `Keymote-<version>-darwin-amd64.dmg` | `Keymote-<version>-darwin-amd64.zip` |
 
-将 **Vibe Key Studio.app** 拖入 `/Applications`（应用程序）即可。
+将 **Keymote.app** 拖入 `/Applications`（应用程序）即可。
 
 ### 2. macOS 首次打开提示处理（Ad-hoc 签名说明）
 
 开源社区版默认使用 ad-hoc 签名（未经过 Apple 公证）。若首次双击提示「已损坏」或「无法验证开发者」，请运行一次以下命令移除隔离属性后再打开：
 
 ```bash
-xattr -cr "/Applications/Vibe Key Studio.app"
+xattr -cr "/Applications/Keymote.app"
 ```
 
 ### 3. 授予 macOS 系统权限
 
 - **辅助功能（Accessibility，推荐开启）**：用于发送快捷键、豆包右 Option 按住/松开事件、旋钮平滑滚动以及 `AXUIElement` 自动聚焦聊天输入框。打开应用后可直接点击顶部横幅「立即授权」或「打开系统设置」。
-- **输入监控（Input Monitoring，按需）**：Vibe Key Studio 仅打开 Vendor HID Interface 3，如系统提示输入监控权限，在「状态与权限」页点击跳转授予即可。
+- **输入监控（Input Monitoring，按需）**：Keymote 仅打开 Vendor HID Interface 3，如系统提示输入监控权限，在「状态与权限」页点击跳转授予即可。
 
 > **隐私说明**：未授予辅助功能权限时，AU05 硬件连接、Hooks 实时状态监控、窗口聚焦与自定义 CLI/HTTP 动作仍可正常工作。详见 [SECURITY.md](./SECURITY.md)。
 
@@ -108,7 +108,7 @@ xattr -cr "/Applications/Vibe Key Studio.app"
 ## 豆包语音按住说话 (PTT)
 
 1. 在 **豆包输入法** 设置中将语音快捷键保持为 **右 Option**（或任意你喜欢的快捷键）。
-2. 在 Vibe Key Studio **Deck 总览** 选中 **K1 按住说话 (豆包)**，可按需调整：
+2. 在 Keymote **Deck 总览** 选中 **K1 按住说话 (豆包)**，可按需调整：
    - **触发热键**：默认 `右 Option (right_opt)`，支持 `左 Option`、`右 Command`、`Fn / Globe` 或自定义组合键。
    - **自动聚焦聊天输入框**：默认开启（Tier 0 已在输入框 `0ms` 直通 → Tier 1 应用快捷键 → Tier 2 Electron `AXUIElement` 定位底部输入区）。
    - **松开后自动回车发送**：可选开启并调节延迟（默认 `260ms`）。
@@ -151,7 +151,7 @@ flowchart LR
     HW["Ulanzi AU05<br/>Vendor HID 0xFFFC / 0x55"] <-->|TEA 32-round + purego IOKit| AU05["internal/au05<br/>Manager & Simulator"]
     AU05 -->|InputEvent / GestureDown-Up| ENG["internal/engine<br/>3-Layer ActionEngine + PTT"]
     HOOKS["AI Tool Hooks<br/>127.0.0.1:17865"] -->|POST /v1/hook/target| TGT["internal/targets<br/>TargetManager & Profiles"]
-    CFG["~/.config/vibe-key-studio<br/>config.json + profiles/*.json"] <--> TGT
+    CFG["~/.config/keymote<br/>config.json + profiles/*.json"] <--> TGT
     ENG <--> TGT
     ENG -->|CGEvent / AXUIElement / TIS| MAC["internal/macos<br/>purego CoreGraphics & AX"]
     APP["internal/app<br/>MyGo RPC + SSE"] <--> ENG
@@ -199,7 +199,7 @@ CI/CD 流水线默认在 `ubuntu-latest` 运行完整测试金字塔（前端单
 
 ## 致谢
 
-感谢以下优秀的开源项目与社区研究，让 Vibe Key Studio 得以纯 Go、零依赖运行在 macOS 上：
+感谢以下优秀的开源项目与社区研究，让 Keymote 得以纯 Go、零依赖运行在 macOS 上：
 
 - [`egoist/mygo`](https://github.com/egoist/mygo) — 轻量级纯 Go 跨平台桌面框架
 - [`ebitengine/purego`](https://github.com/ebitengine/purego) — 无需 CGO 调用 macOS 原生系统框架（IOKit / CoreGraphics / ApplicationServices / Carbon）

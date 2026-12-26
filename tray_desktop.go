@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	"vibe-key-studio/internal/app"
-	"vibe-key-studio/internal/config"
+	"keymote/internal/app"
+	"keymote/internal/config"
 )
 
 // initTray 创建顶部菜单栏托盘图标、启动标量摘要合流协程并注册托盘刷新回调。
@@ -16,10 +16,10 @@ func (rt *desktopRuntime) initTray() {
 	initialTray := app.BuildTraySummary(rt.svc)
 	initialSig := traySignature(initialTray)
 	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:             "vibe-key-studio-tray",
+		ID:             "keymote-tray",
 		Icon:           makeTemplateTrayIcon(),
 		IconIsTemplate: true,
-		ToolTip:        fmt.Sprintf("Vibe Key Studio v%s · AU05", rt.displayVer),
+		ToolTip:        fmt.Sprintf("Keymote v%s · AU05", rt.displayVer),
 		Menu:           rt.buildTrayMenu(initialTray),
 	})
 	if err != nil {
@@ -88,7 +88,7 @@ func (rt *desktopRuntime) buildTrayMenu(st app.TraySummary) *mygo.Menu {
 	items := []*mygo.MenuItem{
 		{ID: "status-header", Label: header, Disabled: true},
 		mygo.Separator(),
-		{ID: "open", Label: "打开 Vibe Key Studio", Click: func(*mygo.MenuItem, *mygo.Window) { rt.showMainWindow() }},
+		{ID: "open", Label: "打开 Keymote", Click: func(*mygo.MenuItem, *mygo.Window) { rt.showMainWindow() }},
 		mygo.Separator(),
 	}
 
@@ -129,7 +129,7 @@ func (rt *desktopRuntime) buildTrayMenu(st app.TraySummary) *mygo.Menu {
 		mygo.Separator(),
 		&mygo.MenuItem{
 			ID:    "quit",
-			Label: "退出 Vibe Key Studio",
+			Label: "退出 Keymote",
 			Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
 		},
 	)

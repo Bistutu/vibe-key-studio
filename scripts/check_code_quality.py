@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Vibe Key Studio — 自动化代码质量门禁脚本（零外部依赖）
+Keymote — 自动化代码质量门禁脚本（零外部依赖）
 
 检查范围（所有生产源码）：
   - Go: main.go, cmd/**/*.go, internal/**/*.go（排除 *_test.go）
@@ -1188,7 +1188,7 @@ def print_summary(
         groups[group_key_for_file(fn.file)].append(fn)
 
     print("=" * 92)
-    print(f"Vibe Key Studio 代码质量基线普查（阈值: 函数 <= {max_lines} 行 | 非平凡体 >= {step_min_lines} 行需中文 Step）")
+    print(f"Keymote 代码质量基线普查（阈值: 函数 <= {max_lines} 行 | 非平凡体 >= {step_min_lines} 行需中文 Step）")
     print("=" * 92)
     header = f"{'目录 / 包':<28} {'函数数':>6} {f'>{max_lines}行':>7} {'缺中文Doc':>9} {'非平凡':>7} {'缺Step':>7} {'最长行':>7}"
     print(header)
@@ -1248,7 +1248,7 @@ def print_detailed(by_file: Dict[str, List[Tuple[FuncInfo, List[str]]]]) -> None
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Vibe Key Studio 代码质量门禁（<=80行 + 中文Doc + 中文Step）")
+    parser = argparse.ArgumentParser(description="Keymote 代码质量门禁（<=80行 + 中文Doc + 中文Step）")
     parser.add_argument("paths", nargs="*", help="可选：限定检查的文件或目录前缀（相对于仓库根目录）")
     parser.add_argument("--root", default=None, help="仓库根目录（默认自动定位脚本父目录）")
     parser.add_argument("--max-lines", type=int, default=80, help="单函数最大行数阈值（默认 80）")

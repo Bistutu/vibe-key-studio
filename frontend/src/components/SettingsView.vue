@@ -7,6 +7,7 @@ import {
   type HardwareSettings,
   type LEDMode,
   type PTTConfig,
+  type SelfCheckItem,
   type SelfCheckReport,
   type StudioState,
   type ThemeMode,
@@ -263,6 +264,93 @@ const brightnessTrackBg = computed(
     `linear-gradient(to right, var(--p-accent) 0%, var(--p-accent) ${hwForm.ledBrightness}%, var(--p-field-hover) ${hwForm.ledBrightness}%, var(--p-field-hover) 100%)`
 );
 
+interface CleanCheckRow {
+  id: string;
+  label: string;
+  statusText: string;
+  pillClass: string;
+}
+
+// 将单条自检原始项格式化为去术语、面向用户的中文状态行
+function formatCleanCheckRow(item: SelfCheckItem): CleanCheckRow | null {
+  // Step 1: 过滤已在上方「系统权限」卡片展示的重复权限项
+  if (item.id === "accessibility" || item.id === "input_monitoring") return null;
+
+  // Step 2: 按检查项 ID 映射人类可读名称与简洁状态胶囊
+  if (item.id === "au05_device") {
+    const d = props.state.device;
+    if (d.connected && d.transportMode === "virtual") {
+      return { id: item.id, label: "AU05 硬件", statusText: "模拟模式", pillClass: "status-pill-done" };
+    }
+    if (d.connected && d.bodyOnline) {
+      return { id: item.id, label: "AU05 硬件", statusText: "已连接", pillClass: "status-pill-done" };
+    }
+    if (d.connected && !d.bodyOnline) {
+      return { id: item.id, label: "AU05 硬件", statusText: "休眠中", pillClass: "status-pill-todo" };
+    }
+    return { id: item.id, label: "AU05 硬件", statusText: "未连接", pillClass: "status-pill-waiting" };
+  }
+
+  if (item.id === "doubao_ime") {
+    const ok = item.status === "pass";
+    return {
+      id: item.id,
+      label: "豆包语音输入法",
+      statusText: ok ? "已就绪" : "未安装",
+      pillClass: ok ? "status-pill-done" : "status-pill-waiting",
+    };
+  }
+
+  if (item.id === "ai_targets") {
+    const ok = item.status === "pass";
+    return {
+      id: item.id,
+      label: "AI 应用",
+      statusText: ok ? "运行中" : "未运行",
+      pillClass: ok ? "status-pill-done" : "status-pill-todo",
+    };
+  }
+
+  if (item.id === "hook_server") {
+    const ok = item.status === "pass";
+    return {
+      id: item.id,
+      label: "状态同步",
+      statusText: ok ? "运行中" : "未启动",
+      pillClass: ok ? "status-pill-done" : "status-pill-waiting",
+    };
+  }
+
+  return {
+    id: item.id,
+    label: item.label,
+    statusText: item.status === "pass" ? "正常" : item.status === "warn" ? "待检查" : "异常",
+    pillClass:
+      item.status === "pass"
+        ? "status-pill-done"
+        : item.status === "warn"
+          ? "status-pill-waiting"
+          : "status-pill-blocked",
+  };
+}
+
+const cleanCheckOrder = ["au05_device", "doubao_ime", "ai_targets", "hook_server"];
+
+const cleanSelfCheckRows = computed<CleanCheckRow[]>(() => {
+  const report = props.selfCheckReport;
+  if (!report) return [];
+  const rows: CleanCheckRow[] = [];
+  for (const item of report.items) {
+    const formatted = formatCleanCheckRow(item);
+    if (formatted) rows.push(formatted);
+  }
+  return rows.sort((a, b) => {
+    const ia = cleanCheckOrder.indexOf(a.id);
+    const ib = cleanCheckOrder.indexOf(b.id);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+});
+
 /* ---- Integrations / Status Simulator / Copy Morph ---- */
 const simTargetId = ref(props.state.activeTargetId || "antigravity");
 watch(
@@ -407,7 +495,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div class="meso-row-title">模式</div>
               <div
-                class="seg-track h-[28px] w-[168px] shrink-0"
+                class="seg-track h-[30px] w-[176px] shrink-0"
                 style="--seg-count: 3;"
                 :style="{ '--seg-index': themeIndex }"
                 role="radiogroup"
@@ -431,7 +519,7 @@ onUnmounted(() => {
             <div class="meso-row">
               <div class="meso-row-title">窗口样式</div>
               <div
-                class="seg-track h-[28px] w-[168px] shrink-0"
+                class="seg-track h-[30px] w-[176px] shrink-0"
                 style="--seg-count: 3;"
                 :style="{ '--seg-index': windowStyleIndex }"
                 role="radiogroup"
@@ -505,7 +593,7 @@ onUnmounted(() => {
               <div class="flex items-center gap-1.5">
                 <input
                   v-model="pttCustomKey"
-                  class="ui-input w-[140px] font-mono text-[11.5px]"
+                  class="ui-input w-[144px] font-mono text-[12.5px]"
                   @keydown.enter.prevent="saveCustomPttKey"
                 />
                 <button type="button" class="ui-btn-secondary" @click="saveCustomPttKey">保存</button>
@@ -774,7 +862,7 @@ onUnmounted(() => {
         <section>
           <div class="mb-2 flex items-center justify-between">
             <div class="meso-section-title mb-0">生效的 AI 应用</div>
-            <span class="text-[11.5px] text-[var(--p-text-3)] tabular-nums">
+            <span class="text-[12.5px] text-[var(--p-text-3)] tabular-nums">
               已启用 {{ state.targets.filter((t) => t.enabled !== false).length }} / {{ state.targets.length }}
             </span>
           </div>
@@ -787,12 +875,12 @@ onUnmounted(() => {
             >
               <div class="flex min-w-0 items-center gap-2.5">
                 <span
-                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-semibold text-white"
+                  class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[12px] font-semibold text-white"
                   :style="{ backgroundColor: target.accentColor }"
                 >
                   {{ target.name.slice(0, 1).toUpperCase() }}
                 </span>
-                <span class="truncate text-[13px] font-medium text-[var(--p-text)]">
+                <span class="truncate text-[14px] font-medium text-[var(--p-text)]">
                   {{ target.name }}
                 </span>
                 <span :class="getStatusMeta(target.status).badgeClass">
@@ -855,7 +943,7 @@ onUnmounted(() => {
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">
-                <div class="meso-row-title font-mono text-[12px]">{{ state.hookServerUrl }}/v1/hook/&lt;target&gt;</div>
+                <div class="meso-row-title font-mono text-[13px]">{{ state.hookServerUrl }}/v1/hook/&lt;target&gt;</div>
                 <div class="meso-row-sub">本地 HTTP 状态上报</div>
               </div>
               <button
@@ -926,12 +1014,12 @@ onUnmounted(() => {
         </section>
 
         <section>
-          <div class="meso-section-title">系统自检</div>
+          <div class="meso-section-title">连接检测</div>
           <div class="meso-group">
             <div class="meso-row">
               <div class="min-w-0">
-                <div class="meso-row-title">运行系统自检</div>
-                <div class="meso-row-sub">核验权限、语音与硬件链路</div>
+                <div class="meso-row-title">检测硬件与语音链路</div>
+                <div class="meso-row-sub">检查 AU05、语音输入与 AI 应用状态</div>
               </div>
               <button
                 type="button"
@@ -940,41 +1028,23 @@ onUnmounted(() => {
                 class="ui-btn-secondary shrink-0"
                 @click="emit('runSelfCheck')"
               >
-                {{ runningSelfCheck ? "检测中..." : "立即自检" }}
+                {{ runningSelfCheck ? "检测中..." : "立即检测" }}
               </button>
             </div>
 
             <div
-              v-if="selfCheckReport"
+              v-if="selfCheckReport && cleanSelfCheckRows.length > 0"
               data-testid="selfcheck-report"
               style="border-top: 1px solid var(--p-line-subtle);"
             >
-              <div class="meso-row-compact">
-                <div class="text-[12px] text-[var(--p-text-2)]">前景 / 进程探测延迟</div>
-                <div class="font-mono text-[11.5px] text-[var(--p-text)] tabular-nums">
-                  {{ selfCheckReport.frontmostLatencyUs }} µs / {{ selfCheckReport.runningLatencyUs }} µs
-                </div>
-              </div>
               <div
-                v-for="item in selfCheckReport.items"
-                :key="item.id"
+                v-for="row in cleanSelfCheckRows"
+                :key="row.id"
                 class="meso-row-compact"
               >
-                <div class="min-w-0">
-                  <div class="text-[12.5px] font-medium text-[var(--p-text)]">{{ item.label }}</div>
-                  <div class="text-[11px] text-[var(--p-text-2)]">{{ item.detail }}</div>
-                </div>
-                <span
-                  class="status-pill shrink-0"
-                  :class="
-                    item.status === 'pass'
-                      ? 'status-pill-done'
-                      : item.status === 'warn'
-                        ? 'status-pill-waiting'
-                        : 'status-pill-blocked'
-                  "
-                >
-                  {{ item.status === "pass" ? "正常" : item.status === "warn" ? "提醒" : "异常" }}
+                <span class="meso-row-title">{{ row.label }}</span>
+                <span class="status-pill shrink-0" :class="row.pillClass">
+                  {{ row.statusText }}
                 </span>
               </div>
             </div>
@@ -1037,38 +1107,59 @@ onUnmounted(() => {
       <template v-else-if="section === 'about'">
         <section class="flex flex-col items-center pt-4 text-center">
           <div
-            class="flex h-14 w-14 items-center justify-center rounded-[14px]"
-            style="background: var(--p-card); box-shadow: var(--p-bento-shadow);"
+            class="flex h-14 w-14 items-center justify-center rounded-[14px] overflow-hidden"
+            style="box-shadow: var(--p-bento-shadow);"
           >
-            <svg width="24" height="36" viewBox="0 0 24 36" fill="none" aria-hidden="true">
-              <rect x="4" y="1.5" width="16" height="33" rx="5" stroke="var(--p-text)" stroke-width="1.6" />
-              <circle cx="12" cy="12" r="4.2" stroke="var(--p-text)" stroke-width="1.5" />
-              <rect x="8.5" y="19" width="7" height="3" rx="1" fill="var(--p-text)" />
-              <rect x="8.5" y="23.5" width="7" height="3" rx="1" fill="var(--p-text)" />
-              <rect x="8.5" y="28" width="7" height="3" rx="1" fill="var(--p-text)" />
+            <svg width="56" height="56" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="vk-about-bg" x1="4" y1="2" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFE066" />
+                  <stop offset="100%" stop-color="#FFAE34" />
+                </linearGradient>
+              </defs>
+              <rect width="56" height="56" rx="14" fill="url(#vk-about-bg)" />
+              <circle cx="28" cy="28" r="20" fill="#E39A24" fill-opacity="0.34" />
+              <circle cx="28" cy="28" r="17.5" fill="#FFFDF7" />
+              <circle cx="28" cy="15.5" r="2" fill="#FF8C1A" />
+              <rect x="17.3" y="25.4" width="2.9" height="7.4" rx="1.45" fill="#222933" />
+              <rect x="22.1" y="22.8" width="2.9" height="12.6" rx="1.45" fill="#222933" />
+              <rect x="26.5" y="20" width="3" height="18.2" rx="1.5" fill="#FF7A00" />
+              <rect x="31" y="22.8" width="2.9" height="12.6" rx="1.45" fill="#222933" />
+              <rect x="35.8" y="25.4" width="2.9" height="7.4" rx="1.45" fill="#222933" />
             </svg>
           </div>
-          <h2 class="mt-3 text-[16px] font-semibold text-[var(--p-text)]">Vibe Key Studio</h2>
-          <p class="mt-0.5 text-[12px] text-[var(--p-text-2)] tabular-nums">
+          <h2 class="mt-3 text-[17px] font-semibold text-[var(--p-text)]">Keymote</h2>
+          <p class="mt-0.5 text-[13px] text-[var(--p-text-2)] tabular-nums">
             版本 v{{ state.appVersion }} · Native macOS 硬件控制中心
           </p>
 
           <div class="meso-group mt-6 w-full text-left">
             <div class="meso-row-compact">
+              <span class="meso-row-title">开源仓库</span>
+              <a
+                href="https://github.com/Bistutu/keymote"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-mono text-[12.5px] text-[var(--p-accent)] hover:underline"
+              >
+                github.com/Bistutu/keymote
+              </a>
+            </div>
+            <div class="meso-row-compact">
               <span class="meso-row-title">运行平台</span>
-              <span class="font-mono text-[11.5px] text-[var(--p-text-2)]">
+              <span class="font-mono text-[12.5px] text-[var(--p-text-2)]">
                 {{ state.platform }} / {{ state.arch }}
               </span>
             </div>
             <div class="meso-row-compact">
               <span class="meso-row-title">Go 运行时</span>
-              <span class="font-mono text-[11.5px] text-[var(--p-text-2)]">
+              <span class="font-mono text-[12.5px] text-[var(--p-text-2)]">
                 {{ state.goVersion }}
               </span>
             </div>
             <div class="meso-row-compact">
               <span class="meso-row-title">硬件适配</span>
-              <span class="text-[12px] text-[var(--p-text-2)]">Ulanzi AU05 Vibe Key (2.4GHz HID)</span>
+              <span class="text-[13px] text-[var(--p-text-2)]">Ulanzi AU05 Vibe Key (2.4GHz HID)</span>
             </div>
           </div>
         </section>

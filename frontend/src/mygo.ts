@@ -191,7 +191,7 @@ export interface SelfCheckReport {
   items: SelfCheckItem[];
 }
 
-/** StudioState 是同步到 Vibe Key Studio 前端的顶层完整状态快照。 */
+/** StudioState 是同步到 Keymote 前端的顶层完整状态快照。 */
 export interface StudioState {
   revision: number;
   appName: string;
@@ -333,7 +333,7 @@ export const StudioService = {
   simulateStatus: bind<[string, string, string], StudioState>("StudioService.SimulateStatus", (targetID: string, status: string, detail: string) => [targetID, status, detail]),
   /** TriggerAction 从界面直接向指定目标应用执行一次标准语义动作（快捷测试）。 */
   triggerAction: bind<[string, string], StudioState>("StudioService.TriggerAction", (targetID: string, actionID: string) => [targetID, actionID]),
-  /** UninstallHook 移除指定 AI 应用的 Vibe Key 状态同步 Hook 并刷新缓存。 */
+  /** UninstallHook 移除指定 AI 应用的 Keymote 状态同步 Hook 并刷新缓存。 */
   uninstallHook: bind<[string], StudioState>("StudioService.UninstallHook", (targetID: string) => [targetID]),
   /** UpdateDeviceSettings 持久化设备与手势手感参数，并仅对实际发生变化的硬件寄存器下发 HID 写入。 */
   updateDeviceSettings: bind<[HardwareSettings], StudioState>("StudioService.UpdateDeviceSettings", (settings: HardwareSettings) => [settings]),

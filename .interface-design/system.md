@@ -1,4 +1,4 @@
-# Vibe Key Studio — Meso Native macOS Design System (`v0.3.0`)
+# Keymote — Meso Native macOS Design System (`v0.3.0`)
 
 > **North Star**: **Meso** (`meso.ac`) — ultra-calm, authentic Apple macOS Sequoia/Tahoe native desktop craft.
 > **Core Principle**: Quiet monochrome chrome, a single floating rounded paper sheet over a soft `#F3F3F5` / `#1C1C1E` shell, Apple System Blue (`#007AFF`) reserved strictly for active switches and live charts, borderless tonal grouped rows (`#F6F6F7` / `#1E1E21`), and zero-surprise hardware configurator logic.

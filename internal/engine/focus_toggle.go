@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 // isValidFrontmostApp 判断前台应用信息是否包含有效的 BundleID 或名称。
@@ -14,10 +14,10 @@ func isValidFrontmostApp(app macos.FrontmostApp) bool {
 	return strings.TrimSpace(app.BundleID) != "" || strings.TrimSpace(app.Name) != ""
 }
 
-// isVibeKeyStudioApp 判断前台应用是否为 Vibe Key Studio 自身窗口。
-func isVibeKeyStudioApp(app macos.FrontmostApp) bool {
-	return strings.EqualFold(strings.TrimSpace(app.BundleID), "dev.vibekey.studio") ||
-		strings.EqualFold(strings.TrimSpace(app.Name), "Vibe Key Studio")
+// isKeymoteApp 判断前台应用是否为 Keymote 自身窗口。
+func isKeymoteApp(app macos.FrontmostApp) bool {
+	return strings.EqualFold(strings.TrimSpace(app.BundleID), "dev.keymote.app") ||
+		strings.EqualFold(strings.TrimSpace(app.Name), "Keymote")
 }
 
 // sameFrontmostApp 比较两个前台应用信息是否指向同一 macOS 应用。
@@ -94,7 +94,7 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 	}
 
 	// Step 3: 目标不在前景时记录当前来源应用并激活目标窗口。
-	if fmErr == nil && isValidFrontmostApp(frontmost) && !isVibeKeyStudioApp(frontmost) {
+	if fmErr == nil && isValidFrontmostApp(frontmost) && !isKeymoteApp(frontmost) {
 		e.recordPreFocusApp(ctx, adapter.ID(), frontmost)
 	}
 	if err := adapter.ExecuteAction(ctx, targets.ActionFocus, params); err != nil {
@@ -105,7 +105,7 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 
 // toggleBackFromTarget 在目标应用已在前景时按候选优先级切回上一应用，否则隐藏目标窗口。
 func (e *ActionEngine) toggleBackFromTarget(ctx context.Context, adapter targets.TargetAdapter, frontmost macos.FrontmostApp) (string, error) {
-	// Step 1: 收集按优先级排序的切回候选应用列表（永不切回 Vibe Key Studio）。
+	// Step 1: 收集按优先级排序的切回候选应用列表（永不切回 Keymote）。
 	e.mu.RLock()
 	prev := e.lastFocusReturn[adapter.ID()]
 	engineLastNonTarget := e.lastNonTargetApp
@@ -120,7 +120,7 @@ func (e *ActionEngine) toggleBackFromTarget(ctx context.Context, adapter targets
 	// Step 2: 依次尝试激活仍在运行的候选应用，均不可用时调用 HideApp 交由系统回切。
 	candidates := []macos.FrontmostApp{prev, mgrLastNonTarget, engineLastNonTarget}
 	for _, cand := range candidates {
-		if !isValidFrontmostApp(cand) || isVibeKeyStudioApp(cand) || sameFrontmostApp(cand, frontmost) {
+		if !isValidFrontmostApp(cand) || isKeymoteApp(cand) || sameFrontmostApp(cand, frontmost) {
 			continue
 		}
 		if !e.isFrontmostAppRunning(ctx, cand) {

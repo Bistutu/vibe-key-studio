@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 // pttTargetPlan 保存 startPTT 解析后的目标信息、焦点快捷键提示与是否允许自动聚焦输入框。
@@ -166,15 +166,15 @@ func (e *ActionEngine) resolveGlobalForegroundPTTTarget(
 	entry ActivityEntry,
 	pttCfg config.PTTConfig,
 ) (pttTargetPlan, ActivityEntry, bool) {
-	// Step 1: 获取当前前景应用并优先拦截 Vibe Key Studio 自身（Bug #5）与已禁用目标（Bug #4）。
+	// Step 1: 获取当前前景应用并优先拦截 Keymote 自身（Bug #5）与已禁用目标（Bug #4）。
 	front, _ := e.exec.FrontmostApp(pttCtx)
 	if isValidFrontmostApp(front) {
-		if isVibeKeyStudioApp(front) {
+		if isKeymoteApp(front) {
 			e.clearPendingPTTSession(sess, false)
 			entry.TargetID = "foreground"
-			entry.TargetName = "Vibe Key Studio"
+			entry.TargetName = "Keymote"
 			entry.OK = true
-			entry.Message = "当前前景为 Vibe Key Studio，按旋钮切往目标 AI 应用后再按住说话"
+			entry.Message = "当前前景为 Keymote，按旋钮切往目标 AI 应用后再按住说话"
 			e.appendActivity(entry)
 			return pttTargetPlan{}, entry, true
 		}

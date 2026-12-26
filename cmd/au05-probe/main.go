@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"vibe-key-studio/internal/au05"
+	"keymote/internal/au05"
 )
 
 type probeQuery struct {

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/targets"
 )
 
 // SimulateInput 通过动作引擎派发一次模拟的 AU05 按键或旋钮手势并广播状态。
@@ -114,7 +114,7 @@ func (s *StudioService) notifyLayerSwitchHUD(layerIndex int) {
 		return
 	}
 	name := shortLayerDisplayName(layers[layerIndex], layerIndex)
-	s.notifyHUD("Vibe Key Studio", fmt.Sprintf("模式已切换：%s (%d/%d)", name, layerIndex+1, len(layers)))
+	s.notifyHUD("Keymote", fmt.Sprintf("模式已切换：%s (%d/%d)", name, layerIndex+1, len(layers)))
 }
 
 // shortLayerDisplayName 将默认模式层映射为与界面一致的简短中文名，保留用户自定义名称。

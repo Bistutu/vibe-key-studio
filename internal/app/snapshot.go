@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/engine"
+	"keymote/internal/targets"
 )
 
 // buildSnapshot 聚合权限、硬件、目标、功能层、Hook、活动日志与持久化统计生成完整 StudioState。
@@ -36,7 +36,7 @@ func (s *StudioService) buildSnapshot(revision uint64, updatedAt time.Time) Stud
 	// Step 3: 组合并返回最终 StudioState 快照。
 	return StudioState{
 		Revision:            revision,
-		AppName:             "Vibe Key Studio",
+		AppName:             "Keymote",
 		AppVersion:          s.version,
 		GoVersion:           runtime.Version(),
 		Platform:            runtime.GOOS,

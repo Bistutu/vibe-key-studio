@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -822,5 +823,75 @@ func TestKeyDoubleDeviceFeelAndShortcutOverrides(t *testing.T) {
 	reloaded.ResetShortcutOverrides("codex")
 	if len(reloaded.OverriddenActionIDs("codex")) != 0 {
 		t.Fatalf("expected all codex overrides cleared, got %v", reloaded.OverriddenActionIDs("codex"))
+	}
+}
+
+func TestMigrateLegacyConfigToKeymote(t *testing.T) {
+	root := t.TempDir()
+	legacyDir := filepath.Join(root, "vibe-key-studio")
+	newDir := filepath.Join(root, "keymote")
+
+	// 1. Seed legacy ~/.config/vibe-key-studio with config, usage_stats, and a custom profile.
+	legacyStore, err := NewStore(legacyDir)
+	if err != nil {
+		t.Fatalf("NewStore(legacy): %v", err)
+	}
+	cfg := DefaultConfig()
+	cfg.Theme = ThemeDark
+	if err := cfg.SetShortcutOverride("codex", "toggle_mode", []string{"cmd", "opt", "m"}); err != nil {
+		t.Fatalf("SetShortcutOverride: %v", err)
+	}
+	if err := legacyStore.Save(cfg); err != nil {
+		t.Fatalf("legacyStore.Save: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "usage_stats.json"), []byte(`{"todayDate":"2026-12-26","todayTaps":42,"totalActions":128}`), 0o600); err != nil {
+		t.Fatalf("write legacy usage_stats.json: %v", err)
+	}
+	if _, err := legacyStore.SaveProfile(ProfileSpec{ID: "my-bot", Name: "My Bot"}); err != nil {
+		t.Fatalf("legacyStore.SaveProfile: %v", err)
+	}
+
+	// 2. Run one-time migration -> copies config.json, usage_stats.json, and profiles/my-bot.json non-destructively.
+	migrateLegacyConfigIfNeeded(newDir, legacyDir)
+
+	newStore, err := NewStore(newDir)
+	if err != nil {
+		t.Fatalf("NewStore(new): %v", err)
+	}
+	migratedCfg, err := newStore.Load()
+	if err != nil {
+		t.Fatalf("newStore.Load: %v", err)
+	}
+	if migratedCfg.Theme != ThemeDark {
+		t.Fatalf("expected migrated theme=dark, got %q", migratedCfg.Theme)
+	}
+	if got := migratedCfg.GetShortcutOverride("codex", "toggle_mode"); len(got) != 3 {
+		t.Fatalf("expected migrated codex override preserved, got %v", got)
+	}
+	statsBytes, err := os.ReadFile(filepath.Join(newDir, "usage_stats.json"))
+	if err != nil || !strings.Contains(string(statsBytes), `"totalActions":128`) {
+		t.Fatalf("expected migrated usage_stats.json, got %q err=%v", string(statsBytes), err)
+	}
+	profs, err := newStore.ListProfiles()
+	if err != nil || len(profs) != 1 || profs[0].ID != "my-bot" {
+		t.Fatalf("expected migrated custom profile my-bot, got %+v err=%v", profs, err)
+	}
+	// Legacy dir must remain intact (non-destructive).
+	if _, err := os.Stat(filepath.Join(legacyDir, "config.json")); err != nil {
+		t.Fatalf("legacy config.json should remain untouched: %v", err)
+	}
+
+	// 3. Subsequent migration must NOT overwrite modified Keymote config.json.
+	migratedCfg.Theme = ThemeLight
+	if err := newStore.Save(migratedCfg); err != nil {
+		t.Fatalf("newStore.Save: %v", err)
+	}
+	migrateLegacyConfigIfNeeded(newDir, legacyDir)
+	after, err := newStore.Load()
+	if err != nil {
+		t.Fatalf("newStore.Load after second migrate: %v", err)
+	}
+	if after.Theme != ThemeLight {
+		t.Fatalf("expected existing Keymote config not overwritten, got theme=%q", after.Theme)
 	}
 }

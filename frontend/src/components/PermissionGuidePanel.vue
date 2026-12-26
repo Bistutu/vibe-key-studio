@@ -115,8 +115,8 @@ onUnmounted(() => {
             <span class="meso-row-title">辅助功能</span>
             <span
               v-if="!isAuthorized"
-              class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-              style="background: var(--p-gold-soft); color: var(--p-gold);"
+              class="rounded-full px-1.5 py-0.5 text-[11px] font-medium"
+              style="background: var(--p-red-soft); color: var(--p-red);"
             >
               必需
             </span>
@@ -127,7 +127,7 @@ onUnmounted(() => {
         <span
           v-if="isAuthorized"
           data-testid="permission-guide-ready"
-          class="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium"
+          class="inline-flex shrink-0 items-center gap-1 text-[13px] font-medium"
           style="color: var(--p-green);"
         >
           <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
@@ -153,7 +153,7 @@ onUnmounted(() => {
             <span class="meso-row-title">输入监控</span>
             <span
               v-if="!isInputMonitoringReady"
-              class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+              class="rounded-full px-1.5 py-0.5 text-[11px] font-medium"
               style="background: var(--p-field); color: var(--p-text-2);"
             >
               可选
@@ -164,7 +164,7 @@ onUnmounted(() => {
 
         <span
           v-if="state.device.interface2Seized"
-          class="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium"
+          class="inline-flex shrink-0 items-center gap-1 text-[13px] font-medium"
           style="color: var(--p-green);"
         >
           <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
@@ -174,7 +174,7 @@ onUnmounted(() => {
         </span>
         <span
           v-else-if="state.permissions.inputMonitoring"
-          class="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium"
+          class="inline-flex shrink-0 items-center gap-1 text-[13px] font-medium"
           style="color: var(--p-green);"
         >
           <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
@@ -201,7 +201,7 @@ onUnmounted(() => {
           type="button"
           data-testid="guide-reinstall-toggle"
           :aria-expanded="reinstallOpen"
-          class="inline-flex items-center gap-1 py-1 text-[11.5px] font-medium text-[var(--p-text-2)] hover:text-[var(--p-text)] cursor-pointer"
+          class="inline-flex items-center gap-1 py-1 text-[12.5px] font-medium text-[var(--p-text-2)] hover:text-[var(--p-text)] cursor-pointer"
           @click="toggleReinstallTip"
         >
           <span>覆盖安装后已勾选但仍无效？</span>
@@ -221,9 +221,9 @@ onUnmounted(() => {
         <!-- Quiet Inline Auto-Check Status (Only when embedded in Settings › Permissions) -->
         <div
           v-if="variant === 'inline' && !isAuthorized"
-          class="flex items-center gap-1.5 text-[11px] text-[var(--p-text-2)]"
+          class="flex items-center gap-1.5 text-[12px] text-[var(--p-text-2)]"
         >
-          <span class="h-1.5 w-1.5 rounded-full animate-led-breathe" style="background: var(--p-gold);" />
+          <span class="h-1.5 w-1.5 rounded-full animate-led-breathe" style="background: var(--p-red);" />
           <span>自动检测中</span>
           <button
             type="button"
@@ -270,10 +270,10 @@ onUnmounted(() => {
                 style="background: var(--p-accent-soft); color: var(--p-accent);"
               >
                 <span class="h-1.5 w-1.5 rounded-full" style="background: var(--p-accent);" />
-                <span>Vibe Key</span>
+                <span>Keymote</span>
               </div>
             </div>
-            <div class="mt-2 flex items-center gap-1 text-[11px] font-medium text-[var(--p-text)]">
+            <div class="mt-2 flex items-center gap-1 text-[12px] font-medium text-[var(--p-text)]">
               <span class="text-[var(--p-text-3)]">①</span>
               <span>选中旧项</span>
             </div>
@@ -289,7 +289,7 @@ onUnmounted(() => {
                 −
               </span>
             </div>
-            <div class="mt-2 flex items-center gap-1 text-[11px] font-medium text-[var(--p-text)]">
+            <div class="mt-2 flex items-center gap-1 text-[12px] font-medium text-[var(--p-text)]">
               <span class="text-[var(--p-text-3)]">②</span>
               <span>点「−」删除</span>
             </div>
@@ -311,14 +311,14 @@ onUnmounted(() => {
                 <span class="ml-auto h-[9px] w-[9px] rounded-full bg-white" />
               </span>
             </div>
-            <div class="mt-2 flex items-center gap-1 text-[11px] font-medium text-[var(--p-text)]">
+            <div class="mt-2 flex items-center gap-1 text-[12px] font-medium text-[var(--p-text)]">
               <span class="text-[var(--p-text-3)]">③</span>
               <span>点「+」重添</span>
             </div>
           </div>
         </div>
 
-        <p class="mt-2.5 text-center text-[11px] text-[var(--p-text-3)]">
+        <p class="mt-2.5 text-center text-[12px] text-[var(--p-text-3)]">
           macOS 更新签名后需删旧重添才能重新生效
         </p>
       </div>
@@ -331,7 +331,7 @@ onUnmounted(() => {
     >
       <div
         v-if="isAuthorized"
-        class="flex items-center gap-1.5 text-[12px] font-medium"
+        class="flex items-center gap-1.5 text-[13px] font-medium"
         style="color: var(--p-green);"
       >
         <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
@@ -342,7 +342,7 @@ onUnmounted(() => {
 
       <div
         v-else
-        class="flex items-center gap-1.5 text-[11.5px] text-[var(--p-text-2)]"
+        class="flex items-center gap-1.5 text-[12.5px] text-[var(--p-text-2)]"
       >
         <span class="h-1.5 w-1.5 rounded-full animate-led-breathe" style="background: var(--p-gold);" />
         <span>自动检测中</span>

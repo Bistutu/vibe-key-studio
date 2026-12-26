@@ -262,10 +262,10 @@ function submit() {
         >
           <div class="flex items-start justify-between gap-3 border-b border-[var(--p-line-subtle)] pb-3">
             <div class="min-w-0">
-              <h3 id="custom-profile-modal-title" class="text-[14px] font-semibold text-[var(--p-text)] text-balance">
+              <h3 id="custom-profile-modal-title" class="text-[15px] font-semibold text-[var(--p-text)] text-balance">
                 {{ editing ? `编辑 · ${editing.name}` : "添加自定义 AI 应用" }}
               </h3>
-              <p class="mt-0.5 text-[11.5px] text-[var(--p-text-2)]">
+              <p class="mt-0.5 text-[12.5px] text-[var(--p-text-2)]">
                 配置 Bundle ID、快捷键或 Webhook 即可接入 AU05
               </p>
             </div>
@@ -280,7 +280,7 @@ function submit() {
           </div>
 
           <div v-if="!editing" class="mt-2.5">
-            <div class="text-[11px] font-medium text-[var(--ui-muted)]">快速模板</div>
+            <div class="text-[12px] font-medium text-[var(--ui-muted)]">快速模板</div>
             <div class="mt-1.5 flex flex-wrap gap-1.5">
               <button
                 v-for="starter in QUICK_STARTERS"
@@ -298,7 +298,7 @@ function submit() {
           <form class="mt-3 space-y-2.5" @submit.prevent="submit">
             <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label for="custom-app-name" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">应用名称 *</label>
+                <label for="custom-app-name" class="mb-1 block text-[12px] font-medium text-[var(--ui-muted)]">应用名称 *</label>
                 <input
                   id="custom-app-name"
                   ref="nameInputRef"
@@ -310,19 +310,19 @@ function submit() {
                 />
               </div>
               <div>
-                <label for="custom-app-color" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">标识色</label>
+                <label for="custom-app-color" class="mb-1 block text-[12px] font-medium text-[var(--ui-muted)]">标识色</label>
                 <div class="flex items-center gap-1.5">
                   <input
                     v-model="form.accentColor"
                     type="color"
                     aria-label="选择标识色"
-                    class="h-[26px] w-8 shrink-0 cursor-pointer rounded-[6px] border-0 bg-[var(--ui-surface)] p-0.5"
+                    class="h-[28px] w-8 shrink-0 cursor-pointer rounded-[6px] border-0 bg-[var(--ui-surface)] p-0.5"
                     style="box-shadow: var(--ui-shadow-control);"
                   />
                   <input
                     id="custom-app-color"
                     v-model="form.accentColor"
-                    class="ui-input w-full font-mono text-[11.5px]"
+                    class="ui-input w-full font-mono text-[12.5px]"
                   />
                 </div>
               </div>
@@ -330,48 +330,48 @@ function submit() {
 
             <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label for="custom-app-bundle-id" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">Bundle ID</label>
+                <label for="custom-app-bundle-id" class="mb-1 block text-[12px] font-medium text-[var(--ui-muted)]">Bundle ID</label>
                 <input
                   id="custom-app-bundle-id"
                   v-model="form.bundleId"
                   data-testid="custom-app-bundle-id"
                   placeholder="com.example.app"
-                  class="ui-input w-full font-mono text-[11.5px]"
+                  class="ui-input w-full font-mono text-[12.5px]"
                 />
               </div>
               <div>
-                <label for="custom-app-process" class="mb-1 block text-[11px] font-medium text-[var(--ui-muted)]">进程名</label>
+                <label for="custom-app-process" class="mb-1 block text-[12px] font-medium text-[var(--ui-muted)]">进程名</label>
                 <input
                   id="custom-app-process"
                   v-model="form.processName"
                   data-testid="custom-app-process"
                   placeholder="例如: Qoder"
-                  class="ui-input w-full font-mono text-[11.5px]"
+                  class="ui-input w-full font-mono text-[12.5px]"
                 />
               </div>
             </div>
 
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div>
-                <label for="custom-shortcut-voice" class="mb-1 block text-[11px] text-[var(--ui-muted)]">语音快捷键</label>
-                <input id="custom-shortcut-voice" v-model="form.voiceShortcut" class="ui-input w-full font-mono text-[11px]" />
+                <label for="custom-shortcut-voice" class="mb-1 block text-[12px] text-[var(--ui-muted)]">语音快捷键</label>
+                <input id="custom-shortcut-voice" v-model="form.voiceShortcut" class="ui-input w-full font-mono text-[12px]" />
               </div>
               <div>
-                <label for="custom-shortcut-send" class="mb-1 block text-[11px] text-[var(--ui-muted)]">发送</label>
-                <input id="custom-shortcut-send" v-model="form.sendShortcut" class="ui-input w-full font-mono text-[11px]" />
+                <label for="custom-shortcut-send" class="mb-1 block text-[12px] text-[var(--ui-muted)]">发送</label>
+                <input id="custom-shortcut-send" v-model="form.sendShortcut" class="ui-input w-full font-mono text-[12px]" />
               </div>
               <div>
-                <label for="custom-shortcut-stop" class="mb-1 block text-[11px] text-[var(--ui-muted)]">停止</label>
-                <input id="custom-shortcut-stop" v-model="form.stopShortcut" class="ui-input w-full font-mono text-[11px]" />
+                <label for="custom-shortcut-stop" class="mb-1 block text-[12px] text-[var(--ui-muted)]">停止</label>
+                <input id="custom-shortcut-stop" v-model="form.stopShortcut" class="ui-input w-full font-mono text-[12px]" />
               </div>
               <div>
-                <label for="custom-shortcut-new" class="mb-1 block text-[11px] text-[var(--ui-muted)]">新建会话</label>
-                <input id="custom-shortcut-new" v-model="form.newChatShortcut" class="ui-input w-full font-mono text-[11px]" />
+                <label for="custom-shortcut-new" class="mb-1 block text-[12px] text-[var(--ui-muted)]">新建会话</label>
+                <input id="custom-shortcut-new" v-model="form.newChatShortcut" class="ui-input w-full font-mono text-[12px]" />
               </div>
             </div>
 
             <div class="border-t border-[var(--ui-divider-subtle)] pt-2.5">
-              <div class="mb-1.5 text-[11px] font-medium text-[var(--ui-muted)]">可选扩展动作</div>
+              <div class="mb-1.5 text-[12px] font-medium text-[var(--ui-muted)]">可选扩展动作</div>
               <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <MacSelect
                   aria-label="扩展动作类型"
@@ -383,7 +383,7 @@ function submit() {
                 <input
                   v-model="form.customActionValue"
                   placeholder="URL / 脚本 / 命令"
-                  class="ui-input sm:col-span-2 font-mono text-[11.5px]"
+                  class="ui-input sm:col-span-2 font-mono text-[12.5px]"
                 />
               </div>
             </div>
@@ -391,7 +391,7 @@ function submit() {
             <p
               v-if="errorMessage"
               role="alert"
-              class="rounded-[6px] px-2.5 py-1.5 text-[11px]"
+              class="rounded-[6px] px-2.5 py-1.5 text-[12px]"
               style="background: var(--ui-card-blocked); color: var(--ui-blocked);"
             >
               {{ errorMessage }}

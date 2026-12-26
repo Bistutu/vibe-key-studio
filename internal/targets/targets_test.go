@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 func TestBuiltinPresetShortcutsValid(t *testing.T) {
@@ -605,9 +605,9 @@ func TestClaudeCodeNoFalseHijackWithBareITerm2(t *testing.T) {
 		t.Fatalf("expected smart initial target to pick running GUI app t3-code, got %q", got)
 	}
 
-	// 5. Clicking Vibe Key Studio itself keeps the sticky target unchanged!
-	if got := mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"}); got != "t3-code" {
-		t.Fatalf("expected Vibe Key Studio frontmost to keep sticky t3-code, got %q", got)
+	// 5. Clicking Keymote itself keeps the sticky target unchanged!
+	if got := mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"}); got != "t3-code" {
+		t.Fatalf("expected Keymote frontmost to keep sticky t3-code, got %q", got)
 	}
 
 	// 6. Once claude process IS actually running, frontmost iTerm2 DOES auto-follow to claude-code!
@@ -1114,11 +1114,11 @@ func TestTargetManagerDisabledTargetsAndLastNonTargetApp(t *testing.T) {
 		t.Fatalf("expected active target cursor, got %q", got)
 	}
 
-	// Passive tracking records non-target Chrome and ignores Vibe Key Studio.
+	// Passive tracking records non-target Chrome and ignores Keymote.
 	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"})
-	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "dev.vibekey.studio", Name: "Vibe Key Studio"})
+	mgr.HandleFrontmostApp(macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"})
 	if last := mgr.LastNonTargetApp(); last.BundleID != "com.google.Chrome" {
-		t.Fatalf("expected LastNonTargetApp=Chrome (ignoring Vibe Key Studio), got %+v", last)
+		t.Fatalf("expected LastNonTargetApp=Chrome (ignoring Keymote), got %+v", last)
 	}
 
 	// Disabling active target cursor falls back cleanly to running enabled target (zed).

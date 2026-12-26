@@ -2,7 +2,7 @@
 
 ## Privacy-First Design
 
-**Vibe Key Studio** is designed to run 100% locally on your Mac:
+**Keymote** is designed to run 100% locally on your Mac:
 
 - **Zero Telemetry & Zero Cloud Calls**: The app never phones home, sends analytics, or transmits prompts, audio, or keystrokes to external servers. Custom HTTP actions and `status.pollUrl` probes are restricted strictly to loopback hosts (`127.0.0.1`, `localhost`, `::1`) by default with cross-host redirects disabled, and portable `ImportBundle` rejects untrusted `cli`/`applescript` actions unless explicitly opted in.
 - **Loopback-Only Hook Receiver**: The built-in status webhook server binds strictly to `127.0.0.1` (default port `17865`) and never listens on `0.0.0.0` or LAN interfaces.
@@ -11,7 +11,7 @@
 ## macOS Permissions Transparency
 
 - **Accessibility (`AXIsProcessTrusted`)**: Used exclusively to (1) dispatch synthetic `CGEvent` keyboard/scroll actions you bind to your AU05 keys and knob, (2) send hold/release modifier events for Push-to-Talk voice input, and (3) locate the active AI chat input box via `AXUIElement`.
-- **Input Monitoring (`IOHIDCheckAccess`)**: Used only if macOS TCC requires it for opening the AU05 Vendor HID interface (`VID 0xFFF1`, `PID 0x00DD`, `Usage Page 0xFFFC`). Vibe Key Studio does **not** log system-wide keyboard input on standard HID keyboard interfaces.
+- **Input Monitoring (`IOHIDCheckAccess`)**: Used only if macOS TCC requires it for opening the AU05 Vendor HID interface (`VID 0xFFF1`, `PID 0x00DD`, `Usage Page 0xFFFC`). Keymote does **not** log system-wide keyboard input on standard HID keyboard interfaces.
 
 ## Hardware Safety
 

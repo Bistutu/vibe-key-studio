@@ -332,7 +332,7 @@ export const STATUS_META: Record<
     shortLabel: "运行中",
     dotClass: "status-dot-doing",
     badgeClass: "status-pill status-pill-doing",
-    glowColor: "#1a7cff",
+    glowColor: "#e06d00",
   },
   waiting_approval: {
     label: "等待审批",

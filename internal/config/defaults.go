@@ -17,7 +17,7 @@ func DefaultPTTConfig() PTTConfig {
 	}
 }
 
-// DefaultLayers 返回架构规范定义的 3 套默认 Vibe Key 键位层。
+// DefaultLayers 返回架构规范定义的 3 套默认 Keymote 键位层。
 func DefaultLayers() []LayerConfig {
 	// Step 1: 构建 3 套默认场景层（活跃 Agent、应用与会话切换、工作区效率）。
 	return []LayerConfig{

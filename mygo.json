@@ -1,8 +1,8 @@
 {
-  "name": "Vibe Key Studio",
-  "slug": "vibe-key-studio",
-  "identifier": "dev.vibekey.studio",
-  "version": "0.5.1",
+  "name": "Keymote",
+  "slug": "keymote",
+  "identifier": "dev.keymote.app",
+  "version": "0.5.2",
   "icon": "assets/icon.png",
   "devUrl": "http://localhost:5173",
   "devCommand": "npm --prefix frontend run dev",
@@ -15,8 +15,8 @@
     "minimumSystemVersion": "13.0",
     "infoPlist": {
       "LSUIElement": false,
-      "NSAppleEventsUsageDescription": "Vibe Key Studio uses Apple Events to focus AI coding apps and run optional user-configured AppleScript actions.",
-      "NSInputMonitoringUsageDescription": "Vibe Key Studio reads hardware key and rotary knob reports from your Ulanzi AU05 Vibe Key."
+      "NSAppleEventsUsageDescription": "Keymote uses Apple Events to focus AI coding apps and run optional user-configured AppleScript actions.",
+      "NSInputMonitoringUsageDescription": "Keymote reads hardware key and rotary knob reports from your Ulanzi AU05 Vibe Key."
     }
   }
 }

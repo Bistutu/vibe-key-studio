@@ -85,10 +85,10 @@ fi
 
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-LDFLAGS="-s -w -X vibe-key-studio/internal/app.Version=${VERSION} -X vibe-key-studio/internal/app.Commit=${COMMIT} -X vibe-key-studio/internal/app.BuildDate=${BUILD_DATE}"
+LDFLAGS="-s -w -X keymote/internal/app.Version=${VERSION} -X keymote/internal/app.Commit=${COMMIT} -X keymote/internal/app.BuildDate=${BUILD_DATE}"
 ENTITLEMENTS_PATH="${ROOT_DIR}/assets/entitlements.plist"
 
-echo "==> Packaging Vibe Key Studio v${VERSION} (darwin/${ARCH}, commit ${COMMIT})"
+echo "==> Packaging Keymote v${VERSION} (darwin/${ARCH}, commit ${COMMIT})"
 
 if [[ "$SKIP_FRONTEND" -eq 0 ]]; then
   npm --prefix frontend run build
@@ -102,8 +102,8 @@ CGO_ENABLED=0 go tool mygo build \
   -skip-build-command \
   -skip-dmg
 
-APP_PATH="build/darwin-${ARCH}/Vibe Key Studio.app"
-BIN_PATH="${APP_PATH}/Contents/MacOS/Vibe Key Studio"
+APP_PATH="build/darwin-${ARCH}/Keymote.app"
+BIN_PATH="${APP_PATH}/Contents/MacOS/Keymote"
 PLIST_PATH="${APP_PATH}/Contents/Info.plist"
 
 if [[ ! -d "$APP_PATH" ]]; then
@@ -150,7 +150,7 @@ mkdir -p "${OUT_DIR}"
 
 # Optional pre-packaging .app notarization + stapling so BOTH .zip and .dmg contain a notarized/stapled .app
 if [[ "$NOTARIZE" -eq 1 && "$SIGN_IDENTITY" != "-" && -n "${APPLE_NOTARY_APPLE_ID:-}" && -n "${APPLE_NOTARY_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-  NOTARY_ZIP="$(mktemp -u "${TMPDIR:-/tmp}/vibe-key-notary-XXXXXX.zip")"
+  NOTARY_ZIP="$(mktemp -u "${TMPDIR:-/tmp}/keymote-notary-XXXXXX.zip")"
   ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${NOTARY_ZIP}"
   xcrun notarytool submit "${NOTARY_ZIP}" \
     --apple-id "${APPLE_NOTARY_APPLE_ID}" \
@@ -162,7 +162,7 @@ if [[ "$NOTARIZE" -eq 1 && "$SIGN_IDENTITY" != "-" && -n "${APPLE_NOTARY_APPLE_I
   echo "==> Notarized and stapled ${APP_PATH}"
 fi
 
-ZIP_NAME="Vibe-Key-Studio-${VERSION}-darwin-${ARCH}.zip"
+ZIP_NAME="Keymote-${VERSION}-darwin-${ARCH}.zip"
 ZIP_PATH="${OUT_DIR}/${ZIP_NAME}"
 rm -f "${ZIP_PATH}"
 ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${ZIP_PATH}"
@@ -177,11 +177,11 @@ fi
 echo "==> Created ${PROBE_PATH}"
 
 # 5. Optional DMG with /Applications symlink (retry on transient hdiutil resource-busy errors)
-DMG_NAME="Vibe-Key-Studio-${VERSION}-darwin-${ARCH}.dmg"
+DMG_NAME="Keymote-${VERSION}-darwin-${ARCH}.dmg"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 if [[ "$SKIP_DMG" -eq 0 ]]; then
   STAGE_DIR="$(mktemp -d)"
-  ditto --noclone "${APP_PATH}" "${STAGE_DIR}/Vibe Key Studio.app"
+  ditto --noclone "${APP_PATH}" "${STAGE_DIR}/Keymote.app"
   ln -s /Applications "${STAGE_DIR}/Applications"
   rm -f "${DMG_PATH}"
 
@@ -189,12 +189,12 @@ if [[ "$SKIP_DMG" -eq 0 ]]; then
   DMG_ERR=""
   for attempt in 1 2 3; do
     if [[ "$attempt" -eq 1 ]]; then
-      if DMG_ERR="$(hdiutil create -volname "Vibe Key Studio" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
+      if DMG_ERR="$(hdiutil create -volname "Keymote" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
         DMG_OK=1
         break
       fi
     else
-      if DMG_ERR="$(hdiutil create -volname "Vibe Key Studio" -fs APFS -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
+      if DMG_ERR="$(hdiutil create -volname "Keymote" -fs APFS -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}" 2>&1)"; then
         DMG_OK=1
         break
       fi
@@ -230,7 +230,7 @@ fi
 (
   cd "${OUT_DIR}"
   rm -f SHA256SUMS.txt
-  files=( "Vibe-Key-Studio-${VERSION}-"* "au05-probe-${VERSION}-"* )
+  files=( "Keymote-${VERSION}-"* "au05-probe-${VERSION}-"* )
   if [[ "${#files[@]}" -gt 0 ]]; then
     shasum -a 256 "${files[@]}" > SHA256SUMS.txt
   fi

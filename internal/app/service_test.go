@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/engine"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 func newTestStudioService(t *testing.T) (*StudioService, *macos.MockExecutor) {
@@ -162,7 +162,7 @@ func TestHTTPBridge_EndToEnd(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&state); err != nil {
 		t.Fatalf("decode state: %v", err)
 	}
-	if state.AppName != "Vibe Key Studio" || len(state.Layers) != 3 {
+	if state.AppName != "Keymote" || len(state.Layers) != 3 {
 		t.Fatalf("unexpected bridge state: name=%q layers=%d", state.AppName, len(state.Layers))
 	}
 

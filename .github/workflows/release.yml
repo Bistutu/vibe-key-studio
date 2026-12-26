@@ -175,8 +175,8 @@ jobs:
         with:
           name: macos-release-assets
           path: |
-            dist/Vibe-Key-Studio-*.dmg
-            dist/Vibe-Key-Studio-*.zip
+            dist/Keymote-*.dmg
+            dist/Keymote-*.zip
             dist/au05-probe-*
             dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -196,7 +196,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: Vibe Key Studio ${{ needs.prepare.outputs.tag }}
+          name: Keymote ${{ needs.prepare.outputs.tag }}
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           generate_release_notes: true
           body: |
@@ -204,18 +204,18 @@ jobs:
 
             | Architecture | Disk Image (`.dmg`) | Archive (`.zip`) | HID Probe CLI |
             | --- | --- | --- | --- |
-            | **Apple Silicon (M1–M4)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-arm64.zip` | `au05-probe-${{ needs.prepare.outputs.version }}-darwin-arm64` |
-            | **Intel Mac (`x86_64`)** | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.dmg` | `Vibe-Key-Studio-${{ needs.prepare.outputs.version }}-darwin-amd64.zip` | `au05-probe-${{ needs.prepare.outputs.version }}-darwin-amd64` |
+            | **Apple Silicon (M1–M4)** | `Keymote-${{ needs.prepare.outputs.version }}-darwin-arm64.dmg` | `Keymote-${{ needs.prepare.outputs.version }}-darwin-arm64.zip` | `au05-probe-${{ needs.prepare.outputs.version }}-darwin-arm64` |
+            | **Intel Mac (`x86_64`)** | `Keymote-${{ needs.prepare.outputs.version }}-darwin-amd64.dmg` | `Keymote-${{ needs.prepare.outputs.version }}-darwin-amd64.zip` | `au05-probe-${{ needs.prepare.outputs.version }}-darwin-amd64` |
 
             ### First-Launch Notes (macOS)
             - If this release is ad-hoc signed, clear the quarantine attribute after dragging to `/Applications`:
               ```bash
-              xattr -cr "/Applications/Vibe Key Studio.app"
+              xattr -cr "/Applications/Keymote.app"
               ```
-            - Grant **Accessibility** in **System Settings → Privacy & Security → Accessibility** so Vibe Key Studio can send shortcuts, scroll chat views, focus input boxes, and trigger Doubao Push-to-Talk (`Right Option`).
+            - Grant **Accessibility** in **System Settings → Privacy & Security → Accessibility** so Keymote can send shortcuts, scroll chat views, focus input boxes, and trigger Doubao Push-to-Talk (`Right Option`).
             - Verify integrity with `shasum -a 256 -c SHA256SUMS.txt`.
           files: |
-            release-assets/Vibe-Key-Studio-*.dmg
-            release-assets/Vibe-Key-Studio-*.zip
+            release-assets/Keymote-*.dmg
+            release-assets/Keymote-*.zip
             release-assets/au05-probe-*
             release-assets/SHA256SUMS.txt

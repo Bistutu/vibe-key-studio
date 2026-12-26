@@ -30,32 +30,32 @@ const humanActivities = computed(() =>
       <!-- Top 3 Bento Metric Cards -->
       <div class="grid grid-cols-3 gap-3">
         <div class="meso-bento px-4 py-3.5">
-          <div class="text-[11.5px] font-medium text-[var(--p-text-2)]">今日点按</div>
-          <div class="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums">
+          <div class="text-[12.5px] font-medium text-[var(--p-text-2)]">今日点按</div>
+          <div class="mt-1.5 text-[26px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums">
             {{ usageStats.todayTaps }}
           </div>
         </div>
 
         <div class="meso-bento px-4 py-3.5">
-          <div class="text-[11.5px] font-medium text-[var(--p-text-2)]">今日语音</div>
+          <div class="text-[12.5px] font-medium text-[var(--p-text-2)]">今日语音</div>
           <div
-            class="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.02em] tabular-nums"
+            class="mt-1.5 text-[26px] font-semibold leading-none tracking-[-0.02em] tabular-nums"
             style="color: var(--p-purple);"
           >
             {{ usageStats.todayVoice }}
           </div>
-          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">按住说话</div>
+          <div class="mt-1 text-[11.5px] text-[var(--p-text-3)]">按住说话</div>
         </div>
 
         <div class="meso-bento px-4 py-3.5">
-          <div class="text-[11.5px] font-medium text-[var(--p-text-2)]">累计触发</div>
+          <div class="text-[12.5px] font-medium text-[var(--p-text-2)]">累计触发</div>
           <div
             data-testid="stats-total-actions"
-            class="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums"
+            class="mt-1.5 text-[26px] font-semibold leading-none tracking-[-0.02em] text-[var(--p-text)] tabular-nums"
           >
             {{ usageStats.totalActions }}
           </div>
-          <div class="mt-1 text-[10.5px] text-[var(--p-text-3)]">持久累计</div>
+          <div class="mt-1 text-[11.5px] text-[var(--p-text-3)]">持久累计</div>
         </div>
       </div>
 
@@ -87,7 +87,7 @@ const humanActivities = computed(() =>
                   backgroundColor:
                     val > 0
                       ? hour % 3 === 0
-                        ? 'var(--p-purple)'
+                        ? 'var(--p-voice-bar)'
                         : 'var(--p-accent)'
                       : 'var(--p-field-hover)',
                   opacity: val > 0 ? 0.92 : 0.7,
@@ -95,7 +95,7 @@ const humanActivities = computed(() =>
               />
             </div>
           </div>
-          <div class="mt-2 flex items-center justify-between text-[10.5px] text-[var(--p-text-3)] tabular-nums">
+          <div class="mt-2 flex items-center justify-between text-[11.5px] text-[var(--p-text-3)] tabular-nums">
             <span>00:00</span>
             <span>06:00</span>
             <span>12:00</span>
@@ -110,7 +110,7 @@ const humanActivities = computed(() =>
         <div class="mb-2 flex items-center justify-between">
           <div class="meso-section-title mb-0">
             最近活动（最近 100 条）
-            <span class="ml-1.5 text-[11.5px] font-normal text-[var(--p-text-3)] tabular-nums">
+            <span class="ml-1.5 text-[12.5px] font-normal text-[var(--p-text-3)] tabular-nums">
               {{ humanActivities.length }}
             </span>
           </div>
@@ -134,20 +134,20 @@ const humanActivities = computed(() =>
             class="meso-row-compact"
           >
             <div class="flex min-w-0 items-center gap-2.5">
-              <span class="shrink-0 font-mono text-[11px] text-[var(--p-text-3)] tabular-nums">
+              <span class="shrink-0 font-mono text-[12px] text-[var(--p-text-3)] tabular-nums">
                 {{ item.human.time }}
               </span>
               <span
                 v-if="item.human.controlTag"
-                class="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+                class="shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-[11px] font-semibold"
                 style="background: var(--p-canvas); color: var(--p-text-2); box-shadow: var(--p-ring);"
               >
                 {{ item.human.controlTag }}
               </span>
-              <span class="shrink-0 text-[12.5px] font-medium text-[var(--p-text)]">
+              <span class="shrink-0 text-[13.5px] font-medium text-[var(--p-text)]">
                 {{ item.human.target }}
               </span>
-              <span class="truncate text-[12px] text-[var(--p-text-2)]">
+              <span class="truncate text-[13px] text-[var(--p-text-2)]">
                 {{ item.human.summary }}
               </span>
             </div>
@@ -162,7 +162,7 @@ const humanActivities = computed(() =>
           v-else
           class="meso-group flex flex-col items-center justify-center px-4 py-10 text-center"
         >
-          <div class="text-[12.5px] font-medium text-[var(--p-text-2)]">暂无触发记录</div>
+          <div class="text-[13.5px] font-medium text-[var(--p-text-2)]">暂无触发记录</div>
         </div>
       </section>
     </div>

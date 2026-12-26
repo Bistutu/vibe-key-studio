@@ -4,11 +4,11 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"vibe-key-studio/internal/au05"
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/engine"
-	"vibe-key-studio/internal/macos"
-	"vibe-key-studio/internal/targets"
+	"keymote/internal/au05"
+	"keymote/internal/config"
+	"keymote/internal/engine"
+	"keymote/internal/macos"
+	"keymote/internal/targets"
 )
 
 const (
@@ -154,7 +154,7 @@ type UsageStats struct {
 	HourlyActivity []int `json:"hourlyActivity"`
 }
 
-// StudioState 是同步到 Vibe Key Studio 前端的顶层完整状态快照。
+// StudioState 是同步到 Keymote 前端的顶层完整状态快照。
 type StudioState struct {
 	Revision            uint64                 `json:"revision"`
 	AppName             string                 `json:"appName"`

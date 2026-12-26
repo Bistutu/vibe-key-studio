@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import AppProfileView from "./components/AppProfileView.vue";
 import AppsView from "./components/AppsView.vue";
 import CustomProfileModal from "./components/CustomProfileModal.vue";
@@ -51,9 +51,21 @@ const savingProfile = ref(false);
 const profileModalError = ref("");
 
 const permissionGuideOpen = ref(false);
+const helpMenuOpen = ref(false);
+const quickstartOpen = ref(false);
+const helpBtnRef = ref<HTMLButtonElement | null>(null);
+const helpMenuRef = ref<HTMLDivElement | null>(null);
+const helpMenuStyle = ref<Record<string, string>>({});
 const selfCheckReport = ref<SelfCheckReport | null>(null);
 const runningSelfCheck = ref(false);
 const settingsViewRef = ref<InstanceType<typeof SettingsView> | null>(null);
+
+const quickstartRows: { gesture: string; desc: string }[] = [
+  { gesture: "按一次旋钮", desc: "显示 / 切回 AI 应用" },
+  { gesture: "按两次旋钮", desc: "切换下一个会话" },
+  { gesture: "长按旋钮", desc: "切换 助手 / 切换 / 工作区" },
+  { gesture: "按住 K1", desc: "豆包语音按住说话" },
+];
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribe: (() => void) | null = null;
@@ -190,7 +202,7 @@ function applyTheme(mode: ThemeMode, force = false) {
   lastAppliedResolvedTheme = resolved;
   document.documentElement.dataset.theme = resolved;
   try {
-    localStorage.setItem("vibe-key-theme", mode);
+    localStorage.setItem("keymote-theme", mode);
   } catch {
     // 忽略沙盒环境存储限制
   }
@@ -207,7 +219,7 @@ function applyWindowStyle(style?: WindowStyle) {
   lastAppliedWindowStyle = normalized;
   document.documentElement.dataset.windowStyle = normalized;
   try {
-    localStorage.setItem("vibe-key-window-style", normalized);
+    localStorage.setItem("keymote-window-style", normalized);
   } catch {
     // 忽略沙盒环境存储限制
   }
@@ -219,7 +231,7 @@ function applyReducedMotion(enabled: boolean) {
   lastAppliedReducedMotion = enabled;
   document.documentElement.dataset.reducedMotion = enabled ? "true" : "false";
   try {
-    localStorage.setItem("vibe-key-reduced-motion", enabled ? "true" : "false");
+    localStorage.setItem("keymote-reduced-motion", enabled ? "true" : "false");
   } catch {
     // 忽略沙盒环境存储限制
   }
@@ -270,7 +282,7 @@ async function loadInitialState() {
     const initial = await bridge.getState();
     commitState(initial);
   } catch (err) {
-    loadError.value = err instanceof Error ? err.message : "无法连接到 Vibe Key Studio 服务";
+    loadError.value = err instanceof Error ? err.message : "无法连接到 Keymote 服务";
   } finally {
     // Step 2: 结束加载遮罩
     loading.value = false;
@@ -282,11 +294,17 @@ onMounted(() => {
   unsubscribe = bridge.onStateUpdated((next) => commitState(next));
   mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
   mediaQuery?.addEventListener("change", onSystemThemeChange);
+  document.addEventListener("keydown", onHelpDocumentKeydown, true);
+  document.addEventListener("pointerdown", onHelpDocumentPointerDown, true);
+  window.addEventListener("resize", onHelpWindowResize);
 });
 
 onUnmounted(() => {
   unsubscribe?.();
   mediaQuery?.removeEventListener("change", onSystemThemeChange);
+  document.removeEventListener("keydown", onHelpDocumentKeydown, true);
+  document.removeEventListener("pointerdown", onHelpDocumentPointerDown, true);
+  window.removeEventListener("resize", onHelpWindowResize);
   if (toastTimer) clearTimeout(toastTimer);
 });
 
@@ -452,10 +470,96 @@ async function onExportConfig() {
   }
 }
 
-// 快捷进入权限设置页并立即执行系统自检
-function openQuickSelfCheck() {
-  navigateTo({ kind: "settings", section: "permissions" });
-  onRunSelfCheck();
+// 计算左下角帮助浮层菜单位于「?」按钮上方的固定坐标
+function updateHelpMenuPosition() {
+  // Step 1: 读取触发按钮位置并限定浮层宽度与左右边距
+  const btn = helpBtnRef.value;
+  if (!btn) return;
+  const rect = btn.getBoundingClientRect();
+  const width = 180;
+  const left = Math.max(8, Math.min(Math.round(rect.right - width), window.innerWidth - width - 8));
+  const bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 6));
+
+  // Step 2: 写入固定定位样式使菜单紧贴按钮正上方展开
+  helpMenuStyle.value = {
+    position: "fixed",
+    left: `${left}px`,
+    bottom: `${bottom}px`,
+    width: `${width}px`,
+  };
+}
+
+// 关闭帮助浮层菜单并按需将焦点交回触发按钮
+function closeHelpMenu(restoreFocus = false) {
+  if (!helpMenuOpen.value) return;
+  helpMenuOpen.value = false;
+  if (restoreFocus) {
+    helpBtnRef.value?.focus();
+  }
+}
+
+// 切换左下角帮助浮层菜单的展开与收起状态
+async function toggleHelpMenu() {
+  // Step 1: 已展开时直接收起
+  if (helpMenuOpen.value) {
+    closeHelpMenu(false);
+    return;
+  }
+
+  // Step 2: 展开并在下一帧二次校准浮层位置
+  updateHelpMenuPosition();
+  helpMenuOpen.value = true;
+  await nextTick();
+  updateHelpMenuPosition();
+}
+
+// 从帮助菜单打开极简快速上手弹窗
+function openQuickstartModal() {
+  closeHelpMenu(false);
+  quickstartOpen.value = true;
+}
+
+// 从帮助菜单直接打开系统权限引导弹窗
+function openHelpPermissionGuide() {
+  closeHelpMenu(false);
+  permissionGuideOpen.value = true;
+}
+
+// 从帮助菜单跳转到「设置 › 关于」页面
+function openHelpAbout() {
+  closeHelpMenu(false);
+  navigateTo({ kind: "settings", section: "about" });
+}
+
+// 捕获阶段拦截 Escape 键以关闭帮助浮层或快速上手弹窗
+function onHelpDocumentKeydown(ev: KeyboardEvent) {
+  // Step 1: 优先关闭帮助浮层，其次关闭快速上手弹窗
+  if (ev.key !== "Escape") return;
+  if (helpMenuOpen.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeHelpMenu(true);
+    return;
+  }
+  if (quickstartOpen.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    quickstartOpen.value = false;
+  }
+}
+
+// 点击帮助按钮与浮层菜单外部时自动收起帮助浮层
+function onHelpDocumentPointerDown(ev: PointerEvent) {
+  if (!helpMenuOpen.value) return;
+  const target = ev.target as Node | null;
+  if (!target) return;
+  if (helpBtnRef.value?.contains(target) || helpMenuRef.value?.contains(target)) return;
+  closeHelpMenu(false);
+}
+
+// 窗口尺寸变化时自动关闭帮助浮层
+function onHelpWindowResize() {
+  closeHelpMenu(false);
 }
 </script>
 
@@ -538,7 +642,7 @@ function openQuickSelfCheck() {
               type="search"
               placeholder="搜索"
               aria-label="搜索设置"
-              class="ui-input ui-input-search w-full text-[12px]"
+              class="ui-input ui-input-search w-full text-[13px]"
             />
           </div>
         </div>
@@ -587,7 +691,7 @@ function openQuickSelfCheck() {
             <span
               v-if="item.id === 'permissions' && state && !state.permissions.accessibility"
               class="h-1.5 w-1.5 shrink-0 rounded-full"
-              style="background: var(--p-gold);"
+              style="background: var(--p-red);"
             />
           </button>
         </nav>
@@ -634,7 +738,7 @@ function openQuickSelfCheck() {
               </span>
               <span
                 data-testid="sidebar-battery"
-                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+                class="shrink-0 text-[12.5px] text-[var(--p-text-3)] tabular-nums"
               >
                 {{ sidebarBattery }}
               </span>
@@ -659,7 +763,7 @@ function openQuickSelfCheck() {
               <span
                 v-if="enabledAppsCountText"
                 data-testid="sidebar-apps-count"
-                class="shrink-0 text-[11px] text-[var(--p-text-3)] tabular-nums"
+                class="shrink-0 text-[12.5px] text-[var(--p-text-3)] tabular-nums"
               >
                 {{ enabledAppsCountText }}
               </span>
@@ -710,25 +814,32 @@ function openQuickSelfCheck() {
           style="border-top: 1px solid var(--p-line-subtle);"
         >
           <div class="flex min-w-0 items-center gap-2">
-            <span
-              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
-              style="background: var(--p-field);"
-            >
-              <svg width="11" height="16" viewBox="0 0 14 20" fill="none" aria-hidden="true">
-                <rect x="2" y="1" width="10" height="18" rx="3" stroke="var(--p-text)" stroke-width="1.4" />
-                <circle cx="7" cy="6.8" r="2.2" stroke="var(--p-text)" stroke-width="1.3" />
-                <rect x="4.8" y="11" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
-                <rect x="4.8" y="13.6" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
-                <rect x="4.8" y="16.2" width="4.4" height="1.5" rx="0.5" fill="var(--p-text)" />
+            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] overflow-hidden">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="vk-brand-bg" x1="2" y1="1" x2="22" y2="23" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#FFE066" />
+                    <stop offset="100%" stop-color="#FFAE34" />
+                  </linearGradient>
+                </defs>
+                <rect width="24" height="24" rx="6" fill="url(#vk-brand-bg)" />
+                <circle cx="12" cy="12" r="8.6" fill="#E39A24" fill-opacity="0.34" />
+                <circle cx="12" cy="12" r="7.5" fill="#FFFDF7" />
+                <circle cx="12" cy="6.6" r="0.85" fill="#FF8C1A" />
+                <rect x="7.4" y="10.9" width="1.25" height="3.2" rx="0.625" fill="#222933" />
+                <rect x="9.45" y="9.8" width="1.25" height="5.4" rx="0.625" fill="#222933" />
+                <rect x="11.35" y="8.6" width="1.3" height="7.8" rx="0.65" fill="#FF7A00" />
+                <rect x="13.3" y="9.8" width="1.25" height="5.4" rx="0.625" fill="#222933" />
+                <rect x="15.35" y="10.9" width="1.25" height="3.2" rx="0.625" fill="#222933" />
               </svg>
             </span>
             <div class="min-w-0 leading-tight">
-              <div class="truncate text-[12.5px] font-semibold text-[var(--p-text)]">Vibe Key</div>
+              <div class="truncate text-[14px] font-semibold text-[var(--p-text)]">Keymote</div>
               <div
                 data-testid="sidebar-version"
-                class="font-mono text-[10px] text-[var(--p-text-3)] tabular-nums"
+                class="font-mono text-[11px] text-[var(--p-text-3)] tabular-nums"
               >
-                v{{ state?.appVersion ?? "0.5.0" }}
+                v{{ state?.appVersion ?? "0.5.2" }}
               </div>
             </div>
           </div>
@@ -749,18 +860,22 @@ function openQuickSelfCheck() {
               </svg>
               <span
                 v-if="state && !state.permissions.accessibility"
-                class="pointer-events-none absolute top-1 right-1 flex"
+                class="pointer-events-none absolute top-0.5 right-0.5 flex"
+                style="transform: scale(0.85);"
               >
                 <span class="amber-beacon" aria-hidden="true" />
               </span>
             </button>
             <button
+              ref="helpBtnRef"
               type="button"
               data-testid="open-selfcheck-btn"
-              title="权限与系统自检"
-              aria-label="打开系统自检"
+              title="帮助"
+              aria-label="帮助"
+              aria-haspopup="menu"
+              :aria-expanded="helpMenuOpen"
               class="meso-icon-btn"
-              @click="openQuickSelfCheck"
+              @click.stop="toggleHelpMenu"
             >
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.25" />
@@ -844,7 +959,7 @@ function openQuickSelfCheck() {
             </svg>
             <span
               data-testid="sheet-breadcrumb"
-              class="truncate text-[13px] font-medium text-[var(--p-text)]"
+              class="truncate text-[14px] font-medium text-[var(--p-text)]"
             >
               {{ breadcrumbText }}
             </span>
@@ -856,7 +971,7 @@ function openQuickSelfCheck() {
           <span
             v-if="state?.pttActive"
             data-testid="topbar-ptt-badge"
-            class="status-pill status-pill-done"
+            class="status-pill status-pill-done h-[24px] px-2.5 text-[13px]"
           >
             <span class="h-1.5 w-1.5 rounded-full status-dot-done" />
             正在录音
@@ -866,8 +981,8 @@ function openQuickSelfCheck() {
             v-if="state && !state.permissions.accessibility"
             type="button"
             data-testid="topbar-accessibility-pill"
-            class="ui-pressable status-pill status-pill-waiting cursor-pointer"
-            style="box-shadow: 0 0 0 0.5px rgba(217, 154, 30, 0.28);"
+            class="ui-pressable status-pill status-pill-blocked h-[24px] px-2.5 text-[13px] cursor-pointer"
+            style="box-shadow: 0 0 0 0.5px rgba(220, 68, 55, 0.28);"
             @click="permissionGuideOpen = true"
           >
             <span class="amber-beacon" aria-hidden="true" />
@@ -882,13 +997,13 @@ function openQuickSelfCheck() {
       <!-- Main Sheet Content (CSS Container Query Size Context) -->
       <main class="meso-sheet-viewport min-h-0 flex-1 overflow-hidden">
         <!-- Loading -->
-        <div v-if="loading && !state" class="flex h-full items-center justify-center text-[12.5px] text-[var(--p-text-2)]">
-          正在连接 Vibe Key Studio...
+        <div v-if="loading && !state" class="flex h-full items-center justify-center text-[13.5px] text-[var(--p-text-2)]">
+          正在连接 Keymote...
         </div>
 
         <!-- Error -->
         <div v-else-if="loadError && !state" class="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <div class="text-[13.5px] font-medium text-[var(--p-text)]">{{ loadError }}</div>
+          <div class="text-[14.5px] font-medium text-[var(--p-text)]">{{ loadError }}</div>
           <button type="button" data-testid="retry-load-btn" class="ui-btn-primary" @click="loadInitialState">
             重新连接
           </button>
@@ -1053,6 +1168,135 @@ function openQuickSelfCheck() {
       @save="onSaveCustomProfile"
     />
 
+    <!-- Bottom-Left Concentric Meso Help Popover (10px = 6px + 4px) -->
+    <Teleport to="body">
+      <Transition name="popover-fade">
+        <div
+          v-if="helpMenuOpen"
+          ref="helpMenuRef"
+          role="menu"
+          aria-label="帮助"
+          data-side="top"
+          data-testid="help-menu-popover"
+          class="meso-popover-menu"
+          :style="helpMenuStyle"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="help-quickstart-btn"
+            class="meso-popover-item"
+            @click="openQuickstartModal"
+          >
+            <span>快速上手</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="help-permissions-btn"
+            class="meso-popover-item"
+            @click="openHelpPermissionGuide"
+          >
+            <span>权限引导</span>
+            <span
+              v-if="state && !state.permissions.accessibility"
+              class="h-1.5 w-1.5 shrink-0 rounded-full"
+              style="background: var(--p-red);"
+            />
+          </button>
+
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
+
+          <a
+            href="https://github.com/Bistutu/keymote"
+            target="_blank"
+            rel="noopener noreferrer"
+            role="menuitem"
+            data-testid="help-github-link"
+            class="meso-popover-item"
+            @click="closeHelpMenu(false)"
+          >
+            <span>GitHub 仓库</span>
+            <svg width="11" height="11" viewBox="0 0 14 14" fill="none" class="shrink-0 opacity-60" aria-hidden="true">
+              <path
+                d="M5 3h6v6M11 3L4 10"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </a>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="help-about-btn"
+            class="meso-popover-item"
+            @click="openHelpAbout"
+          >
+            <span>关于 Keymote</span>
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- Minimalist 380px Quickstart Gestures Modal -->
+    <Teleport to="body">
+      <Transition name="modal-fade">
+        <div
+          v-if="quickstartOpen"
+          class="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style="background: var(--p-scrim);"
+          data-testid="quickstart-modal"
+          @click.self="quickstartOpen = false"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quickstart-modal-title"
+            class="modal-panel w-full max-w-[380px] rounded-[14px] bg-[var(--p-elevated)] p-5"
+            style="box-shadow: var(--p-dialog-shadow);"
+          >
+            <div class="mb-4">
+              <h3
+                id="quickstart-modal-title"
+                class="text-[16px] font-semibold tracking-[-0.015em] text-[var(--p-text)]"
+              >
+                快速上手
+              </h3>
+              <p class="mt-1 text-[12.5px] text-[var(--p-text-2)]">
+                AU05 默认核心手势
+              </p>
+            </div>
+
+            <div class="meso-group">
+              <div
+                v-for="row in quickstartRows"
+                :key="row.gesture"
+                class="meso-row-compact"
+              >
+                <span class="meso-row-title">{{ row.gesture }}</span>
+                <span class="text-[13px] text-[var(--p-text-2)]">{{ row.desc }}</span>
+              </div>
+            </div>
+
+            <div class="mt-4 flex justify-end">
+              <button
+                type="button"
+                data-testid="quickstart-close-btn"
+                class="ui-btn-primary"
+                @click="quickstartOpen = false"
+              >
+                知道了
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
     <!-- Bottom-Right Quiet Native Toast (Clickable when action is attached) -->
     <Transition name="toast-pop">
       <button
@@ -1061,7 +1305,7 @@ function openQuickSelfCheck() {
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="ui-pressable pointer-events-auto fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[12px] font-medium cursor-pointer"
+        class="ui-pressable pointer-events-auto fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[13px] font-medium cursor-pointer"
         style="
           transform-origin: bottom right;
           background: var(--p-elevated);
@@ -1073,7 +1317,7 @@ function openQuickSelfCheck() {
         <span
           v-if="toastTone === 'warn'"
           class="h-1.5 w-1.5 shrink-0 rounded-full"
-          style="background: var(--p-gold);"
+          style="background: var(--p-red);"
         />
         <span>{{ toast }}</span>
       </button>
@@ -1082,7 +1326,7 @@ function openQuickSelfCheck() {
         role="status"
         aria-live="polite"
         data-testid="studio-toast"
-        class="pointer-events-none fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[12px] font-medium"
+        class="pointer-events-none fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-[10px] px-3.5 py-2 text-[13px] font-medium"
         style="
           transform-origin: bottom right;
           background: var(--p-elevated);
@@ -1093,7 +1337,7 @@ function openQuickSelfCheck() {
         <span
           v-if="toastTone === 'warn'"
           class="h-1.5 w-1.5 shrink-0 rounded-full"
-          style="background: var(--p-gold);"
+          style="background: var(--p-red);"
         />
         <span>{{ toast }}</span>
       </div>

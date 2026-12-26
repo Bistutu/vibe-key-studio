@@ -86,12 +86,12 @@ function resetFilters() {
               type="search"
               placeholder="搜索 AI 应用…"
               aria-label="搜索 AI 应用"
-              class="ui-input ui-input-search w-full text-[12px]"
+              class="ui-input ui-input-search w-full text-[13px]"
             />
           </div>
 
           <div
-            class="seg-track h-[28px] w-[174px] shrink-0"
+            class="seg-track h-[30px] w-[188px] shrink-0"
             style="--seg-count: 3;"
             :style="{ '--seg-index': filterIndex }"
             role="tablist"
@@ -128,7 +128,7 @@ function resetFilters() {
       </div>
 
       <!-- Quiet Count Caption -->
-      <div class="flex items-center justify-end px-0.5 text-[11px] text-[var(--p-text-3)] tabular-nums">
+      <div class="flex items-center justify-end px-0.5 text-[12px] text-[var(--p-text-3)] tabular-nums">
         已启用 {{ enabledCount }} / {{ state.targets.length }}
       </div>
 
@@ -155,30 +155,30 @@ function resetFilters() {
             </span>
 
             <div class="flex min-w-0 items-center gap-2">
-              <span class="truncate text-[13px] font-medium text-[var(--p-text)]">
+              <span class="truncate text-[14px] font-medium text-[var(--p-text)]">
                 {{ target.name }}
               </span>
-              <span class="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--p-text-2)]">
+              <span class="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-[var(--p-text-2)]">
                 <span class="h-1.5 w-1.5 rounded-full" :class="getStatusMeta(target.status).dotClass" />
                 <span>{{ getStatusMeta(target.status).shortLabel }}</span>
               </span>
               <span
                 v-if="hookByTargetId.get(target.id)"
-                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
                 style="background: var(--p-green-soft); color: var(--p-green);"
               >
                 Hook
               </span>
               <span
                 v-if="state.routingMode === 'locked' && state.activeTargetId === target.id"
-                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
                 style="background: var(--p-accent-soft); color: var(--p-accent);"
               >
                 已锁定
               </span>
               <span
                 v-if="target.kind === 'custom'"
-                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                class="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
                 style="background: var(--p-field); color: var(--p-text-2);"
               >
                 自定义
@@ -212,7 +212,7 @@ function resetFilters() {
         v-else
         class="meso-group flex flex-col items-center justify-center px-4 py-10 text-center"
       >
-        <div class="text-[12.5px] font-medium text-[var(--p-text-2)]">没有匹配的 AI 应用</div>
+        <div class="text-[13.5px] font-medium text-[var(--p-text-2)]">没有匹配的 AI 应用</div>
         <button type="button" class="ui-btn-secondary mt-3" @click="resetFilters">
           重置筛选
         </button>

@@ -1,8 +1,8 @@
 package targets
 
 import (
-	"vibe-key-studio/internal/config"
-	"vibe-key-studio/internal/macos"
+	"keymote/internal/config"
+	"keymote/internal/macos"
 )
 
 var commonTerminalBundleIDs = []string{
