@@ -78,15 +78,108 @@ func (s *StudioService) registerManagerSubscriptions() []func() {
 		}
 	}))
 
-	// Step 3: 订阅目标状态与活动日志变化，硬件切层成功时同步推送 HUD 轻提示。
+	// Step 3: 订阅目标状态与活动日志变化，硬件切层成功或连续失败时同步推送 HUD 轻提示。
 	unsubs = append(unsubs, s.targetMgr.Subscribe(func() { s.requestBroadcast() }))
 	unsubs = append(unsubs, s.actionEngine.Subscribe(func(entry engine.ActivityEntry) {
 		if entry.OK && (entry.ActionID == targets.ActionNextLayer || entry.ActionID == targets.ActionPrevLayer) {
 			s.notifyLayerSwitchHUD(entry.LayerIndex)
 		}
+		s.handleHardwareActivityHUD(entry)
 		s.requestBroadcast()
 	}))
 	return unsubs
+}
+
+const (
+	hwFailHUDCooldown = 30 * time.Second
+	hwFailStreakSpan  = 10 * time.Second
+)
+
+// handleHardwareActivityHUD 监控物理硬件按键执行结果，在缺少辅助功能或 10 秒内连续失败时按 30 秒节流弹出 HUD 提示。
+func (s *StudioService) handleHardwareActivityHUD(entry engine.ActivityEntry) {
+	// Step 1: 仅响应真实物理硬件来源；成功事件直接重置连续失败计数。
+	if entry.Source != "hardware" {
+		return
+	}
+	if entry.OK {
+		s.mu.Lock()
+		s.hwFailStreak = 0
+		s.lastHWFailAt = time.Time{}
+		s.mu.Unlock()
+		return
+	}
+
+	// Step 2: 检测辅助功能缺失或 10 秒内连续 2 次失败，并在 30 秒冷却窗口外触发系统通知。
+	now := s.currentHWFailTime()
+	isAX := isAccessibilityFailureMessage(entry.Message)
+	if !isAX && s.exec != nil {
+		isAX = !s.exec.CheckPermissions().Accessibility
+	}
+	title, body, shouldNotify := s.evaluateHardwareFailureHUD(now, isAX, entry.Message)
+	if shouldNotify {
+		s.notifyHUD(title, body)
+	}
+}
+
+// currentHWFailTime 返回硬件失败节流判定所用当前时间（支持单元测试注入虚拟时钟）。
+func (s *StudioService) currentHWFailTime() time.Time {
+	s.mu.RLock()
+	fn := s.hwFailNowFn
+	s.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+// evaluateHardwareFailureHUD 在持锁状态下更新连续失败计数与 30 秒冷却时间戳，并返回待展示的 HUD 文案。
+func (s *StudioService) evaluateHardwareFailureHUD(now time.Time, isAX bool, rawMsg string) (string, string, bool) {
+	// Step 1: 判断是否处于 30 秒提示冷却期。
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	inCooldown := !s.lastHWFailHUDAt.IsZero() && now.Sub(s.lastHWFailHUDAt) < hwFailHUDCooldown
+	if isAX {
+		s.hwFailStreak = 0
+		if inCooldown {
+			return "", "", false
+		}
+		s.lastHWFailHUDAt = now
+		return "需要辅助功能权限", "按键暂时无法生效，请在「设置 › 权限」重新授权（覆盖安装后需删旧重添）", true
+	}
+
+	// Step 2: 非权限失败在 10 秒窗口内累计达到 2 次且不在冷却期时推送精简原因。
+	if !s.lastHWFailAt.IsZero() && now.Sub(s.lastHWFailAt) <= hwFailStreakSpan {
+		s.hwFailStreak++
+	} else {
+		s.hwFailStreak = 1
+	}
+	s.lastHWFailAt = now
+	if s.hwFailStreak < 2 || inCooldown {
+		return "", "", false
+	}
+	s.lastHWFailHUDAt = now
+	s.hwFailStreak = 0
+	return "按键未生效", conciseHardwareFailureReason(rawMsg), true
+}
+
+// isAccessibilityFailureMessage 判断失败描述是否明确指向 macOS 辅助功能权限缺失。
+func isAccessibilityFailureMessage(msg string) bool {
+	return strings.Contains(msg, "辅助功能") || strings.Contains(strings.ToLower(msg), "accessibility")
+}
+
+// conciseHardwareFailureReason 裁剪硬件失败原因为简洁可读的单行通知正文。
+func conciseHardwareFailureReason(msg string) string {
+	// Step 1: 去除空白并按字符长度上限截断，避免系统通知正文过长。
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return "请检查目标应用状态或快捷键设置"
+	}
+	runes := []rune(trimmed)
+	if len(runes) > 80 {
+		return string(runes[:80]) + "…"
+	}
+	return trimmed
 }
 
 // enqueueHIDInput 将 AU05 输入事件非阻塞送入有界 FIFO，在队满时为 KeyUp 腾出槽位。

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1335,5 +1336,90 @@ func TestStudioService_FourControlDoublePressAndLayerSwitchHUD(t *testing.T) {
 	}
 	if !gotFastSingle {
 		t.Fatalf("expected Layer 0 Key 2 single tap to fire immediately (<200ms, DoublePress disabled after layer switch), activities=%+v", svc.GetSnapshot().Activities)
+	}
+}
+
+func TestStudioService_HardwareFailureHUDRateLimited(t *testing.T) {
+	svc, mockExec := newTestStudioService(t)
+	ctx := context.Background()
+
+	now := time.Date(2026, 12, 26, 16, 30, 0, 0, time.UTC)
+	svc.mu.Lock()
+	svc.hwFailNowFn = func() time.Time { return now }
+	svc.mu.Unlock()
+
+	type hudNotice struct {
+		title string
+		body  string
+	}
+	var hudMu sync.Mutex
+	var notices []hudNotice
+	SetHUDFeedbackCallback(svc, func(title, body string) {
+		hudMu.Lock()
+		notices = append(notices, hudNotice{title: title, body: body})
+		hudMu.Unlock()
+	})
+	popNotices := func() []hudNotice {
+		hudMu.Lock()
+		defer hudMu.Unlock()
+		out := append([]hudNotice(nil), notices...)
+		notices = nil
+		return out
+	}
+
+	// 1. Missing Accessibility on real hardware press -> immediate HUD alert + updated copy ("设置 › 权限").
+	mockExec.SetPermissions(macos.PermissionStatus{Accessibility: false, InputMonitoring: true})
+	mockExec.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"})
+	entry := svc.actionEngine.HandleInputEvent(ctx, au05.InputEvent{
+		Control: au05.ControlKey2,
+		Gesture: au05.GestureShortPress,
+	})
+	if entry == nil || entry.OK {
+		t.Fatalf("expected hardware Key 2 to fail without Accessibility, got %+v", entry)
+	}
+	if !strings.Contains(entry.Message, "设置 › 权限") || strings.Contains(entry.Message, "状态与权限") {
+		t.Fatalf("expected updated Accessibility guidance referencing 设置 › 权限, got %q", entry.Message)
+	}
+	got := popNotices()
+	if len(got) != 1 || got[0].title != "需要辅助功能权限" || !strings.Contains(got[0].body, "设置 › 权限") {
+		t.Fatalf("expected immediate Accessibility HUD notice, got %+v", got)
+	}
+
+	// 2. Repeated hardware failures within 30s cooldown MUST be rate-limited (0 extra HUDs).
+	now = now.Add(5 * time.Second)
+	_ = svc.actionEngine.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	_ = svc.actionEngine.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if got := popNotices(); len(got) != 0 {
+		t.Fatalf("expected 0 HUD notices during 30s cooldown, got %+v", got)
+	}
+
+	// 3. After 30s cooldown elapses, non-AX hardware failures notify ONLY after 2 consecutive failures within 10s.
+	mockExec.SetPermissions(macos.PermissionStatus{Accessibility: true, InputMonitoring: true})
+	if _, err := svc.SetTargetEnabled("cursor", false); err != nil {
+		t.Fatalf("SetTargetEnabled(cursor, false): %v", err)
+	}
+	mockExec.SetFrontmost(macos.FrontmostApp{BundleID: "com.todesktop.230313mzl4w4u92", Name: "Cursor"})
+	now = now.Add(31 * time.Second)
+
+	// 1st non-AX failure -> silent (no nag on single accidental press).
+	_ = svc.actionEngine.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	if got := popNotices(); len(got) != 0 {
+		t.Fatalf("expected 0 HUD notices after single non-AX failure, got %+v", got)
+	}
+
+	// 2nd consecutive non-AX failure within 10s -> triggers "按键未生效" HUD!
+	now = now.Add(3 * time.Second)
+	_ = svc.actionEngine.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey2, Gesture: au05.GestureShortPress})
+	got = popNotices()
+	if len(got) != 1 || got[0].title != "按键未生效" || !strings.Contains(got[0].body, "Cursor") {
+		t.Fatalf("expected \"按键未生效\" HUD after 2 consecutive hardware failures, got %+v", got)
+	}
+
+	// 4. Simulator / UI failures must NEVER trigger hardware failure HUD even after cooldown.
+	now = now.Add(35 * time.Second)
+	_, _ = svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	_, _ = svc.SimulateInput(int(au05.ControlKey2), "short_press")
+	if got := popNotices(); len(got) != 0 {
+		t.Fatalf("expected 0 HUD notices for simulator failures, got %+v", got)
 	}
 }

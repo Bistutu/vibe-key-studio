@@ -302,7 +302,7 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 
 	// PTT start STILL activates Antigravity first (needs no AX), then fails gracefully with AX hint without sticking.
 	pttEntry := eng.HandleInputEvent(ctx, au05.InputEvent{Control: au05.ControlKey1, Gesture: au05.GestureDown})
-	if pttEntry == nil || pttEntry.OK || !strings.Contains(pttEntry.Message, "Accessibility") {
+	if pttEntry == nil || pttEntry.OK || !strings.Contains(pttEntry.Message, "辅助功能") || !strings.Contains(pttEntry.Message, "设置 › 权限") {
 		t.Fatalf("expected Accessibility guidance for PTT, got %+v", pttEntry)
 	}
 	if eng.PTTActive() {
@@ -316,7 +316,7 @@ func TestActionEnginePermissionDegradedAndRingBuffer(t *testing.T) {
 	if entry == nil || entry.OK {
 		t.Fatalf("expected failure without Accessibility, got %+v", entry)
 	}
-	if !strings.Contains(entry.Message, "Accessibility") {
+	if !strings.Contains(entry.Message, "辅助功能") || !strings.Contains(entry.Message, "设置 › 权限") {
 		t.Fatalf("expected Accessibility guidance message, got %q", entry.Message)
 	}
 	assertMethodOrder(t, mock.RecordedCalls(), "ActivateApp", "SendShortcut")

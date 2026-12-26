@@ -710,16 +710,34 @@ async function main() {
     await driver.click("nav-home");
     await driver.waitVisible("home-view");
     assert.equal(await driver.count("home-target-select"), 0, "duplicate home-target-select dropdown must be removed");
-    await driver.setChecked("routing-mode-toggle", true);
+    assert.equal(await driver.count("routing-mode-toggle"), 0, "old horizontal routing-mode-toggle card must be removed");
+    await driver.waitVisible("home-target-rail");
+    await driver.waitVisible("home-target-auto");
+    await driver.waitVisible("home-target-codex");
+    const beforeRailActivities = ((await getBackendState()).activities || []).length;
+    await driver.click("home-target-auto");
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="routing-mode-toggle"]\')?.checked === true'
+      'document.querySelector(\'[data-testid="home-target-auto"]\')?.getAttribute("aria-pressed") === "true"'
     );
-    assert.equal((await getBackendState()).routingMode, "auto_follow", "routing-mode-toggle must switch to auto_follow");
-    await driver.setChecked("routing-mode-toggle", false);
+    assert.equal((await getBackendState()).routingMode, "auto_follow", "home-target-auto must switch to auto_follow");
+    await driver.click("home-target-codex");
     await driver.waitExpr(
-      'document.querySelector(\'[data-testid="routing-mode-toggle"]\')?.checked === false'
+      'document.querySelector(\'[data-testid="home-target-codex"]\')?.getAttribute("aria-pressed") === "true"'
     );
-    assert.equal((await getBackendState()).routingMode, "locked", "routing-mode-toggle must switch back to locked");
+    const codexLocked = await getBackendState();
+    assert.equal(codexLocked.routingMode, "locked", "clicking home-target-codex must switch to locked");
+    assert.equal(codexLocked.activeTargetId, "codex", "clicking home-target-codex must lock activeTargetId to codex");
+    await driver.click("home-target-antigravity");
+    await driver.waitExpr(
+      'document.querySelector(\'[data-testid="home-target-antigravity"]\')?.getAttribute("aria-pressed") === "true"'
+    );
+    const agLocked = await getBackendState();
+    assert.equal(agLocked.activeTargetId, "antigravity", "clicking home-target-antigravity must restore antigravity lock");
+    assert.equal(
+      (agLocked.activities || []).length,
+      beforeRailActivities,
+      "clicking items in home-target-rail must NOT launch external OS windows"
+    );
     await driver.click("sidebar-toggle-btn");
     await driver.waitVisible("sidebar-expand-btn");
     await driver.click("sidebar-expand-btn");

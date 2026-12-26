@@ -7,7 +7,6 @@ import {
 } from "../lib/studioHelpers";
 import { getStatusMeta, type StudioState, type TargetSummary } from "../types/studio";
 import Au05Hardware from "./Au05Hardware.vue";
-import MacSwitch from "./ui/MacSwitch.vue";
 
 const props = defineProps<{
   state: StudioState;
@@ -16,9 +15,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   openDevice: [];
-  openApp: [targetId: string];
   openStats: [];
-  toggleAutoFollow: [enabled: boolean];
+  selectAutoMode: [];
+  selectLockedTarget: [targetId: string];
 }>();
 
 const greeting = computed(() => getTimeGreeting());
@@ -26,6 +25,13 @@ const greeting = computed(() => getTimeGreeting());
 const usageStats = computed(() => resolveUsageStats(props.state.usageStats));
 
 const maxHourCount = computed(() => Math.max(...usageStats.value.hourlyActivity, 1));
+
+const enabledTargets = computed(() => {
+  const enabled = props.state.targets.filter((t) => t.enabled !== false);
+  return enabled.length > 0 ? enabled : props.state.targets;
+});
+
+const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
 
 const batteryPercent = computed(() => {
   if (!props.state.device.connected) return 0;
@@ -43,17 +49,19 @@ const batteryLabel = computed(() => {
   const d = props.state.device;
   if (!d.connected) return "未连接";
   if (d.transportMode === "virtual") return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "模拟";
-  if (!d.bodyOnline) return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "休眠";
+  if (!d.bodyOnline) return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "休眠中";
   return d.batteryLevel >= 0 ? `${d.batteryLevel}%` : "在线";
 });
 
 const batterySubtitle = computed(() => {
   const d = props.state.device;
   if (!d.connected) return "";
-  if (d.transportMode === "virtual") return batteryVoltageText.value || "模拟";
-  if (!d.bodyOnline) return "休眠中";
+  if (d.transportMode === "virtual") {
+    return d.batteryLevel >= 0 ? batteryVoltageText.value || "模拟" : batteryVoltageText.value;
+  }
+  if (!d.bodyOnline) return d.batteryLevel >= 0 ? "休眠中" : "";
   if (d.charging) return "充电中";
-  return batteryVoltageText.value || "在线";
+  return batteryVoltageText.value || (d.batteryLevel >= 0 ? "在线" : "");
 });
 
 const ringCircumference = 2 * Math.PI * 22;
@@ -62,9 +70,12 @@ const ringOffset = computed(() => {
   return ringCircumference * (1 - pct);
 });
 
-const activeStatusMeta = computed(() => getStatusMeta(props.activeTarget?.status));
-const isAutoFollow = computed(() => props.state.routingMode === "auto_follow");
 const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device));
+
+// 判断指定目标应用在首页左侧目标轨道中是否处于锁定激活态
+function isTargetLocked(targetId: string): boolean {
+  return !isAutoFollow.value && props.state.activeTargetId === targetId;
+}
 </script>
 
 <template>
@@ -124,110 +135,190 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
         <span data-testid="home-greeting">{{ greeting.label }}</span>
       </div>
 
-      <!-- Centered Hero Vertical CNC AU05 Hardware + Unmistakable Meso CTA Pill -->
-      <div class="flex flex-col items-center" style="margin-top: clamp(6px, 1.4cqh, 14px);">
-        <Au05Hardware
-          mode="overview"
-          :active-status="activeTarget?.status ?? 'idle'"
-          :ptt-active="state.pttActive"
-          @open-device="emit('openDevice')"
-        />
-
-        <div
-          class="flex items-center gap-2 text-[11.5px] text-[var(--p-text-2)] tabular-nums"
-          style="margin-top: clamp(6px, 1.2cqh, 10px);"
-          :title="batteryVoltageText ? `电池电压 ${batteryVoltageText}` : undefined"
-        >
-          <span class="font-semibold text-[var(--p-text)]">AU05 Vibe Key</span>
-          <span class="opacity-40">·</span>
-          <span class="inline-flex items-center gap-1">
-            <svg width="14" height="10" viewBox="0 0 16 10" fill="none" aria-hidden="true">
-              <rect x="0.75" y="1" width="12.5" height="8" rx="2" stroke="currentColor" stroke-width="1.2" />
-              <rect
-                x="2.25"
-                y="2.5"
-                :width="Math.max(1.5, Math.round((batteryPercent / 100) * 9.5))"
-                height="5"
-                rx="0.9"
-                :fill="state.device.connected ? 'var(--p-green)' : 'var(--p-text-3)'"
-              />
-              <path d="M14.5 3.6v2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-            </svg>
-            <span>{{ deviceBadge }}</span>
-          </span>
-        </div>
-
-        <button
-          type="button"
-          data-testid="home-open-device-btn"
-          class="home-cta-pill ui-pressable mt-1.5 inline-flex h-[26px] items-center gap-1 rounded-full px-3 text-[11.5px] font-medium text-[var(--p-text)] cursor-pointer"
-          @click="emit('openDevice')"
-        >
-          <span>按键配置</span>
-          <svg
-            class="home-cta-chevron text-[var(--p-text-2)]"
-            width="11"
-            height="11"
-            viewBox="0 0 14 14"
-            fill="none"
-            aria-hidden="true"
-          >
-            <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-      </div>
-
-      <!-- Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760) -->
+      <!-- Balanced Hero Stage: Left Compact Target Rail + Optically Centered AU05 Hero -->
       <div
-        class="grid w-full grid-cols-12"
-        style="margin-top: clamp(9px, 2.0cqh, 18px); gap: clamp(8px, 1.6cqh, 13px);"
+        class="grid w-full items-center"
+        style="
+          margin-top: clamp(10px, 2.0cqh, 20px);
+          grid-template-columns: clamp(148px, 24cqw, 164px) minmax(0, 1fr) clamp(148px, 24cqw, 164px);
+        "
       >
-        <!-- Bento Row 1: Calm Active AI App Card + Single Auto-Follow Switch -->
-        <div class="meso-bento col-span-12 flex items-center justify-between gap-4 px-4 py-3">
+        <!-- Left Target Rail (Auto + Enabled AI Apps, Zero External OS Window Launch) -->
+        <nav
+          aria-label="目标应用"
+          data-testid="home-target-rail"
+          class="w-full overflow-y-auto overscroll-contain rounded-[12px] p-1.5"
+          style="background: var(--p-card); max-height: clamp(210px, 40cqh, 286px);"
+        >
           <button
-            v-if="activeTarget"
             type="button"
-            class="ui-pressable flex min-w-0 items-center gap-3 rounded-[8px] py-0.5 pr-1 text-left hover:opacity-85 cursor-pointer"
-            @click="emit('openApp', activeTarget.id)"
+            data-testid="home-target-auto"
+            :aria-pressed="isAutoFollow"
+            class="ui-pressable flex h-[28px] w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-[12px] font-medium cursor-pointer"
+            :class="isAutoFollow ? 'text-[var(--p-text)]' : 'text-[var(--p-text-2)] hover:bg-[var(--p-hover)] hover:text-[var(--p-text)]'"
+            :style="
+              isAutoFollow
+                ? { background: 'var(--p-elevated)', boxShadow: 'var(--p-ring)' }
+                : undefined
+            "
+            @click="emit('selectAutoMode')"
           >
-            <span
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[13px] font-semibold text-white"
-              :style="{ backgroundColor: activeTarget.accentColor }"
-            >
-              {{ activeTarget.name.slice(0, 1).toUpperCase() }}
+            <span class="flex min-w-0 items-center gap-2">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
+                fill="none"
+                class="shrink-0"
+                :style="{ color: isAutoFollow ? 'var(--p-accent)' : 'var(--p-text-3)' }"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8 2.2l1.2 3.3 3.3 1.2-3.3 1.2L8 11.2 6.8 7.9 3.5 6.7l3.3-1.2L8 2.2z"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="truncate">自动</span>
             </span>
-            <div class="min-w-0">
-              <div
-                data-testid="active-target-name"
-                class="truncate text-[13px] font-semibold leading-snug text-[var(--p-text)]"
-              >
-                {{ activeTarget.name }}
-              </div>
-              <div
-                data-testid="active-status-pill"
-                class="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--p-text-2)]"
-              >
-                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="activeStatusMeta.dotClass" />
-                <span>{{ activeStatusMeta.shortLabel }}</span>
-              </div>
-            </div>
+            <svg
+              v-if="isAutoFollow"
+              width="12"
+              height="12"
+              viewBox="0 0 14 14"
+              fill="none"
+              class="shrink-0"
+              style="color: var(--p-accent);"
+              aria-hidden="true"
+            >
+              <path
+                d="M3 7.4L5.7 10.1L11 4.3"
+                stroke="currentColor"
+                stroke-width="1.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
           </button>
 
-          <div class="flex shrink-0 items-center gap-2.5">
-            <span class="text-[12px] font-medium text-[var(--p-text-2)]">自动跟随</span>
-            <MacSwitch
-              test-id="routing-mode-toggle"
-              aria-label="自动跟随前景 AI 应用"
-              :model-value="isAutoFollow"
-              @update:model-value="emit('toggleAutoFollow', $event)"
-            />
+          <div class="my-1 border-t border-[var(--p-line-subtle)]" />
+
+          <div class="space-y-0.5">
+            <button
+              v-for="target in enabledTargets"
+              :key="target.id"
+              type="button"
+              :data-testid="`home-target-${target.id}`"
+              :aria-pressed="isTargetLocked(target.id)"
+              class="ui-pressable flex h-[28px] w-full items-center justify-between gap-2 rounded-[6px] px-2 text-left text-[12px] font-medium cursor-pointer"
+              :class="
+                isTargetLocked(target.id)
+                  ? 'text-[var(--p-text)]'
+                  : 'text-[var(--p-text-2)] hover:bg-[var(--p-hover)] hover:text-[var(--p-text)]'
+              "
+              :style="
+                isTargetLocked(target.id)
+                  ? { background: 'var(--p-elevated)', boxShadow: 'var(--p-ring)' }
+                  : undefined
+              "
+              @click="emit('selectLockedTarget', target.id)"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="getStatusMeta(target.status).dotClass"
+                />
+                <span class="truncate">{{ target.name }}</span>
+              </span>
+              <svg
+                v-if="isTargetLocked(target.id)"
+                width="12"
+                height="12"
+                viewBox="0 0 14 14"
+                fill="none"
+                class="shrink-0"
+                style="color: var(--p-accent);"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3 7.4L5.7 10.1L11 4.3"
+                  stroke="currentColor"
+                  stroke-width="1.75"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
           </div>
+        </nav>
+
+        <!-- Center Column: Optically Centered Vertical CNC AU05 Hardware + CTA Pill -->
+        <div class="flex flex-col items-center">
+          <Au05Hardware
+            mode="overview"
+            :active-status="activeTarget?.status ?? 'idle'"
+            :ptt-active="state.pttActive"
+            @open-device="emit('openDevice')"
+          />
+
+          <div
+            class="flex items-center gap-2 text-[11.5px] text-[var(--p-text-2)] tabular-nums"
+            style="margin-top: clamp(6px, 1.2cqh, 10px);"
+            :title="batteryVoltageText ? `电池电压 ${batteryVoltageText}` : undefined"
+          >
+            <span class="font-semibold text-[var(--p-text)]">AU05 Vibe Key</span>
+            <span class="opacity-40">·</span>
+            <span class="inline-flex items-center gap-1">
+              <svg width="14" height="10" viewBox="0 0 16 10" fill="none" aria-hidden="true">
+                <rect x="0.75" y="1" width="12.5" height="8" rx="2" stroke="currentColor" stroke-width="1.2" />
+                <rect
+                  x="2.25"
+                  y="2.5"
+                  :width="Math.max(1.5, Math.round((batteryPercent / 100) * 9.5))"
+                  height="5"
+                  rx="0.9"
+                  :fill="state.device.connected ? 'var(--p-green)' : 'var(--p-text-3)'"
+                />
+                <path d="M14.5 3.6v2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+              <span>{{ deviceBadge }}</span>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="home-open-device-btn"
+            class="home-cta-pill ui-pressable mt-1.5 inline-flex h-[26px] items-center gap-1 rounded-full px-3 text-[11.5px] font-medium text-[var(--p-text)] cursor-pointer"
+            @click="emit('openDevice')"
+          >
+            <span>按键配置</span>
+            <svg
+              class="home-cta-chevron text-[var(--p-text-2)]"
+              width="11"
+              height="11"
+              viewBox="0 0 14 14"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="M5.2 3l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
         </div>
 
-        <!-- Bento Row 2 Left: Today's Taps & Voice + 24h Histogram -->
+        <!-- Right Optical Balance Spacer -->
+        <div aria-hidden="true" />
+      </div>
+
+      <!-- Bottom Apple Bento Grid (100% Above the Fold Across 780x550 -> 1080x760) -->
+      <div
+        class="grid w-full grid-cols-12"
+        style="margin-top: clamp(14px, 2.6cqh, 24px); gap: clamp(8px, 1.6cqh, 13px);"
+      >
+        <!-- Bento Left: Today's Taps & Voice + 24h Histogram -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-2.5 text-left sm:col-span-8"
+          class="meso-bento-interactive col-span-12 flex flex-col justify-between px-4 py-3 text-left sm:col-span-8"
           data-testid="home-stats-card"
           @click="emit('openStats')"
         >
@@ -252,8 +343,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
 
           <!-- 24-Slot Hourly Activity Bar Chart -->
-          <div class="mt-2">
-            <div class="flex items-end gap-[3px]" style="height: clamp(32px, 7.0cqh, 58px);">
+          <div class="mt-2.5">
+            <div class="flex items-end gap-[3px]" style="height: clamp(36px, 7.6cqh, 62px);">
               <div
                 v-for="(val, hour) in usageStats.hourlyActivity"
                 :key="hour"
@@ -283,10 +374,10 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
         </button>
 
-        <!-- Bento Row 2 Right: Circular Battery Ring -->
+        <!-- Bento Right: Circular Battery Ring -->
         <button
           type="button"
-          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-2.5 text-center sm:col-span-4"
+          class="meso-bento-interactive col-span-12 flex flex-col items-center justify-between px-4 py-3 text-center sm:col-span-4"
           data-testid="home-battery-card"
           :title="batteryVoltageText ? `实测电池电压 ${batteryVoltageText}` : undefined"
           @click="emit('openDevice')"
@@ -296,8 +387,8 @@ const deviceBadge = computed(() => formatCompactDeviceBadge(props.state.device))
           </div>
 
           <div
-            class="relative my-0.5 flex items-center justify-center"
-            style="width: clamp(46px, 9.0cqh, 64px); height: clamp(46px, 9.0cqh, 64px);"
+            class="relative my-1 flex items-center justify-center"
+            style="width: clamp(48px, 9.5cqh, 68px); height: clamp(48px, 9.5cqh, 68px);"
           >
             <svg width="100%" height="100%" viewBox="0 0 54 54" class="-rotate-90" aria-hidden="true">
               <circle
