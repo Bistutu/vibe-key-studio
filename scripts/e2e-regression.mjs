@@ -977,9 +977,17 @@ async function main() {
       'document.querySelector(\'[data-testid="key-double-select"]\')?.getAttribute("data-value") === "none"'
     );
 
-    // 7. Recipes & Stats views (verify UsageStats survives ClearActivities and resets via stats-reset-btn).
+    // 7. Recipes & Stats views (verify simplified RecipesView + UsageStats survival & reset).
     await driver.click("nav-recipes");
     await driver.waitVisible("recipes-view");
+    await driver.waitVisible("recipes-switch-hint");
+    await driver.waitVisible("recipe-layer-0");
+    await driver.waitVisible("recipes-smart-scenarios");
+    const recipesText = await driver.innerText("recipes-view");
+    assert.ok(
+      !recipesText.includes("push_to_talk") && !recipesText.includes("approve") && !recipesText.includes("reject"),
+      `RecipesView must not leak raw enum strings, got: ${recipesText}`
+    );
     await driver.click("nav-stats");
     await driver.waitVisible("stats-view");
     await driver.waitVisible("activity-feed");
@@ -1255,6 +1263,10 @@ async function main() {
       await driver.waitVisible("knob-double-press-select");
       await driver.sleep(160);
       await driver.screenshot(path.join(screenshotDir, "studio-knob-light.png"));
+      await driver.click("nav-recipes");
+      await driver.waitVisible("recipes-view");
+      await driver.sleep(160);
+      await driver.screenshot(path.join(screenshotDir, "recipes-light.png"));
     }
 
     // Min viewport (780x550)
