@@ -77,6 +77,28 @@ func (e *ActionEngine) isFrontmostAppRunning(ctx context.Context, app macos.Fron
 	return err == nil && running
 }
 
+// liveFrontmostProvider 由支持绕过事件缓存实时查询当前前景应用的执行器可选实现。
+type liveFrontmostProvider interface {
+	FrontmostAppLive(ctx context.Context) (macos.FrontmostApp, error)
+}
+
+// queryLiveFrontmost 优先绕过事件缓存实时读取前景应用，防止旋钮第二次按下命中过期缓存。
+func (e *ActionEngine) queryLiveFrontmost(ctx context.Context) (macos.FrontmostApp, error) {
+	// Step 1: 执行器支持实时查询时直接调用，否则回退标准 FrontmostApp 接口。
+	if live, ok := e.exec.(liveFrontmostProvider); ok {
+		return live.FrontmostAppLive(ctx)
+	}
+	return e.exec.FrontmostApp(ctx)
+}
+
+// frontmostDisplayName 返回用于活动流提示的应用展示名，缺失时回退 BundleID。
+func frontmostDisplayName(app macos.FrontmostApp) string {
+	if name := strings.TrimSpace(app.Name); name != "" {
+		return name
+	}
+	return strings.TrimSpace(app.BundleID)
+}
+
 // executeFocusToggle 实现 ActionFocus 的“显示目标 / 再次按下切回上一应用”往返切换逻辑。
 func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.TargetAdapter, params map[string]any) (string, error) {
 	// Step 1: 无 macOS 执行器时直接委托适配器聚焦。
@@ -87,15 +109,20 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 		return fmt.Sprintf("已显示「%s」", adapter.Name()), nil
 	}
 
-	// Step 2: 若目标已在前景则切回上一非 Studio 应用（或隐藏当前应用）。
-	frontmost, fmErr := e.exec.FrontmostApp(ctx)
+	// Step 2: 实时查询当前前景应用，若目标已在前景则执行切回逻辑。
+	frontmost, fmErr := e.queryLiveFrontmost(ctx)
 	if fmErr == nil && adapterMatchesFrontmost(adapter, frontmost) {
 		return e.toggleBackFromTarget(ctx, adapter, frontmost)
 	}
 
-	// Step 3: 目标不在前景时记录当前来源应用并激活目标窗口。
-	if fmErr == nil && isValidFrontmostApp(frontmost) && !isKeymoteApp(frontmost) {
-		e.recordPreFocusApp(ctx, adapter.ID(), frontmost)
+	// Step 3: 目标不在前景时记录确切来源（含 Keymote 供全屏兜底）及非 Keymote 返回点，随后激活目标窗口。
+	if fmErr == nil && isValidFrontmostApp(frontmost) {
+		e.mu.Lock()
+		e.lastFocusOrigin[adapter.ID()] = frontmost
+		e.mu.Unlock()
+		if !isKeymoteApp(frontmost) {
+			e.recordPreFocusApp(ctx, adapter.ID(), frontmost)
+		}
 	}
 	if err := adapter.ExecuteAction(ctx, targets.ActionFocus, params); err != nil {
 		return "", err
@@ -103,22 +130,24 @@ func (e *ActionEngine) executeFocusToggle(ctx context.Context, adapter targets.T
 	return fmt.Sprintf("已显示「%s」", adapter.Name()), nil
 }
 
-// toggleBackFromTarget 在目标应用已在前景时按候选优先级切回上一应用，否则隐藏目标窗口。
+// toggleBackFromTarget 在目标应用已在前景时按优先级切回上一应用，失败时验证隐藏并兜底逃逸全屏。
 func (e *ActionEngine) toggleBackFromTarget(ctx context.Context, adapter targets.TargetAdapter, frontmost macos.FrontmostApp) (string, error) {
-	// Step 1: 收集按优先级排序的切回候选应用列表（永不切回 Keymote）。
+	// Step 1: 收集按优先级排序的非 Keymote 切回候选以及全屏逃逸起点。
 	e.mu.RLock()
 	prev := e.lastFocusReturn[adapter.ID()]
+	origin := e.lastFocusOrigin[adapter.ID()]
 	engineLastNonTarget := e.lastNonTargetApp
 	mgr := e.targetMgr
 	e.mu.RUnlock()
 
-	var mgrLastNonTarget macos.FrontmostApp
+	var mgrLastPrev, mgrLastNonTarget macos.FrontmostApp
 	if mgr != nil {
+		mgrLastPrev = mgr.LastPreviousApp()
 		mgrLastNonTarget = mgr.LastNonTargetApp()
 	}
 
-	// Step 2: 依次尝试激活仍在运行的候选应用，均不可用时调用 HideApp 交由系统回切。
-	candidates := []macos.FrontmostApp{prev, mgrLastNonTarget, engineLastNonTarget}
+	// Step 2: 依次尝试激活仍在运行的非 Keymote 候选（返回点 -> 上一应用 -> 非目标应用）。
+	candidates := []macos.FrontmostApp{prev, mgrLastPrev, mgrLastNonTarget, engineLastNonTarget}
 	for _, cand := range candidates {
 		if !isValidFrontmostApp(cand) || isKeymoteApp(cand) || sameFrontmostApp(cand, frontmost) {
 			continue
@@ -127,18 +156,34 @@ func (e *ActionEngine) toggleBackFromTarget(ctx context.Context, adapter targets
 			continue
 		}
 		if err := e.exec.ActivateApp(ctx, cand.BundleID, cand.Name); err == nil {
-			display := strings.TrimSpace(cand.Name)
-			if display == "" {
-				display = strings.TrimSpace(cand.BundleID)
-			}
-			return fmt.Sprintf("已切回「%s」", display), nil
+			return fmt.Sprintf("已切回「%s」", frontmostDisplayName(cand)), nil
 		}
 	}
 
-	if err := e.exec.HideApp(ctx, frontmost.BundleID, frontmost.Name); err != nil {
-		return "", err
+	// Step 3: 无可用候选时调用带验证的 HideApp 交由系统回切；若隐藏失败（如全屏）则走兜底逃逸。
+	hideErr := e.exec.HideApp(ctx, frontmost.BundleID, frontmost.Name)
+	if hideErr == nil {
+		return fmt.Sprintf("已隐藏「%s」并切回上一应用", adapter.Name()), nil
 	}
-	return fmt.Sprintf("已隐藏「%s」并切回上一应用", adapter.Name()), nil
+	return e.escapeFailedHideToggleBack(ctx, origin, frontmost, hideErr)
+}
+
+// escapeFailedHideToggleBack 在 HideApp 无法切离前台（例如全屏空间）时依次切回初始来源应用或 Finder。
+func (e *ActionEngine) escapeFailedHideToggleBack(ctx context.Context, origin, frontmost macos.FrontmostApp, hideErr error) (string, error) {
+	// Step 1: 优先切回第一次按下时的初始来源应用（允许包含 Keymote），前提是仍在运行且非当前应用。
+	if isValidFrontmostApp(origin) && !sameFrontmostApp(origin, frontmost) && e.isFrontmostAppRunning(ctx, origin) {
+		if err := e.exec.ActivateApp(ctx, origin.BundleID, origin.Name); err == nil {
+			return fmt.Sprintf("已切回「%s」", frontmostDisplayName(origin)), nil
+		}
+	}
+	// Step 2: 最终兜底切回 Finder，避免旋钮第二次按下静默无反应。
+	finder := macos.FrontmostApp{BundleID: "com.apple.finder", Name: "Finder"}
+	if !sameFrontmostApp(finder, frontmost) {
+		if err := e.exec.ActivateApp(ctx, finder.BundleID, finder.Name); err == nil {
+			return "已切回「Finder」", nil
+		}
+	}
+	return "", hideErr
 }
 
 // recordPreFocusApp 记录切往目标应用前的前景来源应用，供后续切回使用。

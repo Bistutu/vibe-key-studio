@@ -19,9 +19,11 @@ import (
 
 // workspaceObserverState 维护由 NSWorkspace 激活/启动/退出通知驱动的前景与运行中 GUI 应用缓存。
 type workspaceObserverState struct {
-	startOnce sync.Once
-	active    atomic.Bool
-	frontPtr  atomic.Pointer[FrontmostApp]
+	startMu    sync.Mutex
+	notifyOnce sync.Once
+	registered atomic.Bool
+	active     atomic.Bool
+	frontPtr   atomic.Pointer[FrontmostApp]
 
 	mu          sync.RWMutex
 	guiBundles  map[string]int
@@ -247,7 +249,13 @@ func extractNotificationAppInfo(note uintptr) (FrontmostApp, bool) {
 
 // registerObjCObserver 在当前线程（GUI 模式下为主线程）注册 NSWorkspace 通知观察者并填充初始缓存。
 func (w *workspaceObserverState) registerObjCObserver() bool {
-	// Step 1: 锁定 OS 线程并建立自动释放池，按需动态创建 VibeKeyWorkspaceObserver ObjC 类。
+	// Step 1: 防重入检查，避免超时的启动重试重复注册 ObjC 观察者。
+	if w.registered.Load() {
+		w.active.Store(true)
+		return true
+	}
+
+	// Step 2: 锁定 OS 线程并建立自动释放池，按需动态创建 VibeKeyWorkspaceObserver ObjC 类。
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	pool := darwinLib.objcAutoreleasePoolPush()
@@ -266,7 +274,7 @@ func (w *workspaceObserverState) registerObjCObserver() bool {
 		}
 	}
 
-	// Step 2: 实例化观察者并向 NSWorkspace.sharedWorkspace.notificationCenter 注册三类事件。
+	// Step 3: 实例化观察者并向 NSWorkspace.sharedWorkspace.notificationCenter 注册三类事件。
 	obj := darwinLib.objcMsgSend0(darwinLib.objcMsgSend0(cls, darwinLib.selAlloc), darwinLib.selInit)
 	ws := darwinLib.objcMsgSend0(darwinLib.clsNSWorkspace, darwinLib.selSharedWorkspace)
 	if obj == 0 || ws == 0 {
@@ -288,7 +296,9 @@ func (w *workspaceObserverState) registerObjCObserver() bool {
 		darwinLib.objcMsgSend4(nc, darwinLib.selAddObserver, obj, selTerm, darwinLib.nsWorkspaceDidTerminateNotification, 0)
 	}
 
-	// Step 3: 立即写入初始前景应用与逐 PID 运行应用快照。
+	// Step 4: 标记已注册并立即写入初始前景应用与逐 PID 运行应用快照。
+	w.registered.Store(true)
+	w.active.Store(true)
 	exec := &DarwinExecutor{}
 	if fm, ok := exec.frontmostAppObjC(); ok {
 		w.setFrontmost(fm)
@@ -340,9 +350,12 @@ func (w *workspaceObserverState) allocateObserverClass(className string, selAct,
 	return cls
 }
 
-// start 幂等启动 NSWorkspace 事件观察者，当存在主线程调度器时安全切换至 AppKit 主线程完成注册。
+// start 幂等启动 NSWorkspace 事件观察者，主线程超时时允许后续安全重试而非永久失效。
 func (w *workspaceObserverState) start() bool {
-	// Step 1: 校验非无头模式且 ObjC/AppKit 通知符号全部就绪。
+	// Step 1: 已活跃时快速返回，否则校验非无头模式且 ObjC/AppKit 通知符号就绪。
+	if w.active.Load() {
+		return true
+	}
 	if IsHeadlessMode() {
 		return false
 	}
@@ -356,19 +369,24 @@ func (w *workspaceObserverState) start() bool {
 		return false
 	}
 
-	// Step 2: 仅执行一次观察者注册与通知协程启动，优先在 AppKit 主线程注册 NSNotificationCenter。
-	w.startOnce.Do(func() {
+	// Step 2: 在互斥锁保护下启动通知协程，并以 3s 超时在 AppKit 主线程注册 NSNotificationCenter。
+	w.startMu.Lock()
+	defer w.startMu.Unlock()
+	if w.active.Load() {
+		return true
+	}
+	w.notifyOnce.Do(func() {
 		go w.runNotifyLoop()
-		ctx, cancel := context.WithTimeout(context.Background(), tisDispatchTimeout)
-		defer cancel()
-		registered := false
-		err := runOnMainThreadIfAvailable(ctx, func() {
-			registered = w.registerObjCObserver()
-		})
-		if err == nil && registered {
-			w.active.Store(true)
-		}
 	})
+	ctx, cancel := context.WithTimeout(context.Background(), workspaceObserverStartTimeout)
+	defer cancel()
+	registered := false
+	err := runOnMainThreadIfAvailable(ctx, func() {
+		registered = w.registerObjCObserver()
+	})
+	if err == nil && registered {
+		w.active.Store(true)
+	}
 	return w.active.Load()
 }
 
@@ -418,7 +436,12 @@ func (e *DarwinExecutor) frontmostAppObjC() (FrontmostApp, bool) {
 	return extractRunningAppInfo(app)
 }
 
-// frontmostAppLive 绕过事件缓存实时查询前景应用，并同步回写观察者缓存（供 ActivateApp 轮询确认使用）。
+// FrontmostAppLive 绕过事件观察者缓存实时查询当前前景应用，并同步回写观察者缓存。
+func (e *DarwinExecutor) FrontmostAppLive(ctx context.Context) (FrontmostApp, error) {
+	return e.frontmostAppLive(ctx)
+}
+
+// frontmostAppLive 绕过事件缓存实时查询前景应用，并同步回写观察者缓存（供 ActivateApp 与焦点切换确认使用）。
 func (e *DarwinExecutor) frontmostAppLive(ctx context.Context) (FrontmostApp, error) {
 	// Step 1: 优先通过 ObjC 实时读取前景应用，无头或失败时回退 lsappinfo。
 	if err := ctx.Err(); err != nil {
@@ -826,9 +849,55 @@ func hideAppsByBundleID(bundleID string) bool {
 	return hidden
 }
 
-// HideApp 隐藏指定的运行中 macOS 应用，优先零派生 AppKit 路径，失败时回退有界 AppleScript。
+// waitUntilNotFrontmost 在有界窗口内轮询实时前景应用，确认目标应用已真正离开前台并同步缓存。
+func (e *DarwinExecutor) waitUntilNotFrontmost(ctx context.Context, bundleID, appName string) (bool, error) {
+	// Step 1: 立即采样一次，若前台已切离目标应用则失效滚动缓存并成功返回。
+	deadline := time.Now().Add(hideVerifyTimeout)
+	ticker := time.NewTicker(hideVerifyInterval)
+	defer ticker.Stop()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if front, err := e.frontmostAppLive(ctx); err == nil && !matchesTargetFrontmost(front, bundleID, appName) {
+			scrollWinCache.invalidate()
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// hideViaAppleScript 通过有界 System Events AppleScript 隐藏指定 Bundle ID 或名称的目标进程。
+func hideViaAppleScript(ctx context.Context, bundleID, appName string) bool {
+	// Step 1: 在有界超时上下文下依次尝试按 Bundle ID 与进程名称隐藏。
+	subCtx, cancel := context.WithTimeout(ctx, appleScriptTimeout)
+	defer cancel()
+	if bundleID != "" {
+		script := "on run argv\ntell application \"System Events\" to set visible of every process whose bundle identifier is (item 1 of argv) to false\nend run"
+		if err := exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", bundleID).Run(); err == nil {
+			return true
+		}
+	}
+	if appName != "" {
+		script := "on run argv\ntell application \"System Events\" to set visible of every process whose name is (item 1 of argv) to false\nend run"
+		if err := exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", appName).Run(); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// HideApp 隐藏指定的运行中 macOS 应用并轮询验证前景已真正切离，防止全屏空间静默无响应。
 func (e *DarwinExecutor) HideApp(ctx context.Context, bundleID string, appName string) error {
-	// Step 1: 校验参数与上下文，优先使用零派生 NSRunningApplication.hide。
+	// Step 1: 校验参数与上下文，优先使用零派生 NSRunningApplication.hide 并验证前景变化。
 	b := strings.TrimSpace(bundleID)
 	a := strings.TrimSpace(appName)
 	if b == "" && a == "" {
@@ -838,29 +907,28 @@ func (e *DarwinExecutor) HideApp(ctx context.Context, bundleID string, appName s
 		return err
 	}
 	if e.hideViaObjC(b, a) {
-		return nil
+		if left, err := e.waitUntilNotFrontmost(ctx, b, a); err != nil {
+			return err
+		} else if left {
+			return nil
+		}
 	}
 
-	// Step 2: ObjC 未命中时回退至有界 System Events AppleScript 隐藏目标进程。
-	subCtx, cancel := context.WithTimeout(ctx, appleScriptTimeout)
-	defer cancel()
-	if b != "" {
-		script := "on run argv\ntell application \"System Events\" to set visible of every process whose bundle identifier is (item 1 of argv) to false\nend run"
-		if err := exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", b).Run(); err == nil {
+	// Step 2: ObjC 未生效或前景未切离时回退至 System Events AppleScript 并再次验证。
+	if hideViaAppleScript(ctx, b, a) {
+		if left, err := e.waitUntilNotFrontmost(ctx, b, a); err != nil {
+			return err
+		} else if left {
 			return nil
 		}
 	}
-	if a != "" {
-		script := "on run argv\ntell application \"System Events\" to set visible of every process whose name is (item 1 of argv) to false\nend run"
-		if err := exec.CommandContext(subCtx, "/usr/bin/osascript", "-e", script, "--", a).Run(); err == nil {
-			return nil
-		}
-	}
+
+	// Step 3: 前景仍停留在目标应用（如 macOS 全屏空间）时明确返回错误，触发上层切回兜底。
 	target := b
 	if target == "" {
 		target = a
 	}
-	return fmt.Errorf("failed to hide app %q", target)
+	return fmt.Errorf("failed to hide app %q (still frontmost)", target)
 }
 
 // matchesTargetFrontmost 判断当前前景应用是否与指定的 Bundle ID 或应用名称大小写不敏感匹配。
@@ -917,7 +985,61 @@ func settleAfterActivation(ctx context.Context) error {
 	}
 }
 
-// ActivateApp 唤醒指定 macOS 应用并轮询确认其成为前景窗口，超时中段自动补充 open/AppleScript 回退。
+// runOpenActivationFallback 通过 /usr/bin/open 唤起目标应用并在短窗口内轮询确认前景切换。
+func (e *DarwinExecutor) runOpenActivationFallback(ctx context.Context, bundleID, appName string, overallDeadline time.Time) (bool, error) {
+	// Step 1: 优先按 Bundle ID 执行 /usr/bin/open -b，失败时按应用名回退 /usr/bin/open -a。
+	if bundleID != "" {
+		if err := exec.CommandContext(ctx, "/usr/bin/open", "-b", bundleID).Run(); err != nil && appName != "" {
+			_ = exec.CommandContext(ctx, "/usr/bin/open", "-a", appName).Run()
+		}
+	} else if appName != "" {
+		_ = exec.CommandContext(ctx, "/usr/bin/open", "-a", appName).Run()
+	}
+
+	// Step 2: 在 300ms 窗口内轮询实时前景状态，命中后直接返回以避免多余 AppleScript 阻塞。
+	openDeadline := time.Now().Add(activateOpenPollTimeout)
+	if overallDeadline.Before(openDeadline) {
+		openDeadline = overallDeadline
+	}
+	ticker := time.NewTicker(activatePollInterval)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if front, err := e.frontmostAppLive(ctx); err == nil && matchesTargetFrontmost(front, bundleID, appName) {
+			return true, nil
+		}
+		if time.Now().After(openDeadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// runActivationFallback 在 macOS 14+ 协作激活未立即生效时，先尝试 /usr/bin/open 验证，必要时再回退 AppleScript。
+func (e *DarwinExecutor) runActivationFallback(ctx context.Context, bundleID, appName string, usedObjC bool, overallDeadline time.Time) (bool, error) {
+	// Step 1: 若初始路径仅调用了 ObjC，则先通过 /usr/bin/open 唤起并等待最多 300ms 确认前景切换。
+	if usedObjC {
+		matched, err := e.runOpenActivationFallback(ctx, bundleID, appName, overallDeadline)
+		if err != nil || matched {
+			return matched, err
+		}
+	}
+
+	// Step 2: 仅当 /usr/bin/open 未将目标切至前景时，才执行有界 AppleScript 回退。
+	_ = activateViaAppleScriptArgv(ctx, bundleID, appName)
+	if front, err := e.frontmostAppLive(ctx); err == nil && matchesTargetFrontmost(front, bundleID, appName) {
+		return true, nil
+	}
+	return false, nil
+}
+
+// ActivateApp 唤醒指定 macOS 应用并轮询确认其成为前景窗口，70ms 后先升级 open 验证再按需回退 AppleScript。
 func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appName string) error {
 	// Step 1: 校验参数，若目标已在前景则零延迟直接返回。
 	b := strings.TrimSpace(bundleID)
@@ -929,7 +1051,7 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 		return nil
 	}
 
-	// Step 2: 触发初始唤醒并在 650ms 截止时间内轮询前景状态，225ms 后触发回退路径。
+	// Step 2: 触发初始唤醒并在 1200ms 截止时间内轮询前景状态，70ms 后触发分级回退路径。
 	usedObjC, openErr := e.triggerAppActivation(ctx, b, a)
 	start := time.Now()
 	deadline := start.Add(activatePollTimeout)
@@ -946,11 +1068,11 @@ func (e *DarwinExecutor) ActivateApp(ctx context.Context, bundleID string, appNa
 		}
 		if !triedFallback && time.Since(start) >= activateFallbackAfter {
 			triedFallback = true
-			if usedObjC && b != "" {
-				_ = exec.CommandContext(ctx, "/usr/bin/open", "-b", b).Run()
+			matched, err := e.runActivationFallback(ctx, b, a, usedObjC, deadline)
+			if err != nil {
+				return err
 			}
-			_ = activateViaAppleScriptArgv(ctx, b, a)
-			if front, err := e.frontmostAppLive(ctx); err == nil && matchesTargetFrontmost(front, b, a) {
+			if matched {
 				return settleAfterActivation(ctx)
 			}
 		}

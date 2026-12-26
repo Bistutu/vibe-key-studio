@@ -32,11 +32,15 @@ const (
 	kAXValueTypeCGSize               uint32  = 2
 	dictationSymbolicHotkeyKey               = "164"
 
-	activatePollInterval     = 25 * time.Millisecond
-	activatePollTimeout      = 650 * time.Millisecond
-	activateFallbackAfter    = 225 * time.Millisecond
-	activateSettleDelay      = 95 * time.Millisecond
-	keyTapHoldDelay          = 8 * time.Millisecond
+	activatePollInterval          = 25 * time.Millisecond
+	activatePollTimeout           = 1200 * time.Millisecond
+	activateFallbackAfter         = 70 * time.Millisecond
+	activateOpenPollTimeout       = 300 * time.Millisecond
+	activateSettleDelay           = 95 * time.Millisecond
+	hideVerifyInterval            = 25 * time.Millisecond
+	hideVerifyTimeout             = 250 * time.Millisecond
+	workspaceObserverStartTimeout = 3 * time.Second
+	keyTapHoldDelay               = 8 * time.Millisecond
 	scrollCursorRestoreDelay = 350 * time.Millisecond
 	scrollCursorDriftPx      = 24.0
 	scrollWinCacheTTL        = 250 * time.Millisecond

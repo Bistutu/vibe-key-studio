@@ -1537,3 +1537,117 @@ func TestWorkBuddyFullEngineDispatchCycleAndPTT(t *testing.T) {
 	}
 	assertMethodOrder(t, mock.RecordedCalls(), "FocusInputBox", "HoldKeyDown", "HoldKeyUp")
 }
+
+type staleFrontmostMockExecutor struct {
+	*macos.MockExecutor
+	liveFrontmost macos.FrontmostApp
+}
+
+func (s *staleFrontmostMockExecutor) FrontmostAppLive(_ context.Context) (macos.FrontmostApp, error) {
+	return s.liveFrontmost, nil
+}
+
+func TestFocusToggleLiveFrontmostPreviousAppAndFullScreenEscape(t *testing.T) {
+	ctx := context.Background()
+
+	// (a) Press #1 from Chrome -> Press #2 returns to Chrome via FrontmostAppLive even when cached FrontmostApp is stale!
+	baseMock := macos.NewMockExecutor()
+	baseMock.Running["com.google.antigravity"] = true
+	baseMock.Running["com.google.Chrome"] = true
+	baseMock.SetFrontmost(macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"}) // stale cache stuck on Keymote!
+	liveMock := &staleFrontmostMockExecutor{
+		MockExecutor:  baseMock,
+		liveFrontmost: macos.FrontmostApp{BundleID: "com.google.Chrome", Name: "Google Chrome"},
+	}
+
+	mgrA := targets.NewTargetManager(nil, liveMock)
+	mgrA.Register(NewAntigravityAdapter(liveMock, &AntigravityOptions{}))
+	mgrA.RegisterBuiltinPresets()
+	_ = mgrA.SetLockedTarget("antigravity")
+	engA := NewActionEngine(config.DefaultConfig(), nil, mgrA, liveMock)
+
+	e1 := engA.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !e1.OK || e1.Message != "已显示「Antigravity」" {
+		t.Fatalf("(a) Press #1 failed: %+v", e1)
+	}
+	// Cached FrontmostApp is STILL stuck on Keymote, while live frontmost is now Antigravity.
+	liveMock.liveFrontmost = macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"}
+	baseMock.ResetCalls()
+	e2 := engA.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !e2.OK || e2.Message != "已切回「Google Chrome」" {
+		t.Fatalf("(a) Press #2 must toggle back to Chrome via FrontmostAppLive despite stale cache, got %+v", e2)
+	}
+	foundChrome := false
+	for _, c := range baseMock.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "com.google.Chrome" {
+			foundChrome = true
+		}
+	}
+	if !foundChrome {
+		t.Fatalf("(a) expected ActivateApp(com.google.Chrome), calls=%+v", baseMock.RecordedCalls())
+	}
+
+	// (b) Press #1 from WorkBuddy -> Press #2 returns to WorkBuddy via TargetManager.LastPreviousApp!
+	engB, mgrB, mockB := setupTestEngine(t)
+	mockB.Running["com.tencent.workbuddy.mac"] = true
+	mockB.Running["com.google.antigravity"] = true
+	_ = mgrB.SetLockedTarget("antigravity")
+	// User was in WorkBuddy, then switched to Antigravity (TargetManager tracks LastPreviousApp = WorkBuddy).
+	mgrB.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.tencent.workbuddy.mac", Name: "WorkBuddy"})
+	mgrB.HandleFrontmostApp(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	if got := mgrB.LastPreviousApp(); got.BundleID != "com.tencent.workbuddy.mac" {
+		t.Fatalf("(b) expected LastPreviousApp=WorkBuddy, got %+v", got)
+	}
+	mockB.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mockB.ResetCalls()
+	eB := engB.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !eB.OK || eB.Message != "已切回「WorkBuddy」" {
+		t.Fatalf("(b) expected toggle back to WorkBuddy via LastPreviousApp, got %+v", eB)
+	}
+
+	// (c) Press #1 from Keymote when target is Full-Screen (HideApp returns error) -> escapes cleanly back to Keymote, and Finder if Keymote isn't running!
+	engC, mgrC, mockC := setupTestEngine(t)
+	mockC.Running["com.google.antigravity"] = true
+	mockC.Running["dev.keymote.app"] = true
+	_ = mgrC.SetLockedTarget("antigravity")
+	mockC.SetFrontmost(macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"})
+	if show := engC.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil); !show.OK {
+		t.Fatalf("(c) Press #1 from Keymote failed: %+v", show)
+	}
+	mockC.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mockC.Errors["HideApp"] = os.ErrPermission // simulates macOS Full-Screen where HideApp fails to leave foreground
+	mockC.ResetCalls()
+	escKeymote := engC.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !escKeymote.OK || escKeymote.Message != "已切回「Keymote」" {
+		t.Fatalf("(c) expected Full-Screen escape back to Keymote origin, got %+v", escKeymote)
+	}
+
+	// If Keymote is no longer running (e.g. menu-bar only), Full-Screen escape falls back to Finder!
+	delete(mockC.Running, "dev.keymote.app")
+	mockC.ResetCalls()
+	escFinder := engC.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !escFinder.OK || escFinder.Message != "已切回「Finder」" {
+		t.Fatalf("(c) expected Full-Screen escape fallback to Finder, got %+v", escFinder)
+	}
+
+	// (d) Press #1 from Keymote when HideApp succeeds -> hides target cleanly without activating Keymote.
+	engD, mgrD, mockD := setupTestEngine(t)
+	mockD.Running["com.google.antigravity"] = true
+	mockD.Running["dev.keymote.app"] = true
+	_ = mgrD.SetLockedTarget("antigravity")
+	mockD.SetFrontmost(macos.FrontmostApp{BundleID: "dev.keymote.app", Name: "Keymote"})
+	if show := engD.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil); !show.OK {
+		t.Fatalf("(d) Press #1 from Keymote failed: %+v", show)
+	}
+	mockD.SetFrontmost(macos.FrontmostApp{BundleID: "com.google.antigravity", Name: "Antigravity"})
+	mockD.ResetCalls()
+	hideOK := engD.ExecuteAction(ctx, "hardware", "Knob", "short_press", targets.ActionFocus, "antigravity", nil)
+	if !hideOK.OK || hideOK.Message != "已隐藏「Antigravity」并切回上一应用" {
+		t.Fatalf("(d) expected clean HideApp toggle back, got %+v", hideOK)
+	}
+	for _, c := range mockD.RecordedCalls() {
+		if c.Method == "ActivateApp" && len(c.Args) > 0 && c.Args[0] == "dev.keymote.app" {
+			t.Fatalf("(d) must not activate Keymote when HideApp succeeded: %+v", mockD.RecordedCalls())
+		}
+	}
+}

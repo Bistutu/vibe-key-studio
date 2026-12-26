@@ -55,6 +55,7 @@ type TargetManager struct {
 	activeTargetID   string
 	lastMatchedID    string
 	frontmost        macos.FrontmostApp
+	lastPreviousApp  macos.FrontmostApp
 	lastNonTargetApp macos.FrontmostApp
 
 	doneDecay    time.Duration
@@ -447,6 +448,13 @@ func (m *TargetManager) IsFrontmostDisabledTarget(front macos.FrontmostApp) (str
 		}
 	}
 	return bestName, bestScore > 0
+}
+
+// LastPreviousApp 返回最近记录的上一非 Keymote 前景应用（包含其他 AI 应用，供旋钮切回使用）。
+func (m *TargetManager) LastPreviousApp() macos.FrontmostApp {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastPreviousApp
 }
 
 // LastNonTargetApp 返回最近记录的非 AI 目标前景应用（用于旋钮切回）。
