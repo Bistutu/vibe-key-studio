@@ -310,6 +310,8 @@ async function launchCDPDriver(tmpDir, consoleErrors, pageErrors) {
       }
     },
     async selectMacOption(selectTestId, optionValue) {
+      await this.waitVisible(selectTestId);
+      await evalJS(`document.querySelector('[data-testid="${selectTestId}"]')?.scrollIntoView({ block: "nearest" })`);
       await this.click(selectTestId);
       await waitFor(
         `return !!document.querySelector('[data-option-value="${optionValue}"]');`,
@@ -424,8 +426,12 @@ async function launchPlaywrightDriver(pw, consoleErrors, pageErrors) {
       await page.getByTestId(testId).click();
     },
     async selectMacOption(selectTestId, optionValue) {
-      await page.getByTestId(selectTestId).click();
-      await page.locator(`[data-option-value="${optionValue}"]`).first().click();
+      const trigger = page.getByTestId(selectTestId);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const option = page.locator(`[data-option-value="${optionValue}"]`).first();
+      await option.waitFor({ state: "visible" });
+      await option.click();
     },
     async pointerDown(testId) {
       await page.getByTestId(testId).dispatchEvent("pointerdown");

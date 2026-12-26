@@ -97,29 +97,31 @@ function updatePosition() {
   const rect = el.getBoundingClientRect();
   const menuMaxH = 236;
   const spaceBelow = window.innerHeight - rect.bottom - 8;
-  const openAbove = spaceBelow < 150 && rect.top > spaceBelow;
+  const openAbove = spaceBelow < 180 && rect.top > spaceBelow;
   openSide.value = openAbove ? "top" : "bottom";
   const minWidth = Math.max(rect.width, 152);
   const left = Math.min(rect.left, window.innerWidth - minWidth - 8);
 
-  // Step 2: 写入固定定位坐标与最大高度约束
+  // Step 2: 写入固定定位坐标与不超出视口边界的最大高度约束
   if (openAbove) {
+    const maxHeight = Math.max(80, Math.min(menuMaxH, Math.floor(rect.top - 12)));
     menuStyle.value = {
       position: "fixed",
       left: `${Math.max(8, left)}px`,
       bottom: `${window.innerHeight - rect.top + 4}px`,
       minWidth: `${minWidth}px`,
       maxWidth: `${Math.max(minWidth, 260)}px`,
-      maxHeight: `${Math.min(menuMaxH, rect.top - 12)}px`,
+      maxHeight: `${maxHeight}px`,
     };
   } else {
+    const maxHeight = Math.max(80, Math.min(menuMaxH, Math.floor(spaceBelow)));
     menuStyle.value = {
       position: "fixed",
       left: `${Math.max(8, left)}px`,
       top: `${rect.bottom + 4}px`,
       minWidth: `${minWidth}px`,
       maxWidth: `${Math.max(minWidth, 260)}px`,
-      maxHeight: `${Math.min(menuMaxH, Math.max(110, spaceBelow))}px`,
+      maxHeight: `${maxHeight}px`,
     };
   }
 }
@@ -255,10 +257,18 @@ function onWindowResize() {
   updatePosition();
 }
 
-// 祖先滚动容器滚动时自动收起浮层菜单，避免菜单脱锚飘浮
+// 祖先滚动容器滚动时同步锚点位置，仅在触发器移出视口后自动收起菜单
 function onAncestorScroll(ev: Event) {
+  // Step 1: 忽略菜单未展开或菜单内部自身滚动事件
   if (!open.value) return;
   if (ev.target && menuRef.value?.contains(ev.target as Node)) return;
+
+  // Step 2: 触发器仍在视口内时平滑重算浮层位置，否则收起菜单
+  const rect = triggerRef.value?.getBoundingClientRect();
+  if (rect && rect.bottom > 0 && rect.top < window.innerHeight) {
+    updatePosition();
+    return;
+  }
   closeMenu(false);
 }
 
